@@ -5,3 +5,5 @@ Keep each traffic tile version for the entire current route search, including OS
 - Reuse exact unchanged vector candidate domains across map expansions; recompute affected tiles and raster observations. Avoid unused walking profile builds with traffic.
 
 - Separate bounded network time from CPU matching and publish usable provisional traffic routes during map expansion.
+
+- Fixed-target A* for validated frozen traffic costs and a separate static all-snap outside bound, keeping unresolved local ambiguity distinct from geographic expansion.

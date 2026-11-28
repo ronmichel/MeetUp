@@ -220,3 +220,54 @@ class FixedProvisional(unittest.IsolatedAsyncioTestCase):
             await c.activate({k:{**rec,'raw':{**rec['raw'],'elements':changed['elements']}}})
             self.assertIsNot(c.graph,first)
             self.assertGreater(c.graph.edges[0].length,first.edges[0].length)
+
+
+class TrafficAstar(unittest.TestCase):
+    def test_random_fixed_traffic_costs_against_dijkstra(self):
+        from math import inf
+        rng=random.Random(325001)
+        for trial in range(160):
+            pts=[(BASE[0]+.0008*(i//4),BASE[1]+.001*(i%4)) for i in range(16)]
+            ways=[((i+1,j+1),{'oneway':rng.choice(['yes','no','no']),'maxspeed':str(rng.choice([15,30,60,100]))})
+                  for i in range(16) for j in range(i+1,16) if j-i==4 or (j-i==1 and i//4==j//4)]
+            p=driving_profile(raw(pts,ways));start,target=rng.sample(pts,2)
+            args=({'car':p},[start,target],['car','stationary'],[CAR_CAP_KMH/3.6,0.],100)
+            costs={};pieces={}
+            for arc in p.arcs:
+                key=(arc.edge,arc.forward)
+                if rng.random()<.2:
+                    rate=arc.base_time_s*rng.choice([2.,3.,inf])
+                    pieces[key]=((0.,.5,arc.base_time_s),(.5,1.,rate))
+                    costs[key]=.5*arc.base_time_s+.5*rate
+            for alternative in (False,True):
+                opts=dict(car_times=costs,car_pieces=pieces,alternative=alternative)
+                try:
+                    old,_=solve_profiles(*args,**opts,fixed_astar=False)
+                except ValueError:
+                    with self.assertRaises(ValueError): solve_profiles(*args,**opts)
+                    continue
+                new,_=solve_profiles(*args,**opts)
+                self.assertEqual(old is None,new is None,trial)
+                if old is not None:
+                    self.assertAlmostEqual(old['travel_seconds'],new['travel_seconds'],places=7,msg=str(trial))
+                    self.assertEqual((new['latitude'],new['longitude']),target)
+
+    def test_relaxed_static_outside_bound_survives_added_open_attachments(self):
+        rng=random.Random(325002)
+        for trial in range(100):
+            pts=[(BASE[0]+.001*(i//4),BASE[1]+.001*(i%4)) for i in range(16)]
+            ways=[((i+1,j+1),{'maxspeed':'30'})
+                  for i in range(16) for j in range(i+1,16) if j-i==4 or (j-i==1 and i//4==j//4)]
+            p=driving_profile(raw(pts,ways));start,target=rng.sample(pts,2)
+            args=({'car':p},[start,target],['car','stationary'],[CAR_CAP_KMH/3.6,0.],10)
+            open_ids=rng.sample(range(16),4)
+            idx=OpenNodeIndex(tuple((i+1,pts[i]) for i in open_ids))
+            coverage=SimpleNamespace(contains=lambda p:True)
+            candidates=[SimpleNamespace(key=(1,1),clearance_m=(10000.,10000.))]
+            result,bound=solve_profiles(*args,alternative=True,optimistic_boundary=True,index=idx,coverage=coverage,candidates=candidates,fixed_proof_horizon=1000.)
+            if not result: continue
+            extra=[((a+1,b+1),{'maxspeed':'120'}) for a,b in (rng.sample(open_ids,2) for _ in range(3))]
+            full=driving_profile(raw(pts,ways+extra))
+            extended,_=solve_profiles({'car':full},*args[1:],alternative=True)
+            if extended:
+                self.assertLessEqual(min(result['travel_seconds'],bound['lower_seconds']),extended['travel_seconds']+1e-7,trial)

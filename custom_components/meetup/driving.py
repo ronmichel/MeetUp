@@ -298,7 +298,7 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0.):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -335,20 +335,24 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         raise ValueError('Car lower-bound speed must cover the global model cap')
     anchor=speeds.index(0) if 0 in speeds else None
     mobile=[i for i in range(n) if i!=anchor]
-    astar=bool(fixed_astar and anchor is not None and not car_times and not car_pieces and allowed_arcs is None and not optimistic_boundary and not snap_options and not alternative)
+    # All full and partial overlay costs were checked against the speed cap.
+    # Restrictions and closures only remove paths; the target coordinate
+    # remains fixed even if all candidate snaps are allowed.
+    astar=bool(fixed_astar and anchor is not None)
+    if not isfinite(fixed_proof_horizon) or fixed_proof_horizon<0: raise ValueError('Invalid proof horizon')
     # Consistent geodesic lower bound on remaining time, including the final connector.
     heuristics=[{} for _ in points]
     def remaining(i,node):
         if not astar: return 0.
         h=heuristics[i].get(node)
         if h is None:
-            h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]
+            h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]*(1.-1e-10)
             heuristics[i][node]=h
         return h
     def horizon(i):
         # Keep a little more than the certificate's two-metre safety margin.
         # Any unsettled state's complete prefix+air bound is at least this.
-        return finals.get(i,(inf,))[0]+(3./speeds[i] if astar else 0.)
+        return max(finals.get(i,(inf,))[0],fixed_proof_horizon)+(3./speeds[i] if astar else 0.)
     common=set.intersection(*(set(profiles[modes[i]].stops) for i in mobile)) if anchor is None else set()
     shared = (set.intersection(*(set(profiles[modes[i]].meeting_segments) for i in mobile))
               if anchor is None else set())
@@ -654,7 +658,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 for i in range(n):
                     if i==anchor: vals.append(inf); continue
                     # A finite completed target route may have pruned pushes.
-                    source_cutoff=finals.get(i,(inf,))[0]
+                    source_cutoff=max(finals.get(i,(inf,))[0],fixed_proof_horizon)
                     best_attachment=inf
                     for k,p in index.nodes:
                         air=distance(p,points[anchor])/speeds[i]

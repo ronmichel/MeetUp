@@ -1159,7 +1159,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
             async with self._maintenance_lock:
                 if generation==self._http_generation:
-                    await self.persist_tile(key,record)
+                    record=await self.persist_tile(key,record)
                     fetched_at=record['timestamp']
                     self._http_persisted=(key,fetched_at,generation)
                     # Publish the replacement to RAM under the same lock as
@@ -1657,7 +1657,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
                             online_only.add(key)
                         else:
-                            try: await self.persist_tile(key,local)
+                            try: local=await self.persist_tile(key,local)
                             except ValueError: pass
                             else: record=local
                 if record is None: continue
@@ -1852,7 +1852,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 attempted = True
                 try:
                     record = await self.download_tile(tile_bbox(key))
-                    await self.persist_tile(key, record)
+                    record=await self.persist_tile(key, record)
                     attempted = record.get('source') != 'pbf'
                     records[key] = record
                     map_downloaded = True
@@ -1923,7 +1923,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._repair_request_key=key
                 try:
                     record=await self.download_tile(tile_bbox(key))
-                    await self.persist_tile(key,record)
+                    record=await self.persist_tile(key,record)
                     attempted = record.get('source') != 'pbf'
                     records[key]=record
                     map_downloaded = True
@@ -1948,7 +1948,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     attempted = True
                     try:
                         record = await self.download_tile(tile_bbox(key))
-                        await self.persist_tile(key,record)
+                        record=await self.persist_tile(key,record)
                         attempted = record.get('source') != 'pbf'
                         records[key] = record
                         map_downloaded = True
@@ -1993,7 +1993,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     attempted = True
                     try:
                         record = await self.download_tile(tile_bbox(key))
-                        await self.persist_tile(key,record)
+                        record=await self.persist_tile(key,record)
                         attempted = record.get('source') != 'pbf'
                         records[key] = record
                         map_downloaded = True
@@ -2109,7 +2109,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._restrict_overpass=local_ready and online_area+bbox_area(tile_bbox(key))>online_limit+1e-8
             try:
                 record = await self.download_tile(tile_bbox(key))
-                await self.persist_tile(key,record)
+                record=await self.persist_tile(key,record)
                 attempted = record.get('source') != 'pbf'
                 records[key] = record
                 map_downloaded = True
@@ -2205,14 +2205,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
         cached=getattr(self,'_cached_tile_return',None)
         self._cached_tile_return=None
         if cached and cached[0]==key and cached[1] is record and cached[2]==getattr(self,'_http_generation',0):
-            return  # exact disk record just read; do not recompress/fsync
+            return record  # exact disk record just read; do not recompress/fsync
         if getattr(self,'_http_persisted',None)==(key,record['timestamp'],getattr(self,'_http_generation',0)):
-            return  # already committed by the background HTTP worker
+            return record  # already committed by the background HTTP worker
         try:
-            await self.hass.async_add_executor_job(self.tile_disk.write,key,record)
+            stored=await self.hass.async_add_executor_job(self.tile_disk.write,key,record)
             self.log('TILE SAVE key=%r permanent compressed cache',key)
             if record.get('source')=='pbf':
                 self.recent_http_errors().pop(key,None)
+            return stored if stored is not None else record
         except OSError as exc:
             _LOGGER.warning('Unable to persist tile %r (%s)',key,type(exc).__name__)
             raise ValueError(f'Cannot persist tile {key}') from None

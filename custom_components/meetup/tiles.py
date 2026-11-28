@@ -7,6 +7,7 @@ import tempfile
 import time
 import shutil
 from datetime import datetime
+from hashlib import sha256
 from math import ceil, cos, floor, isfinite, radians
 from pathlib import Path
 import re
@@ -75,6 +76,61 @@ def valid_record(record, key):
         return False
 
 
+def _immutable(*args,**kwargs):
+    raise TypeError('OSM tile raw data is immutable')
+
+
+class FrozenDict(dict):
+    __slots__=()
+    __setitem__=__delitem__=clear=pop=popitem=setdefault=update=__ior__=_immutable
+
+
+class FrozenList(list):
+    __slots__=()
+    __setitem__=__delitem__=append=extend=insert=remove=pop=clear=sort=reverse=__iadd__=__imul__=_immutable
+
+
+def freeze_json(value):
+    if isinstance(value,(FrozenDict,FrozenList)): return value
+    if isinstance(value,dict): return FrozenDict((k,freeze_json(v)) for k,v in value.items())
+    if isinstance(value,list): return FrozenList(freeze_json(v) for v in value)
+    return value
+
+
+class FingerprintedRecord(dict):
+    """Validated disk snapshot with immutable nested JSON and cached SHA256.
+
+    Top-level edits (e.g. age simulation/maintenance) invalidate the digest;
+    nested in-place edits are forbidden so a prepared graph key cannot be stale.
+    """
+    __slots__=('fingerprint','decoded_bytes')
+
+    def __init__(self,record,encoded):
+        super().__init__((k,freeze_json(v)) for k,v in record.items())
+        self.fingerprint=sha256(encoded).digest();self.decoded_bytes=len(encoded)
+
+    def __setitem__(self,key,value):
+        self.fingerprint=self.decoded_bytes=None
+        super().__setitem__(key,freeze_json(value))
+    def __delitem__(self,key):
+        self.fingerprint=self.decoded_bytes=None;super().__delitem__(key)
+    def update(self,*args,**kwargs):
+        for k,v in dict(*args,**kwargs).items():self[k]=v
+    def __ior__(self,other):self.update(other);return self
+    def clear(self):self.fingerprint=self.decoded_bytes=None;super().clear()
+    def pop(self,*args):self.fingerprint=self.decoded_bytes=None;return super().pop(*args)
+    def popitem(self):self.fingerprint=self.decoded_bytes=None;return super().popitem()
+    def setdefault(self,key,value=None):
+        if key not in self:self[key]=value
+        return self[key]
+
+
+def record_fingerprint(record):
+    if isinstance(record,FingerprintedRecord) and record.fingerprint is not None:
+        return record.fingerprint
+    return sha256(json.dumps(record,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf8')).digest()
+
+
 class TileDisk:
     """Gzipped JSON, atomic replacement; all methods must run in executor."""
     def __init__(self, root, endpoint, touch_on_read=False):
@@ -141,8 +197,9 @@ class TileDisk:
 
     def _read(self,key):
         try:
-            with gzip.open(self.path(key),'rt',encoding='utf8') as f:
-                record=json.load(f)
+            with gzip.open(self.path(key),'rb') as f:
+                encoded=f.read()
+            record=json.loads(encoded)
             if not valid_record(record,key):
                 raise ValueError('Invalid tile record')
             if self.touch_on_read:
@@ -153,7 +210,7 @@ class TileDisk:
                         os.utime(self.path(key),None)
                 except OSError:
                     _LOGGER.debug('Could not update tile access time',exc_info=True)
-            return record
+            return FingerprintedRecord(record,encoded)
         except FileNotFoundError:
             return None
         except (OSError,EOFError,ValueError,TypeError,RecursionError,zlib.error):
@@ -226,7 +283,7 @@ class TileDisk:
 
     def write(self,key,record):
         self.migrate()
-        self._write(key,record)
+        return self._write(key,record)
 
     def _write(self,key,record):
         if not valid_record(record,key):
@@ -241,7 +298,8 @@ class TileDisk:
         try:
             with os.fdopen(fd,'wb') as f:
                 with gzip.GzipFile(fileobj=f,mode='wb',compresslevel=3 if record.get('source')=='pbf' else 6) as z:
-                    z.write(json.dumps(record,ensure_ascii=False,separators=(',',':')).encode('utf8'))
+                    encoded=json.dumps(record,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf8')
+                    z.write(encoded)
                 f.flush()
                 os.fsync(f.fileno())
                 new_size=os.fstat(f.fileno()).st_size
@@ -252,6 +310,7 @@ class TileDisk:
         finally:
             if os.path.exists(name):
                 os.unlink(name)
+        return FingerprintedRecord(record,encoded)
 
 
 def routing_signature(element):

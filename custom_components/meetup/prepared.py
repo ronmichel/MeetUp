@@ -21,9 +21,10 @@ from .const import VERSION
 from .routing import Graph, Edge
 from .driving import Arc, Profile, ROAD_SPEED, CAR_CAP_KMH, walking_profile
 from .connector import ConnectorGuard
+from .tiles import record_fingerprint
 
 _LOGGER=logging.getLogger(__name__)
-MAGIC=b'MUPR\x01'
+MAGIC=b'MUPR\x02'
 KINDS=('walking','car','mixed')
 ROADS=tuple(sorted(ROAD_SPEED))
 OBSTACLES=('point','barrier','motorroad')
@@ -43,12 +44,9 @@ def source_key(records,kind):
     if kind not in KINDS: raise ValueError('Invalid prepared graph kind')
     h=sha256(MAGIC+VERSION.encode('ascii')+kind.encode('ascii'))
     for key,record in sorted(records.items()):
-        # Merge precedence depends on timestamp; include all model inputs.
-        encoded=json.dumps([key,record['timestamp'],record.get('source'),
-                            record.get('pbf_version'),record['raw']],
-                           sort_keys=True,separators=(',',':'),ensure_ascii=False,
-                           allow_nan=False).encode('utf8')
-        h.update(struct.pack('<Q',len(encoded)));h.update(encoded)
+        # Tile bytes were hashed at validated ingestion. Plain caller-provided
+        # mappings are hashed afresh; the key still includes the complete record.
+        h.update(struct.pack('<qq',*key));h.update(record_fingerprint(record))
     return h.digest()
 
 

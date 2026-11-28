@@ -300,3 +300,23 @@ class TrafficMemoryTests(unittest.TestCase):
         self.assertNotIn(('raster',a),c.cache)
         self.assertIs(run.snapshot['raster',a],t)
         self.assertIn(('raster',b),c.cache)
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_disk_fingerprint_reused_and_mutations_cannot_make_stale_key(self):
+        from test_tiles import record
+        from tile_test.tiles import TileDisk,record_fingerprint
+        from tile_test.prepared import source_key
+        from tile_test.search import point_tile
+        from unittest.mock import patch
+        import tempfile
+        key=point_tile((48.,11.));plain=record(key,[{'type':'node','id':1,'lat':48.,'lon':11.}])
+        with tempfile.TemporaryDirectory() as td:
+            disk=TileDisk(td,'endpoint');written=disk.write(key,plain);loaded=disk.read(key)
+            self.assertEqual(source_key({key:plain},'walking'),source_key({key:loaded},'walking'))
+            self.assertEqual(written.fingerprint,loaded.fingerprint)
+            with patch('tile_test.tiles.json.dumps',side_effect=AssertionError('repeat JSON serialization')):
+                self.assertEqual(record_fingerprint(loaded),loaded.fingerprint)
+            with self.assertRaises(TypeError):loaded['raw']['elements'][0]['lat']=49.
+            before=source_key({key:loaded},'walking');loaded['timestamp']+=1
+            self.assertNotEqual(before,source_key({key:loaded},'walking'))

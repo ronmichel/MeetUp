@@ -205,8 +205,7 @@ class RemovalAndMetadataTests(unittest.IsolatedAsyncioTestCase):
         from pathlib import Path
         from unittest.mock import patch
         from tile_test.tile_grid import CACHE_SCHEMA
-        with patch.dict(sys.modules,{'tile_test.coordinator':fixtures.get_coordinator()}):
-            mod=importlib.import_module('tile_test.__init__')
+        mod=fixtures.load_integration()
         removed=[]
         class Store:
             def __init__(self,hass,version,key): self.key=key

@@ -90,6 +90,23 @@ class TileTests(unittest.TestCase):
 
 # Minimal HA shims test the real coordinator.fetch orchestration without a running HA.
 import importlib
+def load_integration():
+    """Import the entry-point module with the HA config schema helper stubbed."""
+    ha = types.ModuleType('homeassistant')
+    helpers = types.ModuleType('homeassistant.helpers')
+    cv = types.ModuleType('homeassistant.helpers.config_validation')
+    cv.config_entry_only_config_schema = lambda domain: ('config_entry_only', domain)
+    ha.helpers = helpers
+    helpers.config_validation = cv
+    with patch.dict(sys.modules, {
+        'homeassistant': ha,
+        'homeassistant.helpers': helpers,
+        'homeassistant.helpers.config_validation': cv,
+        'tile_test.coordinator': get_coordinator(),
+    }):
+        return importlib.import_module('tile_test.__init__')
+
+
 class FakeStore:
     def __init__(self,*args): self.data=None
     async def async_load(self): return self.data

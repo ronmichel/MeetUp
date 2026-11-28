@@ -297,9 +297,8 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 accepted=await o.async_step_init({**payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)
 
     async def test_fresh_install_no_migration(self):
-        coordinator=fixtures.get_coordinator()
-        with patch.dict(sys.modules, {'tile_test.coordinator': coordinator}):
-            mod=importlib.import_module('tile_test.__init__')
+        mod=fixtures.load_integration()
+        self.assertEqual(mod.CONFIG_SCHEMA, ('config_entry_only', 'meetup'))
         self.assertFalse(hasattr(mod, 'async_migrate_entry'))
         with self.assertRaises(ValueError):
             entry_settings({'tracker_1':'person.a','tracker_2':'person.b','tracker_3':'person.c'}, {})

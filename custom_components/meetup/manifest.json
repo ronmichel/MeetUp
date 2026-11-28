@@ -3,8 +3,10 @@
   "name": "MeetUp",
   "version": "0.3.17",
   "config_flow": true,
-  "documentation": "https://wiki.openstreetmap.org/wiki/Overpass_API",
-  "codeowners": [],
+  "documentation": "https://github.com/ronmichel/MeetUp#readme",
+  "codeowners": [
+    "@ronmichel"
+  ],
   "dependencies": [
     "device_tracker"
   ],
@@ -13,5 +15,6 @@
   "requirements": [],
   "after_dependencies": [
     "person"
-  ]
+  ],
+  "issue_tracker": "https://github.com/ronmichel/MeetUp/issues"
 }

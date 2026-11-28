@@ -540,7 +540,7 @@ def connector_permitted(graph,p,j,t,offset):
     return guard is None or guard.permits(graph,p,j,t,offset)
 
 
-def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=()):
+def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(), extra_fractions=None):
     """Safe per-edge projections and fallback endpoints within radius via BVH.
 
     endpoint_edges identifies additional directed segments in a frozen cost
@@ -572,12 +572,15 @@ def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(
                 # that its closest interior projection cannot. Include any
                 # endpoints in range when testing directional feasibility.
                 edge = graph.edges[j]
+                fractions = set(extra_fractions(j)) if extra_fractions is not None else set()
                 if not permitted or (directed_endpoints and (edge.forward != edge.backward or j in endpoint_edges)):
-                    for fraction,u in ((0.,edge.u),(1.,edge.v)):
-                        if t != fraction:
-                            d = distance(p,graph.nodes[u])
-                            if d <= radius and connector_permitted(graph,p,j,fraction,d):
-                                found.append((d,tie,j,fraction))
+                    fractions.update((0., 1.))
+                for fraction in fractions:
+                    if t != fraction:
+                        q = interpolate(graph.nodes[edge.u], graph.nodes[edge.v], fraction)
+                        d = distance(p,q)
+                        if d <= radius and connector_permitted(graph,p,j,fraction,d):
+                            found.append((d,tie,j,fraction))
     return tuple((j,t,offset) for offset,_,j,t in sorted(found))
 
 

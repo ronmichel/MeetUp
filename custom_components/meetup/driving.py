@@ -281,14 +281,22 @@ def position_allowed(profile,times,piece_map):
     def permitted(j,f):
         return any(open_at(piece_map.get((a.edge,a.forward),((0.,1.,times.get((a.edge,a.forward),a.base_time_s)),)),f)
                    for a in profile.by_edge[j])
+    # A closure may place the closest admissible snap inside an OSM edge,
+    # not at either OSM node. Retain open interval boundaries for radius queries.
+    def boundaries(j):
+        return {f for a in profile.by_edge[j]
+                for lo,hi,rate in piece_map.get((j,a.forward), ())
+                if isfinite(rate) for f in (lo,hi) if 0.<f<1.}
+    permitted.boundaries=boundaries
     return permitted
 
 
-def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endpoint_edges=(),position_filter=None):
+def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endpoint_edges=(),position_filter=None,extra_fractions=None):
     if not all_snaps and not target and edge_allowed is None and position_filter is None:
         j,t,d=nearest(profile.graph,p,max_distance=radius)
         return [(j,t,d)] if d<=radius else []
-    found=radius_snaps(profile.graph,p,radius,directed_endpoints=all_snaps or bool(endpoint_edges),endpoint_edges=endpoint_edges)
+    found=radius_snaps(profile.graph,p,radius,directed_endpoints=all_snaps or bool(endpoint_edges),endpoint_edges=endpoint_edges,
+                       extra_fractions=extra_fractions or getattr(position_filter,"boundaries",None))
     if target and getattr(profile,'target_edges',None) is not None:
         found=[c for c in found if c[0] in profile.target_edges]
     if edge_allowed is not None:

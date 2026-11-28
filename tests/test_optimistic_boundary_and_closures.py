@@ -174,7 +174,7 @@ class ExtensionReference(unittest.TestCase):
 
     def test_same_edge_snap_change_not_confused_with_original_projection(self):
         # Both directions closed at the start projection. The nearest
-        # admissible original OSM endpoint is still within max_snap.
+        # admissible closure boundary is still within max_snap.
         a,b=BASE,east(BASE,100);pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]));base=pp['car'].arcs[0].base_time_s
         start=interpolate(a,b,.95);target=interpolate(a,b,.97)
         args=dict(profiles=pp,points=[start,target],modes=['car','stationary'],speeds=[CAP,0],max_snap=15)
@@ -183,7 +183,7 @@ class ExtensionReference(unittest.TestCase):
         r,_=solve_profiles(**args,car_times=cost,car_pieces={k:piece for k in cost})
         self.assertIsNotNone(r);self.assertEqual(r['traffic_snap_edges'],static['traffic_snap_edges'])
         self.assertNotEqual(r['traffic_snap_positions'],static['traffic_snap_positions'])
-        self.assertAlmostEqual(r['traffic_snap_positions'][0][0][1],1.)
+        self.assertAlmostEqual(r['traffic_snap_positions'][0][0][1],.96)
 
 
 class CoordinatorPublication(unittest.IsolatedAsyncioTestCase):

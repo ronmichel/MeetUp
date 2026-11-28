@@ -138,7 +138,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 # hence the normal nearest policy selects this same snap.
                 continue
             relaxed=True
-            snap_options[i,target]=choices(profile,p,args['max_snap'],True,target=target,endpoint_edges=profile.by_edge)
+            snap_options[i,target]=choices(profile,p,args['max_snap'],True,target=target,endpoint_edges=profile.by_edge,extra_fractions=getattr(eligible,"boundaries",None))
     if upper is not None and not relaxed:
         # The known open nearest snaps have a feasible verified route; known
         # closures may therefore constrain the lower traversal domain too.

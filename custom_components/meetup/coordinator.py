@@ -3020,7 +3020,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if static_ok and not current_ok: self._map_priority_result=current_selected
                         self.log('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
-                    exact,bounds,self._traffic_meta,self._traffic_expiry=await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or (getattr(self,'_traffic_pause',False) and not graph_changed),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
+                    exact,bounds,self._traffic_meta,self._traffic_expiry=await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
                     lower_result=bounds.get('traffic_lower_result')
                     lower_bounds=bounds.get('traffic_lower_bounds',{})
                     if exact is None: bounds={'skip_reason':'traffic_no_route'}
@@ -3304,6 +3304,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # The routing context belongs to one calculation, not to the cache.
         self._routing_context = None
         self._traffic_meta={}
+        self._traffic_was_paused=getattr(self,'_traffic_pause',False)
         self._traffic_pause=False
         try:
             return await self._calculate_snapshot()
@@ -3377,7 +3378,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if any(self.physical_traffic()):
             expiry=getattr(self,'_traffic_expiry',None)
             due=expiry is not None and expiry<=time.monotonic()
-            self._traffic_pause=bool(not due and unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending','unavailable','paused_or_cache_only',None))
+            # Expiry requires a fresh calculation, not permission to download.
+            # Once paused, stay cache-only until the routing inputs change.
+            settled=(prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first')
+                     and prev.get('traffic_status') not in ('pending','unavailable',None))
+            self._traffic_pause=bool(unchanged and same_speeds and same_groups
+                                     and not self.settings.get('traffic_refresh_stationary',False)
+                                     and (due or getattr(self,'_traffic_was_paused',False) or settled))
             if due:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):

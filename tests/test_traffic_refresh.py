@@ -220,12 +220,12 @@ class FrontierTests(unittest.TestCase):
 
 
 class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_expiry_at_publication_retains_real_route_and_refreshes_despite_overpass(self):
+    async def check_expiry_at_publication(self, refresh_stationary):
         a,b=BASE,east(BASE,200)
         with tempfile.TemporaryDirectory() as td:
             c=init_modes(gps_tests.GPSTests().make(td,[a,b],[5,5]),2)
             c.trackers=c.trackers[:2]
-            c.settings.update(traffic_refresh_stationary=False)
+            c.settings.update(traffic_refresh_stationary=refresh_stationary)
             c.set_mode(0,'car',True);c.set_mode(1,'stationary',True);c.set_traffic(0,True)
             c.traffic_client=FakeClient({('vector',xyz(a)):(Feature((a,b),'residential',.25,9.,False,True),)})
             # Use a real residential graph and fixed-target calculation.
@@ -247,9 +247,31 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
             c.next_fetch=time.time()+300
             c.traffic_client.tiles['vector',xyz(a)]=()
             second=await c._async_update_data()
-            self.assertEqual(len(c.traffic_client.calls),2)
-            self.assertTrue(second['route_available']);self.assertLess(second['travel_seconds'],first['travel_seconds'])
-            self.assertFalse(second['traffic_snapshot_expired'])
+            if refresh_stationary:
+                self.assertEqual(len(c.traffic_client.calls),2)
+                self.assertTrue(second['route_available']);self.assertLess(second['travel_seconds'],first['travel_seconds'])
+                self.assertFalse(second['traffic_snapshot_expired'])
+            else:
+                self.assertEqual(len(c.traffic_client.calls),1)
+                self.assertFalse(second['route_available'])
+                self.assertEqual(second['traffic_reason'],'cache_only')
+                self.assertEqual(second['traffic_status'],'paused_or_cache_only')
+                # A new matcher/graph must not override the stationary policy.
+                c._traffic_matcher=None
+                for _ in range(3):
+                    await c._async_update_data()
+                self.assertEqual(len(c.traffic_client.calls),1)
+                # Movement (or mode change) authorizes a fresh request.
+                c.last_points=None
+                moved=await c._async_update_data()
+                self.assertEqual(len(c.traffic_client.calls),2)
+                self.assertTrue(moved['route_available'])
+
+    async def test_expiry_refreshes_when_enabled(self):
+        await self.check_expiry_at_publication(True)
+
+    async def test_expiry_pauses_when_disabled(self):
+        await self.check_expiry_at_publication(False)
 
     async def test_area_limit_not_proof_of_no_route(self):
         pts=[pos(.4,.3),pos(.4,.7)]

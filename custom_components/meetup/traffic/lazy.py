@@ -264,10 +264,12 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if run.remaining<=0.: break
                 started=client.clock()
                 run.deadline=started+run.remaining
+                metrics={}
                 try:
-                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline,metrics=metrics)
                 finally:
-                    run.remaining=max(0.,run.remaining-max(0.,client.clock()-started))
+                    spent=metrics.get("network_seconds",max(0.,client.clock()-started))
+                    run.remaining=max(0.,run.remaining-spent)
                 # Count attempts, even on failures; a period reset is not a negative request.
                 if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
                     run.requests+=1

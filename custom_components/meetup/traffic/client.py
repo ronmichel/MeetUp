@@ -137,7 +137,8 @@ class Client:
         self.used=new
         return True
 
-    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None):
+    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None):
+        if metrics is not None: metrics["network_seconds"]=0.
         async with self.lock:
             if self._released: return None,'cache_only'
             self.purge()
@@ -150,12 +151,17 @@ class Client:
             if self.clock()<self.backoff.get(kind,0): return None,'backoff'
             if deadline is not None and self.clock()+.25>=deadline: return None,'time_limit'
             delay=max(0.,self.next_request-self.clock())
+            if deadline is not None and self.clock()+delay+.1>=deadline: return None,'time_limit'
             if delay: await asyncio.sleep(delay)
+            if deadline is not None and self.clock()+.1>=deadline: return None,'time_limit'
             try:
                 if not await self.reserve(kind,settings.get('traffic_'+kind+'_limit',190000),settings.get('traffic_reset_day',1)):
                     return None,'budget_exhausted'
             except Exception as exc:
                 _LOG.warning('TRAFFIC ledger blocked (%s)',type(exc).__name__);return None,'ledger_error'
+            # Reservation is durable; if storage was slow, keep the conservative
+            # reservation but do not issue an HTTP request after the deadline.
+            if deadline is not None and self.clock()+.1>=deadline: return None,'time_limit'
             self.next_request=self.clock()+.25
             z,x,y=tile
             url=f'https://api.tomtom.com/maps/orbis/traffic/flow/{kind}/tile/{z}/{x}/{y}'
@@ -163,6 +169,7 @@ class Client:
             if kind=='vector': params['attributes']=ATTRIBUTES
             else: params.update(style='light',tileSize='512')
             started=self.clock()
+            network_finished=False
             try:
                 timeout=8. if deadline is None else min(8.,max(.1,deadline-self.clock()))
                 async with self.session.get(url,params=params,headers={'TomTom-Api-Key':self._key},timeout=ClientTimeout(total=timeout),allow_redirects=False) as r:
@@ -178,6 +185,8 @@ class Client:
                         if len(data)>MAX_BYTES: raise ValueError('response too large')
                     lifetime=ttl(r.headers,300,self.wall())
                     received=self.clock()
+                if metrics is not None: metrics["network_seconds"]=max(0.,self.clock()-started)
+                network_finished=True
                 if lifetime<=0: return None,'cache_not_permitted'
                 if kind=='vector':
                     payload=await asyncio.to_thread(decode,bytes(data),tile)
@@ -187,20 +196,25 @@ class Client:
                     payload=await asyncio.to_thread(decode_raster,bytes(data))
                     _LOG.debug("TRAFFIC raster summary tile=%s size=%s",tile,raster_size(payload))
                 entry=Tile(payload,received+lifetime,received)
-                if entry.expires<=self.clock(): return None,'expired'
                 old=self.lifetimes.get(kind,lifetime)
                 self.lifetimes[kind]=.8*old+.2*lifetime
-                self.cache[kind,tile]=entry
-                while len(self.cache)>128: self.cache.popitem(last=False)
-                self.schedule_purge()
+                if entry.expires>self.clock():
+                    self.cache[kind,tile]=entry
+                    while len(self.cache)>128: self.cache.popitem(last=False)
+                    self.schedule_purge()
                 _LOG.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
                 limited=entry.limited(settings.get('traffic_ttl',300))
-                return (limited,'downloaded') if limited.expires>self.clock() else (None,'expired')
+                # Fresh at receipt, pinned only by the current search. Expired
+                # entries never re-enter the shared cache.
+                return limited,'downloaded'
             except Exception as exc:
                 self.backoff[kind]=self.clock()+60
                 # Never print exception text, response body, request headers or key.
                 _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s',kind,tile,type(exc).__name__)
                 return None,'fetch_error'
+            finally:
+                if metrics is not None and not network_finished:
+                    metrics['network_seconds']=max(0.,self.clock()-started)
 
 
 def shared_client(hass,session,key,store_factory,settings=None,*,entry_id=None):

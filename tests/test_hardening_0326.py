@@ -17,3 +17,44 @@ class ClosureSnapTests(unittest.TestCase):
         result,_=solve_profiles(case.pp,[case.p(.1),case.p(.41)],['car','stationary'],[CAP,0],100,car_times=case.costs,car_pieces=case.pieces)
         self.assertIsNotNone(result)
         self.assertAlmostEqual(result['travel_seconds'],.3*case.base+10/(5/3.6),places=3)
+
+
+class TrafficDeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_decode_stays_pinned_not_shared(self):
+        from test_traffic import Client,Session,Response,xyz,BASE
+        from test_tiles import FakeStore
+        from unittest.mock import patch
+        now=[100.]
+        c=Client(Session([Response(b'',headers={'Cache-Control':'max-age=1'})]),FakeStore(),'key',clock=lambda:now[0])
+        async def decode(*args):
+            now[0]+=2
+            return ()
+        metrics={}
+        with patch('tile_test.traffic.client.asyncio.to_thread',side_effect=decode):
+            entry,status=await c.fetch('vector',xyz(BASE),{},metrics=metrics)
+        self.assertEqual(status,'downloaded')
+        self.assertEqual(entry.expires,101.)
+        self.assertFalse(c.cache)
+        self.assertEqual(metrics['network_seconds'],0.)
+
+    async def test_deadline_before_cooldown_does_not_reserve(self):
+        from test_traffic import Client,Session,xyz,BASE
+        from test_tiles import FakeStore
+        c=Client(Session([]),FakeStore(),'key',clock=lambda:100.)
+        c.next_request=110.
+        self.assertEqual((await c.fetch('vector',xyz(BASE),{},deadline=101.))[1],'time_limit')
+        self.assertFalse(c.used)
+        self.assertFalse(c.session.calls)
+
+    async def test_deadline_after_ledger_does_not_start_http(self):
+        from test_traffic import Client,Session,xyz,BASE
+        from test_tiles import FakeStore
+        now=[100.]
+        class SlowStore(FakeStore):
+            async def async_save(self,data):
+                await super().async_save(data)
+                now[0]+=2
+        c=Client(Session([]),SlowStore(),'key',clock=lambda:now[0])
+        self.assertEqual((await c.fetch('vector',xyz(BASE),{},deadline=101.))[1],'time_limit')
+        self.assertFalse(c.session.calls)
+        self.assertEqual(c.used['vector'],1) # conservative durable reservation

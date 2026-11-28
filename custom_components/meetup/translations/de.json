@@ -11,7 +11,7 @@
       },
       "persons": {
         "title": "Koordinatenquellen auswählen",
-        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt.",
+        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt. Verschiedene feste Mittelpunkte führen zu einem stationären Konflikt.",
         "data": {
           "tracker_1": "Quelle 1 (Person, Device-Tracker oder Zone)",
           "tracker_2": "Quelle 2 (Person, Device-Tracker oder Zone)",
@@ -23,14 +23,14 @@
         "title": "Routing konfigurieren",
         "description": "Gehgeschwindigkeiten gelten nur für bewegliche Quellen. Zonen bleiben stationär.",
         "data": {
-          "speed_1": "Gehgeschwindigkeit Person 1",
-          "speed_2": "Gehgeschwindigkeit Person 2",
-          "speed_3": "Gehgeschwindigkeit Person 3",
+          "speed_1": "Gehgeschwindigkeit Quelle 1",
+          "speed_2": "Gehgeschwindigkeit Quelle 2",
+          "speed_3": "Gehgeschwindigkeit Quelle 3",
           "interval": "Prüfintervall",
           "movement": "Bewegungsschwelle (0 = exakt)",
           "endpoint": "Overpass-API-Adresse",
           "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
-          "speed_4": "Gehgeschwindigkeit Person 4"
+          "speed_4": "Gehgeschwindigkeit Quelle 4"
         },
         "sections": {
           "expert": {
@@ -53,7 +53,7 @@
               "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
               "traffic_zoom": "TomTom-Traffic-Zoom",
               "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
-              "overpass_fallbacks": "Overpass-Ersatzserver (auto, leer = aus, oder URLs durch Leerzeichen/Kommas getrennt)",
+              "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
             }
@@ -69,7 +69,7 @@
       "invalid_name": "Bitte einen Namen eingeben.",
       "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",
       "invalid_speed": "1–12 km/h eingeben.",
-      "invalid_person_count": "Wähle bei der Einrichtung 2 bis 4 Personen. Die Anzahl bleibt danach fest.",
+      "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
       "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
     }
@@ -78,7 +78,7 @@
     "step": {
       "init": {
         "title": "Koordinatenquellen auswählen",
-        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt.",
+        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt. Verschiedene feste Mittelpunkte führen zu einem stationären Konflikt.",
         "data": {
           "tracker_1": "Quelle 1 (Person, Device-Tracker oder Zone)",
           "tracker_2": "Quelle 2 (Person, Device-Tracker oder Zone)",
@@ -89,14 +89,14 @@
       "settings": {
         "title": "Routing konfigurieren",
         "data": {
-          "speed_1": "Gehgeschwindigkeit Person 1",
-          "speed_2": "Gehgeschwindigkeit Person 2",
-          "speed_3": "Gehgeschwindigkeit Person 3",
+          "speed_1": "Gehgeschwindigkeit Quelle 1",
+          "speed_2": "Gehgeschwindigkeit Quelle 2",
+          "speed_3": "Gehgeschwindigkeit Quelle 3",
           "interval": "Prüfintervall",
           "movement": "Bewegungsschwelle (0 = exakt)",
           "endpoint": "Overpass-API-Adresse",
           "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
-          "speed_4": "Gehgeschwindigkeit Person 4"
+          "speed_4": "Gehgeschwindigkeit Quelle 4"
         },
         "sections": {
           "expert": {
@@ -119,7 +119,7 @@
               "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
               "traffic_zoom": "TomTom-Traffic-Zoom",
               "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
-              "overpass_fallbacks": "Overpass-Ersatzserver (auto, leer = aus, oder URLs durch Leerzeichen/Kommas getrennt)",
+              "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
             }
@@ -136,7 +136,7 @@
       "invalid_name": "Bitte einen Namen eingeben.",
       "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",
       "invalid_speed": "1–12 km/h eingeben.",
-      "invalid_person_count": "Wähle bei der Einrichtung 2 bis 4 Personen. Die Anzahl bleibt danach fest.",
+      "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
       "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
     }

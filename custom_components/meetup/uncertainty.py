@@ -169,8 +169,8 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
 # car maps spend seconds on every GPS sample merely to estimate uncertainty.
 MIXED_SCENARIO_WORK=160_000
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap):
-    from .driving import solve_profiles
+def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
+    """Cheap eligibility check shared by the solver and coordinator retry."""
     fixed=0 in speeds
     base=empty_estimate(accuracy,fixed=fixed)
     base['uncertainty_method']='gps_mixed_static_scenarios'
@@ -184,22 +184,36 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
         base['uncertainty_status']='graph_too_large';return base
     if selected.get('snap_strategy')=='alternative_local':
         base['uncertainty_status']='alternative_snap';return base
+    return base
+
+
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap):
+    from .driving import solve_profiles
+    base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
+    if base['uncertainty_status']!='unknown': return base
+    fixed=0 in speeds
     cases=list(scenarios(points,accuracy))
     base['uncertainty_scenarios_planned']=len(cases)
     unique={tuple(p) for q in cases for p in q}
-    if any(not coverage.contains(p) or coverage.clearance(p)<=max_snap+2 for p in unique):
+    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=max_snap+2}
+    if invalid:
         base['uncertainty_status']='incomplete_scenarios'
-        base['uncertainty_failed_scenarios']=len(cases)
+        base['uncertainty_failed_scenarios']=sum(any(tuple(p) in invalid for p in q) for q in cases)
         return base
     point=(selected['latitude'],selected['longitude'])
     ref=selected['travel_seconds'];exact=selected['optimal_travel_seconds']
     spatial=0. if fixed else distance(point,(selected['optimal_latitude'],selected['optimal_longitude']))
     temporal=optimal_temporal=0.;lo=hi=ref
+    seen={}
     for q in cases:
-        try:
-            result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
-                preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'))
-        except ValueError: result=None
+        key=tuple(map(tuple,q))
+        if key not in seen:
+            try:
+                result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
+                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'))
+            except ValueError: result=None
+            seen[key]=result
+        result=seen[key]
         if result is None or (not fixed and result.get('preferred') is None):
             base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1)
             return base

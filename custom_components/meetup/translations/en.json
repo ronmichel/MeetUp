@@ -11,7 +11,7 @@
       },
       "persons": {
         "title": "Select coordinate sources",
-        "description": "Zones are fixed destinations at their centre.",
+        "description": "Zones are fixed destinations at their centre. Distinct fixed centres produce a stationary conflict.",
         "data": {
           "tracker_1": "Source 1 (person, device tracker or zone)",
           "tracker_2": "Source 2 (person, device tracker or zone)",
@@ -23,14 +23,14 @@
         "title": "Configure routing",
         "description": "Walking speeds apply only to mobile sources. Zones remain stationary.",
         "data": {
-          "speed_1": "Walking speed person 1",
-          "speed_2": "Walking speed person 2",
-          "speed_3": "Walking speed person 3",
+          "speed_1": "Walking speed source 1",
+          "speed_2": "Walking speed source 2",
+          "speed_3": "Walking speed source 3",
           "interval": "Check interval",
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "speed_4": "Walking speed person 4"
+          "speed_4": "Walking speed source 4"
         },
         "sections": {
           "expert": {
@@ -53,7 +53,7 @@
               "traffic_refresh_stationary": "Refresh traffic without GPS movement",
               "traffic_zoom": "TomTom Traffic zoom",
               "pbf_path": "Local OSM PBF file (relative to /config or absolute; empty = off)",
-              "overpass_fallbacks": "Overpass fallback servers (auto, empty = off, or space/comma-separated URLs)",
+              "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
               "pbf_index_dir": "PBF index directory (empty = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)"
             }
@@ -69,7 +69,7 @@
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",
       "invalid_speed": "Enter 1–12 km/h.",
-      "invalid_person_count": "Select 2–4 people during setup. The count is fixed afterwards.",
+      "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components."
     }
@@ -78,7 +78,7 @@
     "step": {
       "init": {
         "title": "Select coordinate sources",
-        "description": "Zones are fixed destinations at their centre.",
+        "description": "Zones are fixed destinations at their centre. Distinct fixed centres produce a stationary conflict.",
         "data": {
           "tracker_1": "Source 1 (person, device tracker or zone)",
           "tracker_2": "Source 2 (person, device tracker or zone)",
@@ -89,14 +89,14 @@
       "settings": {
         "title": "Configure routing",
         "data": {
-          "speed_1": "Walking speed person 1",
-          "speed_2": "Walking speed person 2",
-          "speed_3": "Walking speed person 3",
+          "speed_1": "Walking speed source 1",
+          "speed_2": "Walking speed source 2",
+          "speed_3": "Walking speed source 3",
           "interval": "Check interval",
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "speed_4": "Walking speed person 4"
+          "speed_4": "Walking speed source 4"
         },
         "sections": {
           "expert": {
@@ -119,7 +119,7 @@
               "traffic_refresh_stationary": "Refresh traffic without GPS movement",
               "traffic_zoom": "TomTom Traffic zoom",
               "pbf_path": "Local OSM PBF file (relative to /config or absolute; empty = off)",
-              "overpass_fallbacks": "Overpass fallback servers (auto, empty = off, or space/comma-separated URLs)",
+              "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
               "pbf_index_dir": "PBF index directory (empty = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)"
             }
@@ -136,7 +136,7 @@
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",
       "invalid_speed": "Enter 1–12 km/h.",
-      "invalid_person_count": "Select 2–4 people during setup. The count is fixed afterwards.",
+      "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components."
     }

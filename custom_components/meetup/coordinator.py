@@ -21,7 +21,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS, is_zone_source
 from .bounds import source_metadata, select_time_result
-from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed
+from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed, mixed_preflight
 from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
@@ -1384,7 +1384,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def remember_static_mode_result(self,key,data):
         if (self.graph is None or not data.get('within_tolerance') or data.get('search_pending')
-                or data.get('gps_snapshot_superseded')
+                or data.get('gps_snapshot_superseded') or data.get('held_previous_point')
                 or any(self.physical_traffic()) or self.map_conflicting()
                 or data.get('uncertainty_status')=='deferred_gps_change'):
             return
@@ -1598,8 +1598,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # The 160 km/h cap is only a bound, never an ETA conversion.
             data['individual_seconds']=groups.expand(data['individual_seconds'])
             data['bound_scope']+='_car_static_shared_road_model'
-            data['uncertainty_status']='car_profile_not_supported'
-            data['uncertainty_method']='not_evaluated'
+            data['uncertainty_status']='unknown'
+            data['uncertainty_method']='gps_mixed_static_scenarios'
         else:
             data['individual_seconds']=[d/(v/3.6) for d,v in zip(data['individual_m'],self.model_speeds())]
         data['individual_minutes']=[round(v/60,2) for v in data['individual_seconds']]
@@ -2374,6 +2374,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._consumed_http_notices={}
                 self._recheck_cache_only = bool(attempt)
                 data = await self._calculate()
+                generation=getattr(self,'_mode_generation_snapshot',None)
+                if generation is not None and generation!=getattr(self,'_mode_generation',0):
+                    self.restore_http_notices()
+                    return data  # _refresh_locked discards the obsolete mode result
                 if self._refresh_input is None:
                     return {**data, 'position_quality': 'unknown'}
                 # Save metadata before positions() replaces the GPS sample.
@@ -2935,8 +2939,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                  result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'])
             if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
                 return self.uncertainty_result
+            data=mixed_preflight(profiles[1],points,accuracy,result,modes,speeds)
+            if data['uncertainty_status']!='unknown':
+                self.uncertainty_key=(self.graph,key)
+                self.uncertainty_result=data
+                return data
             if getattr(self,'_recheck_cache_only',False):
-                data.update(uncertainty_status='deferred_gps_change',uncertainty_method='gps_mixed_static_scenarios')
+                data['uncertainty_status']='deferred_gps_change'
                 return data
             started=time.monotonic()
             try:
@@ -3156,10 +3165,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
             repair_pending = self.repair_pending(now)
             # A pending local search may still expand from disk without HTTP.
             pending_index=self.pbf_index_pending() and not self.last_result.get('within_tolerance')
-            stable = (not expired and not repair_pending and not local_work and not pending_index
+            old_exhausted=pending_index and (self.last_result.get('search_exhausted') or self.last_result.get('status')=='search_area_exhausted')
+            waiting_for_index=(pending_index and not repair_pending and not local_work
+                               and str(self.last_result.get('reason') or '').startswith('Waiting for local PBF index'))
+            stable = (not expired and not repair_pending and not local_work and not old_exhausted
                       and not self.last_result.get('search_pending')
                       and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('search_exhausted')))
-            if (stable or (waiting_for_http and not pending_index)) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
+            if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
                 self.log('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
                 if data.get('within_tolerance') and self.map_conflicting(data):

@@ -111,7 +111,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     # can enlarge the snap domain, so retaining them as infinite lower costs
     # would change the set of admissible starts/stops in the wrong direction.
     # Base time is keyed by direction (direction-specific maxspeed).
-    base_times={(a.edge,a.forward):a.base_time_s for a in profile.arcs}
+    base_times=profile.base_times
     lower_costs={k:max(base_times[k],o.lo) for k,o in obs.items() if isfinite(o.lo) and o.lo>base_times[k]}
     lower_pieces={}
     for k,v in pieces.items():

@@ -113,3 +113,22 @@ class GreenPublicationTests(unittest.TestCase):
             self.assertEqual(data['lower_bound_seconds'],80.)
             self.assertEqual(data['upper_bound_seconds'],100.)
             self.assertEqual(data['optimality_gap_seconds'],20.)
+
+
+class OverlayTests(unittest.TestCase):
+    def test_overlay_is_immutable_profile_scoped_and_equal_to_raw(self):
+        from test_traffic import profiles,raw,BASE,east,CAP,solve_profiles
+        from tile_test.driving import CostOverlay
+        pp=profiles(raw([BASE,east(BASE,100)],[((1,2),{'maxspeed':'36'})]))
+        a=pp['car'].arcs[0];key=(a.edge,a.forward);cost=a.base_time_s*2
+        times={key:cost};pieces={key:[(0.,1.,cost)]}
+        overlay=CostOverlay(pp['car'],times,pieces)
+        args=(pp,[BASE,east(BASE,100)],['car','stationary'],[CAP,0],10)
+        expected=solve_profiles(*args,car_times=times,car_pieces=pieces)
+        times[key]=10000.;pieces[key].clear()
+        self.assertEqual(solve_profiles(*args,overlay=overlay),expected)
+        with self.assertRaises(TypeError): overlay.times[key]=42.
+        with self.assertRaises(AttributeError): overlay.profile=None
+        other=profiles(raw([BASE,east(BASE,100)],[((1,2),{'maxspeed':'36'})]))
+        with self.assertRaises(ValueError): solve_profiles(other,*args[1:],overlay=overlay)
+        self.assertIs(pp['car'].base_times,pp['car'].base_times)

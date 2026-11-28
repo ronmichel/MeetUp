@@ -11,6 +11,7 @@ from collections import defaultdict
 from functools import cached_property
 from heapq import heappush, heappop
 from math import inf, isfinite
+from types import MappingProxyType
 import re
 
 from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
@@ -120,6 +121,14 @@ class Profile:
         out=defaultdict(list)
         for a in self.arcs: out[a.edge].append(a)
         return out
+
+    @cached_property
+    def arc_by_key(self):
+        return MappingProxyType({(a.edge,a.forward):a for a in self.arcs})
+
+    @cached_property
+    def base_times(self):
+        return MappingProxyType({key:a.base_time_s for key,a in self.arc_by_key.items()})
 
     @cached_property
     def meeting_segments(self):
@@ -306,7 +315,40 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0.):
+class CostOverlay:
+    """Validated, immutable costs scoped to exactly one car profile.
+
+    External callers can still pass raw mappings; those are validated once
+    per call. Internal retries can share this read-only object safely.
+    """
+    __slots__ = ('profile','times','pieces')
+
+    def __init__(self,profile,car_times=None,car_pieces=None):
+        car_times=dict(car_times or {})
+        car_pieces={k:tuple(tuple(row) for row in v) for k,v in (car_pieces or {}).items()}
+        if car_times:
+            known=profile.arc_by_key
+            for key,t in car_times.items():
+                if key not in known or type(t) not in (int,float) or t<known[key].length*3.6/CAR_CAP_KMH*(1-1e-12) or not (isfinite(t) or t==inf):
+                    raise ValueError('Invalid car time overlay')
+        for key,segments in car_pieces.items():
+            if key not in car_times or not segments or segments[0][0]!=0 or segments[-1][1]!=1:
+                raise ValueError('Invalid traffic pieces')
+            last=0.; total=0.; arc=known[key]
+            for lo,hi,rate in segments:
+                if lo!=last or not lo<hi<=1 or not (isfinite(rate) or rate==inf) or rate<arc.length*3.6/CAR_CAP_KMH*(1-1e-12):
+                    raise ValueError('Invalid traffic pieces')
+                total+=(hi-lo)*rate;last=hi
+            if (total==inf)!=(car_times[key]==inf) or (isfinite(total) and abs(total-car_times[key])>1e-7*max(1,total)): raise ValueError('Traffic piece total mismatch')
+        object.__setattr__(self,'profile',profile)
+        object.__setattr__(self,'times',MappingProxyType(car_times))
+        object.__setattr__(self,'pieces',MappingProxyType(car_pieces))
+
+    def __setattr__(self,name,value):
+        raise AttributeError('CostOverlay is immutable')
+
+
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -321,23 +363,13 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     # so even supplied costs cannot invalidate geographic lower bounds.
     snap_options=snap_options or {}
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
-    car_times=dict(car_times or {})
     traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
-    car_pieces=dict(car_pieces or {})
-    if car_times:
-        known={(a.edge,a.forward):a for a in profiles['car'].arcs}
-        for key,t in car_times.items():
-            if key not in known or type(t) not in (int,float) or t<known[key].length*3.6/CAR_CAP_KMH*(1-1e-12) or not (isfinite(t) or t==inf):
-                raise ValueError('Invalid car time overlay')
-    for key,segments in car_pieces.items():
-        if key not in car_times or not segments or segments[0][0]!=0 or segments[-1][1]!=1:
-            raise ValueError('Invalid traffic pieces')
-        last=0.; total=0.; arc=known[key]
-        for lo,hi,rate in segments:
-            if lo!=last or not lo<hi<=1 or not (isfinite(rate) or rate==inf) or rate<arc.length*3.6/CAR_CAP_KMH*(1-1e-12):
-                raise ValueError('Invalid traffic pieces')
-            total+=(hi-lo)*rate;last=hi
-        if (total==inf)!=(car_times[key]==inf) or (isfinite(total) and abs(total-car_times[key])>1e-7*max(1,total)): raise ValueError('Traffic piece total mismatch')
+    if overlay is None:
+        overlay=CostOverlay(profiles.get('car'),car_times,car_pieces)
+    elif (not isinstance(overlay,CostOverlay) or overlay.profile is not profiles.get('car')
+          or car_times is not None or car_pieces is not None):
+        raise ValueError('Cost overlay belongs to a different profile or conflicts with raw costs')
+    car_times,car_pieces=overlay.times,overlay.pieces
     closed_edges=frozenset(j for (j,_),t in car_times.items() if t==inf)
     if any(m=='car' and v<CAR_CAP_KMH/3.6 for m,v in zip(modes,speeds)):
         raise ValueError('Car lower-bound speed must cover the global model cap')

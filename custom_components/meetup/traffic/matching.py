@@ -223,7 +223,7 @@ class Matcher:
     def __init__(self,profile,zoom=13,previous=None):
         self.profile=profile;self.zoom=zoom
         self.tiles={};self.road={}
-        self.base_times={(a.edge,a.forward):a.base_time_s for a in profile.arcs}
+        self.base_times=profile.base_times
         for a in profile.arcs: self.road[a.edge]=a.road
         # Index OSM edges once, with a small margin for ambiguous parallel ways.
         self.edge_grid=defaultdict(list)
@@ -457,14 +457,15 @@ class Matcher:
         # Only inspect raster for edges in available tiles. The same geometry
         # can appear in multiple buffered tiles; merge intervals, not totals.
         relevant={j for j,_ in intervals}|{j for j,_ in ambiguous}
-        for tile in vectors.keys()|rasters.keys():
+        available_tiles=vectors.keys()|rasters.keys()
+        for tile in available_tiles:
             s,w,n,e=xyz_bbox(*tile)
             relevant.update(self.candidates((s,w),(n,e)))
         for arc in (a for j in sorted(relevant) for a in self.profile.by_edge[j]):
             key=(arc.edge,arc.forward);base=arc.base_time_s
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue
             edge_tiles=self.edge_tiles(arc.edge)
-            available=bool(edge_tiles) and edge_tiles.issubset(vectors.keys()|rasters.keys())
+            available=bool(edge_tiles) and edge_tiles.issubset(available_tiles)
             ambiguity_upper=inf
             if key in ambiguous and edge_tiles and edge_tiles.issubset(vectors):
                 # Fully evaluated vector domain only. Worst whole-edge rate

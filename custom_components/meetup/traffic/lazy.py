@@ -4,7 +4,7 @@ from math import inf,cos,radians
 from collections import defaultdict
 import logging,time
 from functools import partial
-from ..driving import solve_profiles
+from ..driving import solve_profiles, CostOverlay
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
@@ -117,9 +117,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             if costs:
                 try:
                     if solve_kwargs.get('fixed_progress') is not None: solve_kwargs['fixed_progress'].clear()
-                    result,bounds=await execute(partial(solve_profiles,**solve_kwargs,car_times=costs,car_pieces=pieces,traffic_sources=sources))
+                    overlay=await execute(CostOverlay,profile,costs,pieces)
+                    result,bounds=await execute(partial(solve_profiles,**solve_kwargs,overlay=overlay,traffic_sources=sources))
                     if result is None and full_snap_coverage:
-                        result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},car_times=costs,car_pieces=pieces,traffic_sources=sources))
+                        result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},overlay=overlay,traffic_sources=sources))
                 except SnapError:
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}
             else: result,bounds=initial,initial_bounds;restore_progress()

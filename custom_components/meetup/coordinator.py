@@ -932,6 +932,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not version:
             changed=getattr(self,'_pbf_ready',False)
             self._pbf_ready=False
+            if changed: self._mode_snapshots={}
             return changed  # previous complete tiles remain usable
         changed=version!=getattr(self,'_pbf_version',None)
         self._pbf_version=version
@@ -957,6 +958,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._local_recovery_memo=None
             self.last_points=self.last_result=None
             self.conflict_attempts={}
+        if changed: self._mode_snapshots={}
         return changed or bool(obsolete)
 
     def _remove_legacy_pbf_index(self):
@@ -1342,7 +1344,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         car_only=self.car_only_graph()
         old_kind=getattr(self,'_graph_kind','walking')
         if (self.cache and self.cache.get('tile_signature') == signature and self.graph is not None
-                and (old_kind!='car' or car_only)):
+                and (old_kind!='car' or car_only)
+                and records.keys()==self.active_records.keys()
+                and all(r is self.active_records[k] or r==self.active_records[k] for k,r in records.items())):
             self.active_records = dict(records)
             if self._coverage is None or self._coverage.keys != coverage.keys:
                 self._coverage = coverage
@@ -2342,8 +2346,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
         profiles=cached[1] if cached and cached[0] is self.graph else None
         if kind!='walking' and not profiles: return
         if kind=='car': graph=profiles['car'].graph
-        if len(graph.edges)<5000: return
+        total_edges=len(graph.edges)+(len(profiles['car'].graph.edges) if kind=='mixed' else 0)
+        if not 5000<=total_edges<=500_000: return
         now=time.monotonic()
+        # Defer the optional write until the graph has remained active for a
+        # normal refresh interval. A quick mode switch should not compete
+        # with compression of the previous graph.
+        stable=getattr(self,'_prepared_stable',None)
+        if stable is None or stable[0]() is not graph or stable[1]!=kind:
+            self._prepared_stable=(weakref_ref(graph),kind,now)
+            return
+        if now-stable[2]<15.: return
         previous=getattr(self,'_prepared_last',{}).get(kind)
         if previous and (previous[0]() is graph or now-previous[1]<300.): return
         records=dict(self.active_records);generation=disk.generation
@@ -2379,6 +2392,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if disk is not None:
                 await self.hass.async_add_executor_job(disk.clear)
                 self._prepared_last={}
+                self._prepared_stable=None
             await self.hass.async_add_executor_job(self.tile_disk.clear)
             try:
                 await self.store.async_remove()

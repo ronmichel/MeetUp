@@ -235,6 +235,7 @@ class PreparedDisk:
             return result
         except FileNotFoundError: return None
         except (OSError,ValueError,KeyError,TypeError,IndexError,OverflowError,RecursionError,struct.error,zlib.error):
+            with self.lock: self._known.pop(kind,None)
             _LOGGER.debug('Prepared routing snapshot unavailable; rebuilding from OSM')
             return None
     def save(self,records,kind,graph,profiles,generation):

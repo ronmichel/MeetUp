@@ -75,8 +75,11 @@ file). It includes exact directed arcs, restrictions, obstacle geometry and
 already-built spatial trees. The exact raw record SHA-256 and integration
 version select the snapshot; a payload checksum and bounded explicit binary
 reader detect corruption. A miss always rebuilds from ordinary OSM tiles.
-Writes are throttled and do not delay route publication. No migration is
-performed and no PBF re-indexing is required.
+Writes are throttled, require a stable graph, and do not delay route publication.
+Only bounded snapshots (at most 500,000 graph edges) are prepared. Unchanged
+walking edges and mapped obstacle geometry are reused exactly on append;
+missing prior obstacle references force a rebuild. No migration is performed
+and no PBF re-indexing is required.
 
 ## Retry and sensitivity hardening (0.3.23)
 

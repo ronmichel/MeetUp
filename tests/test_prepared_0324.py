@@ -46,7 +46,9 @@ class PreparedRoundTrip(unittest.TestCase):
                 modified={key:{**records[key],'timestamp':records[key]['timestamp']+1}}
                 self.assertIsNone(disk.load(modified,kind))
                 path=disk.path(kind);body=bytearray(path.read_bytes());body[-1]^=1;path.write_bytes(body)
-                self.assertIsNone(PreparedDisk(disk.root).load(records,kind))
+                self.assertIsNone(disk.load(records,kind))
+                self.assertTrue(disk.save(records,kind,wg,pp,disk.generation))
+                self.assertIsNotNone(PreparedDisk(disk.root).load(records,kind))
             epoch=disk.generation;disk.clear()
             self.assertFalse(disk.save(records,'car',wg,pp,epoch))
             self.assertFalse(disk.root.exists())

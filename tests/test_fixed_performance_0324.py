@@ -172,3 +172,51 @@ class IncrementalObstacleAndEdges(unittest.TestCase):
         cold=ConnectorGuard(full,'walking')
         self.assertEqual(expanded.connector_guard.graph.edges,cold.graph.edges)
         self.assertTrue(expanded.connector_guard.complete)
+
+
+class FixedProvisional(unittest.IsolatedAsyncioTestCase):
+    async def test_provisional_zone_keeps_exact_target_and_no_schedule(self):
+        import time
+        from test_zone_sources import ZoneRuntime
+        from test_proximity import BASE as ORIGIN,east as e
+        from tile_test.search import point_tile
+        with tempfile.TemporaryDirectory() as td:
+            pts=[e(100),e(300),e(400)]
+            c=ZoneRuntime().make(td,pts)
+            k=point_tile(ORIGIN)
+            road=raw([ORIGIN,e(1000)],[((1,2),{'maxspeed':'36'})])
+            c.tile_disk.write(k,fixtures.record(k,road['elements'],when=time.time()))
+            c.car_modes=[False,True,True]
+            original=c.positions();acc=list(c.gps_accuracy)
+            _,groups=c.make_groups(original,acc,c.model_speeds())
+            c._routing_context=(groups,tuple(v/3.6 for v in c.model_speeds()))
+            c._refresh_input=(tuple(original),tuple(acc));c.last_points=original
+            c._mode_snapshot=c.requested_modes();c._traffic_snapshot=c.requested_traffic()
+            c._mode_generation=c._mode_generation_snapshot=0
+            result,_,_=await c.search_tiles(list(groups.points))
+            self.assertIsNotNone(result)
+            seen=[];c.async_update_listeners=lambda:seen.append(c.data)
+            c.data={'status':'initializing'}
+            self.assertTrue(c.publish_local_progress({**result,'within_tolerance':False},list(groups.points),c.active_records,1024,64))
+            data=seen[-1]
+            self.assertTrue(data['fixed_target']);self.assertEqual(data['stationary_persons'],[1])
+            self.assertEqual((data['latitude'],data['longitude']),pts[0])
+            self.assertEqual(data['individual_seconds'][0],0.)
+            self.assertEqual(data['departure_statuses'][0],'stationary')
+            self.assertFalse(data['within_tolerance']);self.assertFalse(data['boundary_checked'])
+            self.assertNotIn('meeting_timestamp',data)
+
+    async def test_exact_activation_does_not_reuse_changed_raw_at_same_timestamp(self):
+        import time
+        from tile_test.search import point_tile
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            pts=[BASE,east(BASE,100)]
+            a=raw(pts,[((1,2),{})]);k=point_tile(BASE)
+            rec=fixtures.record(k,a['elements'],when=time.time())
+            await c.activate({k:rec})
+            first=c.graph
+            changed=raw([BASE,east(BASE,200)],[((1,2),{})])
+            await c.activate({k:{**rec,'raw':{**rec['raw'],'elements':changed['elements']}}})
+            self.assertIsNot(c.graph,first)
+            self.assertGreater(c.graph.edges[0].length,first.edges[0].length)

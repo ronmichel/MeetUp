@@ -263,3 +263,23 @@ class EnvelopeTests(unittest.TestCase):
                     if max(a[2],b[2])<=x<=min(a[3],b[3]):exhaustive.add(x)
             def objective(x):return max(min(max(0.,b+m*x) for b,m,l,r in group if l<=x<=r) for group in groups)
             self.assertAlmostEqual(min(map(objective,minimax_fractions(groups))),min(map(objective,exhaustive)),places=8)
+
+
+class IncrementalTrafficTests(unittest.TestCase):
+    def test_added_vector_tile_matches_fresh_overlay_and_leaves_old_unchanged(self):
+        from test_traffic_refresh import two_tiles
+        from test_traffic import Matcher,Tile
+        args,a,b,fs=two_tiles();profile=args['profiles']['car']
+        m=Matcher(profile);memo={};first={a:Tile((fs[0],),200.)}
+        prior=m.observations(first,{},memo)
+        snapshot=(dict(prior[0]),dict(prior[1]),dict(prior[2]),prior[3])
+        second={**first,b:Tile((fs[1],),201.)}
+        got=m.observations(second,{},memo)
+        self.assertIsNotNone(memo['incremental_edges'])
+        self.assertEqual(got,Matcher(profile).observations(second,{}))
+        self.assertEqual(prior,snapshot)
+        # Removing or replacing a tile is deliberately a cold overlay.
+        replaced={**second,a:Tile((),202.)}
+        got=m.observations(replaced,{},memo)
+        self.assertIsNone(memo['incremental_edges'])
+        self.assertEqual(got,Matcher(profile).observations(replaced,{}))

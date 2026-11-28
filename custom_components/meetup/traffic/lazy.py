@@ -87,7 +87,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             return s<=north+margin and n>=south-margin and w<=east+margin and e>=west-margin
     else:
         def relevant(tile): return False
-    vector_tiles={};raster_tiles={}; last_signature=None
+    vector_tiles={};raster_tiles={}; last_signature=None; overlay_memo={}
     attempted=run.attempted_tiles; snap_changed=False; lower=None
     incumbent=optimistic=None; optimistic_bounds={}; relaxed=True; local_gap=None
     tolerance=settings.get('optimization_tolerance',10)
@@ -110,7 +110,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
         signature=tuple(sorted((k,t,v.expires,v.token) for k,ts in [('vector',vector_tiles),('raster',raster_tiles)] for t,v in ts.items()))
         if signature!=last_signature:
-            obs,pieces,counts,features=await execute(partial(matcher.observations,green_only=True) if green_intervals else matcher.observations,vector_tiles,raster_tiles)
+            obs,pieces,counts,features=await execute(partial(matcher.observations,memo=overlay_memo,green_only=green_intervals),vector_tiles,raster_tiles)
             last_signature=signature
             costs,pieces=await execute(matcher.cost_overlay,obs,pieces)
             solve_started=time.monotonic()

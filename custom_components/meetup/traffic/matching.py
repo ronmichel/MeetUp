@@ -296,18 +296,24 @@ class Matcher:
             cached=entry.derived.get(previous,{})
             if 'vector_intervals' not in cached: continue
             cells=cached.get('vector_cells')
-            if any(not self.cells(a,b,margin=.0005) for f in entry.data for a,b in zip(f.points,f.points[1:])):
-                continue
             if cells is None:
-                cells=frozenset(cell for f in entry.data for a,b in zip(f.points,f.points[1:])
-                                for cell in self.cells(a,b,margin=.0005))
-                cached['vector_cells']=cells
+                gathered=set();oversized=False
+                for f in entry.data:
+                    for a,b in zip(f.points,f.points[1:]):
+                        rows=self.cells(a,b,margin=.0005)
+                        if not rows: oversized=True;break
+                        gathered.update(rows)
+                    if oversized: break
+                cells=frozenset(gathered)
+                cached['vector_cells']=cells;cached['vector_oversized']=oversized
+            if cached.get('vector_oversized'): continue
             if not all(previous.edge_grid.get(cell,())==self.edge_grid.get(cell,())
                        and all(unchanged(j) for j in self.edge_grid.get(cell,())) for cell in cells):
                 continue
             target=entry.derived.setdefault(self,{})
             target['vector_intervals']=cached['vector_intervals']
             target['vector_cells']=cells
+            target['vector_oversized']=False
             reused+=1
         _LOG.debug('TRAFFIC graph generation reused vector matches=%d',reused)
         return reused
@@ -433,20 +439,47 @@ class Matcher:
         if shared.get('overlay_signature')==signature:
             _LOG.debug('TRAFFIC matching overlay hit tiles=%d elapsed=%.3fs',len(entries),time.monotonic()-start)
             return shared['overlay']
-        hits=0;misses=0
-        intervals=defaultdict(list);ambiguous={};features=0
+        hits=0;misses=0;features=0
+        available_tiles=vectors.keys()|rasters.keys()
+        tokens={t:e.token for t,e in vectors.items()}
+        previous=memo.get('vectors') if memo is not None else None
+        incremental=(not rasters and previous is not None and memo.get('matcher') is self
+                     and all(tokens.get(t) is token for t,token in previous.items()))
+        changed=set(tokens)-set(previous) if incremental else set(available_tiles)
+        relevant=set();contributions=[]
         for tile,entry in vectors.items():
             cached=entry.derived.setdefault(self,{})
             if 'vector_intervals' not in cached:
                 cached['vector_intervals']=self.vector_intervals({tile:entry});misses+=1
             else: hits+=1
             found,uncertain,count=cached['vector_intervals']
-            for key,values in found.items(): intervals[key].extend(values)
-            for key,factor in uncertain.items():
-                ambiguous[key]=max(ambiguous.get(key,1.),factor)
-            features+=count
+            contributions.append((found,uncertain));features+=count
+            if not incremental or tile in changed:
+                relevant.update(j for j,_ in found);relevant.update(j for j,_ in uncertain)
+        for tile in changed:
+            s,w,n,e=xyz_bbox(*tile)
+            relevant.update(self.candidates((s,w),(n,e)))
+        if incremental:
+            # Newly complete tile coverage can change previously partial or
+            # unmonitored arcs even without a new matched feature.
+            relevant.update(j for j in memo['relevant'] if self.edge_tiles(j)&changed)
+        all_relevant=relevant|memo['relevant'] if incremental else relevant
+        intervals=defaultdict(list);ambiguous={}
+        affected={(a.edge,a.forward) for j in relevant for a in self.profile.by_edge[j]} if incremental else None
+        for found,uncertain in contributions:
+            for key in found if affected is None else affected&found.keys():
+                intervals[key].extend(found[key])
+            for key in uncertain if affected is None else affected&uncertain.keys():
+                ambiguous[key]=max(ambiguous.get(key,1.),uncertain[key])
         matched=time.monotonic()
         obs={};pieces={};counts=Counter();g=self.profile.graph;green_edges={}
+        if incremental:
+            old_obs,old_pieces,old_counts,_=memo['output']
+            obs={k:o for k,o in old_obs.items() if k not in affected}
+            pieces={k:v for k,v in old_pieces.items() if k not in affected}
+            counts.update(old_counts)
+            for key in affected:
+                if key in old_obs: counts[old_obs[key].state]-=1
         overlap_conflicts=0; junction_fallbacks=0; large_fallbacks=0
         raster_rows={}
         if green_only:
@@ -454,13 +487,6 @@ class Matcher:
                 cache=entry.derived.setdefault(self,{})
                 if 'green_rows' not in cache: cache['green_rows']=green_rows(entry.data)
                 raster_rows[tile]=cache['green_rows']
-        # Only inspect raster for edges in available tiles. The same geometry
-        # can appear in multiple buffered tiles; merge intervals, not totals.
-        relevant={j for j,_ in intervals}|{j for j,_ in ambiguous}
-        available_tiles=vectors.keys()|rasters.keys()
-        for tile in available_tiles:
-            s,w,n,e=xyz_bbox(*tile)
-            relevant.update(self.candidates((s,w),(n,e)))
         for arc in (a for j in sorted(relevant) for a in self.profile.by_edge[j]):
             key=(arc.edge,arc.forward);base=arc.base_time_s
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue
@@ -553,7 +579,11 @@ class Matcher:
                     obs[key]=Observation(base,est,inf,'raster_estimate',relative_interval=(relative_lo,relative_hi));counts['raster_estimate']+=1
                 else:
                     obs[key]=Observation(base,base,inf,'raster_unknown');counts['raster_unknown']+=1
-        output=(obs,pieces,dict(counts),features)
+        output=(obs,pieces,{k:v for k,v in counts.items() if v},features)
+        if memo is not None:
+            memo.clear()
+            if not rasters:
+                memo.update(matcher=self,vectors=tokens,relevant=all_relevant,output=output,incremental_edges=len(relevant) if incremental else None)
         if owner is not None:
             shared['overlay_signature']=signature;shared['overlay']=output
         _LOG.debug('TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
@@ -565,6 +595,6 @@ class Matcher:
                     logged+=1
                     arc=next(a for a in self.profile.by_edge[j] if a.forward==forward)
                     _LOG.debug('TRAFFIC closure edge=%d way=%s forward=%s road=%s covered_fraction=%.4f',j,arc.way,forward,arc.road,
-                               sum(hi-lo for lo,hi,rate in closure_intervals(intervals[(j,forward)]) if rate==inf))
+                               sum(hi-lo for lo,hi in o.closed))
             if total_closed>logged: _LOG.debug('TRAFFIC closure diagnostic truncated: %d of %d arcs logged',logged,total_closed)
         return output

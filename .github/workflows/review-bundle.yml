@@ -1,0 +1,124 @@
+name: Build Review Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_tests:
+        description: "Include tests/ directory"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "custom_components/meetup/**"
+      - "hacs.json"
+      - "RELEASE_NOTES_*.md"
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Generate integration bundle
+        id: bundle
+        env:
+          INCLUDE_TESTS: ${{ inputs.include_tests || false }}
+          GIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          TEXT_EXTS = {".py", ".json", ".yaml", ".yml"}
+          root = Path(".")
+          manifest = json.loads(
+              (root / "custom_components/meetup/manifest.json").read_text(encoding="utf-8")
+          )
+          version = manifest.get("version", "unknown")
+          short_sha = os.environ.get("GIT_SHA", "")[:7]
+          git_ref = os.environ.get("GIT_REF", "")
+          include_tests = os.environ.get("INCLUDE_TESTS", "false").lower() == "true"
+
+          files = [
+              p
+              for p in sorted((root / "custom_components/meetup").rglob("*"))
+              if p.is_file()
+              and p.suffix in TEXT_EXTS
+              and "__pycache__" not in p.parts
+          ]
+
+          for extra in (Path("hacs.json"), Path(f"RELEASE_NOTES_{version}.md")):
+              if extra.is_file():
+                  files.append(extra)
+
+          if include_tests and (root / "tests").is_dir():
+              files.extend(
+                  p
+                  for p in sorted((root / "tests").rglob("*.py"))
+                  if p.is_file() and "__pycache__" not in p.parts
+              )
+
+          toc = []
+          chunks = []
+          total_lines = 0
+
+          for p in files:
+              text = p.read_text(encoding="utf-8")
+              line_count = len(text.splitlines())
+              total_lines += line_count
+              rel = p.as_posix()
+              toc.append(
+                  f"- {rel} ({line_count} lines, {len(text.encode('utf-8'))} bytes)"
+              )
+              chunks.append(f"\n===== FILE: {rel} =====\n{text.rstrip()}\n")
+
+          header = "\n".join([
+              "# MeetUp Integration Bundle",
+              f"# Version: {version}",
+              f"# Ref: {git_ref}",
+              f"# Commit: {os.environ.get('GIT_SHA', '')}",
+              f"# Files: {len(files)} | Total lines: {total_lines}",
+              "",
+              "## Table of Contents",
+              *toc,
+              "",
+          ])
+
+          suffix = "-with-tests" if include_tests else ""
+          out_name = f"meetup-{version}-{short_sha}{suffix}.txt"
+          out_path = Path("dist") / out_name
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_path.write_text(header + "".join(chunks), encoding="utf-8")
+
+          size_kib = out_path.stat().st_size / 1024
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"bundle_path={out_path.as_posix()}\n")
+              fh.write(f"bundle_name={out_path.stem}\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(f"### Review Bundle `{out_name}`\n")
+              fh.write(f"- **Version:** `{version}` (`{short_sha}`)\n")
+              fh.write(
+                  f"- **Dateien:** {len(files)} ({total_lines} Zeilen, {size_kib:.1f} KiB)\n"
+              )
+          PY
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bundle.outputs.bundle_name }}
+          path: ${{ steps.bundle.outputs.bundle_path }}
+          retention-days: 14

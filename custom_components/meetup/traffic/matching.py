@@ -227,6 +227,7 @@ class Matcher:
         for a in profile.arcs: self.road[a.edge]=a.road
         # Index OSM edges once, with a small margin for ambiguous parallel ways.
         self.edge_grid=defaultdict(list)
+        self.long_edges=set()
         g=profile.graph;start=0
         if previous is not None and previous.zoom==zoom:
             old=previous.profile.graph;n=len(old.edges)
@@ -234,11 +235,16 @@ class Matcher:
                     and all(g.nodes.get(node)==point for node,point in old.nodes.items())):
                 self.edge_grid.update(previous.edge_grid)
                 self.tiles.update(previous.tiles)
+                self.long_edges.update(previous.long_edges)
                 start=n
         changed=set()
         for j in range(start,len(g.edges)):
             e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v]
-            for cell in self.cells(a,b,margin=.0005):
+            cells=self.cells(a,b,margin=.0005)
+            if not cells:
+                self.long_edges.add(j)
+                continue
+            for cell in cells:
                 if start and cell not in changed:
                     self.edge_grid[cell]=list(self.edge_grid.get(cell,()))
                     changed.add(cell)
@@ -252,6 +258,13 @@ class Matcher:
         xs=range(floor((w-lon_margin)*scale),floor((e+lon_margin)*scale)+1)
         if len(ys)*len(xs)>10000: return ()
         return ((y,x) for y in ys for x in xs)
+    def candidates(self,a,b,margin=0.):
+        """Grid lookup with conservative fallback for oversized rectangles."""
+        cells=self.cells(a,b,margin)
+        if not cells:
+            return set(range(len(self.profile.graph.edges)))
+        return self.long_edges | {j for cell in cells for j in self.edge_grid.get(cell,())}
+
     def transfer_vector_cache(self,previous,snapshot):
         """Reuse only matches whose entire possible candidate domain is unchanged.
 
@@ -261,6 +274,9 @@ class Matcher:
         Do not transfer raster evidence or aggregate overlays.
         """
         if previous is None or previous.zoom!=self.zoom: return 0
+        # Rare oversized geometries use a wider candidate domain. Recompute
+        # rather than reusing an incomplete grid-only certificate.
+        if self.long_edges or previous.long_edges: return 0
         old,new=previous.profile,self.profile
         verified={}
         def unchanged(j):
@@ -280,6 +296,8 @@ class Matcher:
             cached=entry.derived.get(previous,{})
             if 'vector_intervals' not in cached: continue
             cells=cached.get('vector_cells')
+            if any(not self.cells(a,b,margin=.0005) for f in entry.data for a,b in zip(f.points,f.points[1:])):
+                continue
             if cells is None:
                 cells=frozenset(cell for f in entry.data for a,b in zip(f.points,f.points[1:])
                                 for cell in self.cells(a,b,margin=.0005))
@@ -314,7 +332,7 @@ class Matcher:
                 accepted=set();rejected=set();max_error=0.
                 features+=1
                 for c,d in zip(f.points,f.points[1:]):
-                    candidates=set(j for cell in self.cells(c,d,margin=.0005) for j in self.edge_grid.get(cell,()))
+                    candidates=self.candidates(c,d,margin=.0005)
                     hits=[]
                     for j in candidates:
                         e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v]
@@ -441,8 +459,7 @@ class Matcher:
         relevant={j for j,_ in intervals}|{j for j,_ in ambiguous}
         for tile in vectors.keys()|rasters.keys():
             s,w,n,e=xyz_bbox(*tile)
-            for cell in self.cells((s,w),(n,e)):
-                relevant.update(self.edge_grid.get(cell,()))
+            relevant.update(self.candidates((s,w),(n,e)))
         for arc in (a for j in sorted(relevant) for a in self.profile.by_edge[j]):
             key=(arc.edge,arc.forward);base=arc.base_time_s
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue

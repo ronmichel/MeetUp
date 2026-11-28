@@ -58,3 +58,19 @@ class TrafficDeadlineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await c.fetch('vector',xyz(BASE),{},deadline=101.))[1],'time_limit')
         self.assertFalse(c.session.calls)
         self.assertEqual(c.used['vector'],1) # conservative durable reservation
+
+
+class LongEdgeTests(unittest.TestCase):
+    def test_long_edge_and_long_query_never_disappear_from_index(self):
+        from test_traffic import profiles,raw,Matcher,Feature,Tile,xyz
+        from tile_test.routing import interpolate
+        a,b=(48.,11.),(48.2,11.2)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        m=Matcher(pp['car'])
+        self.assertEqual(m.long_edges,{0})
+        c,d=(48.08,11.08),(48.082,11.082)
+        self.assertIn(0,m.candidates(c,d,.0005))
+        self.assertIn(0,m.candidates(a,b,.0005))
+        f=Feature((c,d),'residential',.5,18.,False,True)
+        intervals,_,_=m.vector_intervals({xyz(c):Tile((f,),100.)})
+        self.assertIn((0,True),intervals)

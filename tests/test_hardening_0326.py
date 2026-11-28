@@ -132,3 +132,20 @@ class OverlayTests(unittest.TestCase):
         other=profiles(raw([BASE,east(BASE,100)],[((1,2),{'maxspeed':'36'})]))
         with self.assertRaises(ValueError): solve_profiles(other,*args[1:],overlay=overlay)
         self.assertIs(pp['car'].base_times,pp['car'].base_times)
+
+
+class PBFProbeTests(unittest.TestCase):
+    def test_unchanged_sidecar_does_not_get_read_again(self):
+        from tile_test import pbf
+        from pathlib import Path
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'region.osm.pbf';path.write_bytes(b'data')
+            side=path.with_name('region.poly');side.write_text('region\n1\n 10 47\n 12 47\n 12 49\n 10 49\n 10 47\nEND\nEND\n')
+            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            first=provider.probe();self.assertIsNotNone(first)
+            with patch.object(Path,'read_bytes',side_effect=AssertionError('unnecessary read')):
+                self.assertEqual(provider.probe(),first)
+            path.write_bytes(b'changed data')
+            self.assertNotEqual(provider.probe(),first)

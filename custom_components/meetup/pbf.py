@@ -308,20 +308,22 @@ def build_index(path,target,version):
             if not count and not way_count: raise ValueError('Empty PBF')
             db.execute('DROP TABLE needed')
             good=[];bad=[];incomplete=0
-            for ident,data in db.execute('SELECT id,refs FROM ways'):
-                refs=set(unpack_refs(data));coords=[r[1:3] for r in rows_for(db,'nodes',refs)]
-                if not coords:
-                    # No geographic anchor at all: cannot safely locate this missing way.
-                    bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
-                else:
-                    lats,lons=zip(*coords)
-                    bbox=(ident,min(lats),max(lats),min(lons),max(lons))
-                    # A missing reference may be anywhere, even outside the
-                    # known nodes' bounding box. Do not certify any cell from
-                    # an incomplete extract (or an unsupported dateline way).
-                    if len(coords)!=len(refs) or max(lons)-min(lons)>180:
+            cursor=db.execute('SELECT id,refs FROM ways')
+            while batch:=cursor.fetchmany(256):
+                decoded=[(ident,set(unpack_refs(data))) for ident,data in batch]
+                needed={ref for _,refs in decoded for ref in refs}
+                found={r[0]:r[1:3] for r in rows_for(db,'nodes',needed)}
+                for ident,refs in decoded:
+                    coords=[found[ref] for ref in refs if ref in found]
+                    if not coords or len(coords)!=len(refs):
+                        # A missing reference may be outside every known bound.
                         bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
-                    else: good.append(bbox)
+                    else:
+                        lats,lons=zip(*coords)
+                        if max(lons)-min(lons)>180:
+                            bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
+                        else:
+                            good.append((ident,min(lats),max(lats),min(lons),max(lons)))
                 if len(good)+len(bad)>=4096:
                     db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good);good.clear()
                     db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad);bad.clear()
@@ -402,6 +404,7 @@ class PBFProvider:
         self._version=None
         self._rings=None
         self._coverage_cache={}
+        self._probe_signature=None
         self._tile_failures={}
 
     def _forget_source(self):
@@ -411,6 +414,7 @@ class PBFProvider:
             self._index_epoch+=1
             self._version=None
             self._rings=None
+            self._probe_signature=None
             self._coverage_cache.clear()
             self._tile_failures.clear()
 
@@ -423,8 +427,17 @@ class PBFProvider:
                     self._forget_source()
                     self.status="coverage_unknown"
                     return None
+                def stat_key(path):
+                    st=path.stat()
+                    return (str(path.resolve()),st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                signature=(stat_key(self.path),stat_key(poly))
+                if signature==self._probe_signature and self._version is not None:
+                    return self._version
                 data=poly.read_bytes()
                 version=identity(self.path,data)
+                if signature!=(stat_key(self.path),stat_key(poly)):
+                    raise ValueError("PBF or sidecar changed during discovery")
+                self._probe_signature=signature
                 if version!=self._version:
                     self._rings=(parse_geojson if poly.suffix=='.geojson' else parse_poly)(data.decode('utf8'))
                     self._version=version

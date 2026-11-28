@@ -46,7 +46,10 @@ def decode(data):
     if ctype==3 and (not palette or len(palette)//3>1<<depth or len(alpha)>len(palette)//3): raise ValueError('invalid PNG palette')
     if alpha and ((ctype==2 and len(alpha)!=6) or (ctype==0 and len(alpha)!=2) or ctype in (4,6)): raise ValueError('invalid PNG transparency')
     stride=(w*channels*depth+7)//8;bpp=max(1,(channels*depth+7)//8);expected=h*(stride+1)
-    dec=zlib.decompressobj();raw=dec.decompress(compressed,expected+1)
+    try:
+        dec=zlib.decompressobj();raw=dec.decompress(compressed,expected+1)
+    except zlib.error:
+        raise ValueError('invalid PNG compressed data') from None
     if len(raw)!=expected or not dec.eof or dec.unused_data or dec.unconsumed_tail: raise ValueError('invalid PNG compressed data')
     previous=bytearray(stride);out=bytearray();pos=0
     transparent=struct.unpack('>HHH',alpha) if ctype==2 and alpha else struct.unpack('>H',alpha)[0] if ctype==0 and alpha else None

@@ -185,7 +185,7 @@ def walking_profile(graph, previous=None):
     return profile
 
 
-def driving_profile(raw, previous=None, incremental=False):
+def driving_profile(raw, previous=None, incremental=False, *, shared_state=None):
     nodes={e['id']:(e['lat'],e['lon']) for e in raw['elements'] if e['type']=='node'}
     blocked={e['id'] for e in raw['elements'] if e['type']=='node' and car_blocked(e.get('tags',{}))}
     rules=defaultdict(list); excluded=set(); unsupported=0
@@ -210,8 +210,10 @@ def driving_profile(raw, previous=None, incremental=False):
             if not (via_ways or fr or to) and via:
                 excluded.update(w['id'] for w in raw['elements'] if w['type']=='way' and any(v in w['nodes'] for v in via))
             unsupported+=1
-    all_ways=[el for el in raw['elements'] if el['type']=='way']
-    node_records={el['id']:el for el in raw['elements'] if el['type']=='node'} if incremental else {}
+    # The coordinator supplies the walking graph's exact raw indexes built
+    # from this same immutable raw snapshot; standalone callers build their own.
+    all_ways=shared_state[1] if shared_state is not None else [el for el in raw['elements'] if el['type']=='way']
+    node_records=shared_state[0] if shared_state is not None else ({el['id']:el for el in raw['elements'] if el['type']=='node'} if incremental else {})
     state=getattr(previous,'_osm_build_state',None) if incremental else None
     edges=[]; arcs=[]; stops=set(); used=set(); eligible=set()
     delta=False; start=0; arc_start=0

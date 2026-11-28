@@ -79,6 +79,20 @@ groups and speeds still match and the final GPS snapshot was verified. The CI
 also compares a synthetic residential-grid car switch against the PR base. New timing/counter attributes distinguish graph construction,
 mixed solving, disk-cache reuse and PBF generation.
 
+## Additional production hardening (0.3.19)
+
+Accept quantized zero-length flow segments without inventing a road observation;
+reject malformed commands and out-of-range coordinates. Near-unity relative
+speed overshoot (up to 0.0001) is capped to the existing free-flow model;
+grossly invalid observations remain errors. Failed setup releases the shared
+traffic registration. PBF index metadata is synchronized without locking the
+long index build, and successful rebuilds reset obsolete tile-failure cooldowns.
+Current-version PBF tiles do not need periodic recompression; actual OSM
+snapshot freshness remains independently reported. Optional expert fields may
+be cleared. GPS retry preserves unpublished HTTP failure notices. Large
+certified graphs release raw comparison indexes (cold rebuild on later
+expansion); walking/car profiles share raw reference indexes on smaller maps.
+
 ## Repository and release hardening (0.3.18)
 
 No routing, traffic, cache-format or configuration-schema changes. The project is

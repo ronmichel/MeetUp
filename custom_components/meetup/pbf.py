@@ -14,7 +14,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
 from .connector import LINE_BARRIERS
@@ -391,6 +391,8 @@ class PBFProvider:
         self.path=Path(path)
         self.index=Path(index_path)
         self.lock=index_lock(self.index)
+        self._state_lock=RLock()
+        self._index_epoch=0
         self._failed_version=None
         self._retry_at=0.
         self.status="not_checked"
@@ -400,54 +402,67 @@ class PBFProvider:
         self._tile_failures={}
 
     def _forget_source(self):
-        # The coordinator separately retains already extracted old tiles.
-        # A missing/invalid sidecar must not authorize new local coverage.
-        self._version=None
-        self._rings=None
-        self._coverage_cache.clear()
-        self._tile_failures.clear()
+        with self._state_lock:
+            # The coordinator separately retains already extracted old tiles.
+            # A missing/invalid sidecar must not authorize new local coverage.
+            self._index_epoch+=1
+            self._version=None
+            self._rings=None
+            self._coverage_cache.clear()
+            self._tile_failures.clear()
 
     def probe(self):
         """Cheap version/coverage discovery; never creates the index."""
-        try:
-            poly=sidecar(self.path)
-            if poly is None:
+        with self._state_lock:
+            try:
+                poly=sidecar(self.path)
+                if poly is None:
+                    self._forget_source()
+                    self.status="coverage_unknown"
+                    return None
+                data=poly.read_bytes()
+                version=identity(self.path,data)
+                if version!=self._version:
+                    self._rings=(parse_geojson if poly.suffix=='.geojson' else parse_poly)(data.decode('utf8'))
+                    self._version=version
+                    self._index_epoch+=1
+                    self._coverage_cache.clear();self._tile_failures.clear()
+                    self.status="available"
+                return version
+            except (OSError,ValueError,RuntimeError):
                 self._forget_source()
-                self.status="coverage_unknown"
+                self.status="source_unavailable"
                 return None
-            data=poly.read_bytes()
-            version=identity(self.path,data)
-            if version!=self._version:
-                self._rings=(parse_geojson if poly.suffix=='.geojson' else parse_poly)(data.decode('utf8'))
-                self._version=version
-                self._coverage_cache.clear();self._tile_failures.clear()
-                self.status="available"
-            return version
-        except (OSError,ValueError,RuntimeError):
-            self._forget_source()
-            self.status="source_unavailable"
-            return None
 
     def covers(self,box):
-        if not self._rings or not self._version:return False
-        key=tuple(box)
-        if key not in self._coverage_cache:
-            if len(self._coverage_cache)>=8192:self._coverage_cache.clear()
-            self._coverage_cache[key]=covered(box,self._rings)
-        return self._coverage_cache[key]
+        with self._state_lock:
+            if not self._rings or not self._version:return False
+            key=tuple(box)
+            if key not in self._coverage_cache:
+                if len(self._coverage_cache)>=8192:self._coverage_cache.clear()
+                self._coverage_cache[key]=covered(box,self._rings)
+            return self._coverage_cache[key]
 
     def coverage_mask(self,boxes):
         """Potentially available local tiles, including known incomplete ways."""
         if not self.ready():return [False]*len(boxes)
         now=time.monotonic()
-        self._tile_failures={k:v for k,v in self._tile_failures.items() if v>now}
+        with self._state_lock:
+            version=self._version
+            epoch=self._index_epoch
+            self._tile_failures={k:v for k,v in self._tile_failures.items() if v>now}
+            allowed=[self.covers(b) and tuple(b) not in self._tile_failures for b in boxes]
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
-                def valid(b):
-                    if not self.covers(b) or tuple(b) in self._tile_failures:return False
+                meta=db.execute('SELECT version,schema FROM metadata').fetchone()
+                if meta!=(version,INDEX_SCHEMA): return [False]*len(boxes)
+                def valid(b,covered):
+                    if not covered:return False
                     s,w,n,e=rounded_bbox(b)
                     return not db.execute('SELECT 1 FROM incomplete_space WHERE s<=? AND n>=? AND w<=? AND e>=? LIMIT 1',(n,s,e,w)).fetchone()
-                return [valid(b) for b in boxes]
+                result=[valid(b,covered) for b,covered in zip(boxes,allowed)]
+            with self._state_lock:
+                return result if (version,epoch)==(self._version,self._index_epoch) else [False]*len(boxes)
         except (OSError,sqlite3.Error):return [False]*len(boxes)
 
     def snapshot_timestamp(self):
@@ -455,26 +470,31 @@ class PBFProvider:
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
                 version,timestamp,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
-            if version==self._version and schema==INDEX_SCHEMA:
+            with self._state_lock:
+                current=self._version
+            if version==current and schema==INDEX_SCHEMA:
                 return stamp({'osm3s':{'timestamp_osm_base':timestamp}})[0]
         except (OSError,sqlite3.Error,TypeError,ValueError): pass
         return None
 
     def can_prepare(self):
-        return not (self._version==self._failed_version and time.monotonic()<self._retry_at)
+        with self._state_lock:
+            return not (self._version==self._failed_version and time.monotonic()<self._retry_at)
 
     def ready(self):
-        if not self._version: return False
+        with self._state_lock: version=self._version
+        if not version: return False
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
                 meta=db.execute('SELECT version,schema FROM metadata').fetchone()
-            return bool(meta and meta==(self._version,INDEX_SCHEMA))
+            with self._state_lock:
+                return bool(meta and version==self._version and meta==(version,INDEX_SCHEMA))
         except (OSError,sqlite3.Error): return False
 
     def prepare(self):
         version=self.probe()
         if not version: return False
-        if version==self._failed_version and time.monotonic()<self._retry_at: return False
+        if not self.can_prepare(): return False
         if self.ready():
             self.status='ready';return True
         if not self.lock.acquire(blocking=False):
@@ -486,10 +506,17 @@ class PBFProvider:
             build_index(self.path,self.index,version)
             if self.probe()!=version:
                 self.status='source_changed';return False
-            self.status='ready';_LOGGER.info('Local OSM PBF index ready');return True
+            with self._state_lock:
+                if self._version!=version: return False
+                self._tile_failures.clear()
+                self._index_epoch+=1
+                self.status='ready'
+            _LOGGER.info('Local OSM PBF index ready');return True
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
-            self._failed_version=version;self._retry_at=time.monotonic()+300
-            self.status='index_failed'
+            with self._state_lock:
+                if self._version==version:
+                    self._failed_version=version;self._retry_at=time.monotonic()+300
+                    self.status='index_failed'
             _LOGGER.warning('Local OSM PBF index unavailable (%s); falling back to Overpass',type(exc).__name__)
             return False
         finally: self.lock.release()
@@ -503,7 +530,10 @@ class PBFProvider:
         version=self.probe()
         if not version or not self.ready(): return {}
         now=time.monotonic()
-        boxes=[tuple(b) for b in boxes if self.covers(b) and self._tile_failures.get(tuple(b),0)<=now]
+        with self._state_lock:
+            epoch=self._index_epoch
+            if self._version!=version: return {}
+            boxes=[tuple(b) for b in boxes if self.covers(b) and self._tile_failures.get(tuple(b),0)<=now]
         if not boxes: return {}
         result={}
         index_stat=None
@@ -516,26 +546,36 @@ class PBFProvider:
                 for box in boxes:
                     try: result[box]=extract_tile(db,box,v,ts,max_bytes)
                     except (ValueError,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
-                        self._tile_failures[box]=time.monotonic()+300
+                        self.note_tile_failure(box,version,epoch)
                         _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
             if self.probe()!=version:
                 self.status='source_changed';return {}
-            self.status='ready' if result else 'tile_failed'
+            with self._state_lock:
+                if (version,epoch)!=(self._version,self._index_epoch): return {}
+                self.status='ready' if result else 'tile_failed'
             return result
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
-            self.status='tile_failed'
-            for box in boxes: self._tile_failures[box]=time.monotonic()+300
+            for box in boxes: self.note_tile_failure(box,version,epoch)
             self._handle_index_failure(exc,index_stat)
             return {}
 
+    def note_tile_failure(self,box,version,epoch,backoff=True):
+        with self._state_lock:
+            if (version,epoch)==(self._version,self._index_epoch):
+                self.status='tile_failed'
+                if backoff: self._tile_failures[tuple(box)]=time.monotonic()+300
+
     def _handle_index_failure(self,exc,index_stat):
         # Never remove a healthy index on BUSY/LOCKED/IOERR.
-        code=getattr(exc,'sqlite_errorcode',0) & 0xff
+        code=(getattr(exc,'sqlite_errorcode',None) or 0) & 0xff
         if index_stat is not None and code in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB) and self.lock.acquire(blocking=False):
             try:
                 current=self.index.stat()
                 if (current.st_dev,current.st_ino)==(index_stat.st_dev,index_stat.st_ino):
                     self.index.unlink(missing_ok=True)
+                    with self._state_lock:
+                        self._tile_failures.clear()
+                        self._index_epoch+=1
             except OSError:pass
             finally:self.lock.release()
         _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
@@ -548,7 +588,10 @@ class PBFProvider:
             return None
         if not self.ready():
             if not build or not self.prepare(): return None
-        if not build and self._tile_failures.get(tuple(box),0)>time.monotonic():return None
+        with self._state_lock:
+            epoch=self._index_epoch
+            if self._version!=version or not self.covers(box): return None
+            if not build and self._tile_failures.get(tuple(box),0)>time.monotonic():return None
         index_stat=None
         try:
             index_stat=self.index.stat()
@@ -558,9 +601,10 @@ class PBFProvider:
                 record=extract_tile(db,box,v,ts,max_bytes)
             if self.probe()!=version:
                 self.status='source_changed';return None
-            self.status='ready';return record
+            with self._state_lock:
+                if (version,epoch)!=(self._version,self._index_epoch): return None
+                self.status='ready';return record
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
-            self.status='tile_failed'
-            if not build:self._tile_failures[tuple(box)]=time.monotonic()+300
+            self.note_tile_failure(box,version,epoch,backoff=not build)
             self._handle_index_failure(exc,index_stat)
             return None

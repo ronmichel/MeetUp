@@ -71,23 +71,24 @@ def value(data):
     return decoded[0]
 
 
-def lines(commands):
+def lines(commands, extent=4096):
     x=y=pos=0; line=[]
     while pos<len(commands):
         cmd=commands[pos];pos+=1; kind,count=cmd&7,cmd>>3
         if kind not in (1,2) or count<=0 or pos+2*count>len(commands): raise ValueError('invalid line command')
         if kind==1 and count!=1: raise ValueError('invalid line start')
         if kind==1 and line:
-            if len(set(line))<2: raise ValueError('short or degenerate line')
-            yield tuple(line);line=[]
+            if len(line)<2: raise ValueError('short line')
+            if any(p!=line[0] for p in line[1:]): yield tuple(line)
+            line=[]
         if kind==2 and not line: raise ValueError('line without start')
         for _ in range(count):
             x+=zig(commands[pos]);y+=zig(commands[pos+1]);pos+=2
-            if max(abs(x),abs(y))>1<<24: raise ValueError('invalid geometry coordinate')
+            if max(abs(x),abs(y))>min(1<<24,64*extent): raise ValueError('invalid geometry coordinate')
             line.append((x,y))
     if line:
-        if len(set(line))<2: raise ValueError('short or degenerate line')
-        yield tuple(line)
+        if len(line)<2: raise ValueError('short line')
+        if any(p!=line[0] for p in line[1:]): yield tuple(line)
 
 
 def decode(data,tile):
@@ -125,12 +126,20 @@ def decode(data,tile):
             def speed(name,maximum):
                 if name not in props: return None
                 v=props[name]
-                if type(v) not in (int,float) or not isfinite(v) or not 0<=v<=maximum: raise ValueError('invalid MVT speed')
-                return float(v)
+                # Traffic cost factors are never faster than OSM free flow.
+                # Accept only a small near-unity overshoot; grossly invalid
+                # observations still fail closed rather than becoming OSM gaps.
+                limit=1.0001 if name=='relative_speed' else maximum
+                if type(v) not in (int,float) or not isfinite(v) or not 0<=v<=limit: raise ValueError('invalid MVT speed')
+                return min(float(v),maximum)
             category=props.get('road_subcategory') if props.get('road_category')=='street' else props.get('road_category')
-            for line in lines(commands):
-                points=tuple(pixel_to_latlon(*tile,x,y,extent) for x,y in line)
-                result.append(Feature(points,str(category or props.get('road_category','')),speed('relative_speed',1),speed('absolute_speed',500),props.get('road_closure') is True,props.get('part_of_two_way_road') is True,props.get('openlr') if isinstance(props.get('openlr'),str) else None))
+            relative,absolute=speed('relative_speed',1),speed('absolute_speed',500)
+            for line in lines(commands,extent):
+                try:
+                    points=tuple(pixel_to_latlon(*tile,x,y,extent) for x,y in line)
+                except OverflowError:
+                    raise ValueError('invalid geometry coordinate') from None
+                result.append(Feature(points,str(category or props.get('road_category','')),relative,absolute,props.get('road_closure') is True,props.get('part_of_two_way_road') is True,props.get('openlr') if isinstance(props.get('openlr'),str) else None))
     # An empty protobuf Tile is a legitimate empty coverage response; an
     # unrelated nonempty layer is not a valid traffic observation.
     if data and not found: raise ValueError('Traffic flow layer missing')

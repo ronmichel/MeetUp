@@ -77,6 +77,8 @@ def flatten(data):
     expert = values.pop('expert', None)
     if isinstance(expert, dict):
         values.update({k: v for k, v in expert.items() if k in EXPERT})
+        for key in ('pbf_path','pbf_index_dir','overpass_fallbacks','traffic_api_key'):
+            values[key]=expert.get(key,'')
     for key in ('name', 'endpoint', 'traffic_api_key', 'pbf_path', 'pbf_index_dir', 'overpass_fallbacks'):
         if isinstance(values.get(key), str):
             values[key] = values[key].strip()
@@ -101,10 +103,10 @@ def schema(values, count, excluded=(), errors=None):
         dest[vol.Required(key, default=default)] = selector.NumberSelector(
             selector.NumberSelectorConfig(**kwargs))
     fields[vol.Required('endpoint', default=values.get('endpoint', DEFAULTS['endpoint']))] = str
-    expert[vol.Required('pbf_path', default=values.get('pbf_path',''))] = str
-    expert[vol.Required('pbf_index_dir', default=values.get('pbf_index_dir',''))] = str
-    expert[vol.Required('overpass_fallbacks', default=values.get('overpass_fallbacks','auto'))] = str
-    expert[vol.Required('traffic_api_key', default=values.get('traffic_api_key',''))] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
+    expert[vol.Optional('pbf_path', description={'suggested_value':values.get('pbf_path','')})] = str
+    expert[vol.Optional('pbf_index_dir', description={'suggested_value':values.get('pbf_index_dir','')})] = str
+    expert[vol.Optional('overpass_fallbacks', description={'suggested_value':values.get('overpass_fallbacks','auto')})] = str
+    expert[vol.Optional('traffic_api_key', description={'suggested_value':values.get('traffic_api_key','')})] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
     expert[vol.Required('traffic_strategy', default=values.get('traffic_strategy','hybrid'))] = selector.SelectSelector(selector.SelectSelectorConfig(options=['raster_first','hybrid','vector','raster'],mode=selector.SelectSelectorMode.DROPDOWN,translation_key='traffic_strategy'))
     expert[vol.Required('traffic_refresh_stationary', default=values.get('traffic_refresh_stationary',False))] = bool
     fields[vol.Required('expert')] = section(vol.Schema(expert), {'collapsed': not (errors and (errors.get('base') in ('invalid_number','invalid_traffic','invalid_pbf_path','invalid_endpoint') or EXPERT.intersection(errors)))})

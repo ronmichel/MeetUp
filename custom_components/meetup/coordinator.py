@@ -872,7 +872,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 'tiles_required': len(records), 'tiles_cached': len(records),
                 'tiles_missing': 0,
                 'tiles_missing_start': 0,
-                'tiles_expired': sum(time.time() - r['timestamp'] > self.settings['cache_days'] * 86400
+                'tiles_expired': sum(self.tile_expired(r,time.time())
                                      for r in records.values()),
             }
             self.log('CACHE graph ready: nodes=%d edges=%d', len(self.graph.nodes), len(self.graph.edges))
@@ -925,6 +925,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('PBF source changed; invalidating %d active tiles',len(obsolete))
             self.active_records={k:r for k,r in self.active_records.items() if k not in obsolete}
             self.cache=self.graph=self._coverage=self._profiles_cache=self._open_node_index=None
+            self._mode_result_memo={}
+            self._local_recovery_memo=None
             self.last_points=self.last_result=None
             self.conflict_attempts={}
         return changed or bool(obsolete)
@@ -943,6 +945,22 @@ class MeetingCoordinator(DataUpdateCoordinator):
         version=getattr(self,'_pbf_version',None)
         return bool(version and record.get('source')=='pbf' and record.get('pbf_version')!=version)
 
+    def tile_expired(self,record,now):
+        version=getattr(self,'_pbf_version',None)
+        if version and record.get('source')=='pbf' and record.get('pbf_version')==version:
+            return False
+        return now-record['timestamp']>self.settings.get('cache_days',DEFAULTS['cache_days'])*86400
+
+    def map_expired(self,now):
+        if not self.cache: return True
+        records=getattr(self,'active_records',{})
+        return (any(self.tile_expired(r,now) for r in records.values()) if records
+                else self.tile_expired(self.cache,now))
+
+    def pbf_index_pending(self):
+        task=getattr(self,'_pbf_task',None)
+        return bool(task is not None and not task.done()) or getattr(getattr(self,'pbf_provider',None),'status','')=='building_index'
+
     def osm_endpoints(self):
         return fallback_endpoints(self.settings['endpoint'],self.settings.get('overpass_fallbacks',''))
 
@@ -956,6 +974,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if now>notice[3]:
                 del errors[key]
         return errors
+
+    def consume_http_notice(self,key):
+        notice=self.recent_http_errors().pop(key,None)
+        consumed=getattr(self,'_consumed_http_notices',None)
+        if notice is not None and consumed is not None:
+            consumed[key]=notice
+        return notice
+
+    def restore_http_notices(self):
+        errors=self.recent_http_errors()
+        for key,notice in (getattr(self,'_consumed_http_notices',None) or {}).items():
+            if time.time()<=notice[3]:
+                errors.setdefault(key,notice)
+        while len(errors)>32: errors.pop(next(iter(errors)))
+        self._consumed_http_notices={}
 
     def reap_http_task(self):
         """Release completed tasks without losing tile-specific failures."""
@@ -986,6 +1019,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return task is not None and not task.done()
 
     async def download_tile(self,b):
+        self._cached_tile_return=None
         completed=self.reap_http_task()
         key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
         if completed is not None and tuple(b)==completed[0]:
@@ -1022,9 +1056,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     if getattr(self,'_restrict_overpass',False):
                         raise FetchDeferred('Local tile older than cached Overpass tile; Overpass search area limit reached')
                     self.recent_http_errors().pop(key,None)
+                    self._cached_tile_return=(key,old,getattr(self,'_http_generation',0))
                     return old
                 self.log('TILE local PBF older than current tile; requesting Overpass')
-        notice=self.recent_http_errors().pop(key,None)
+        notice=self.consume_http_notice(key)
         if notice is not None:
             error,deferred,_,_=notice
             raise (FetchDeferred if deferred else ValueError)(error)
@@ -1248,8 +1283,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None):
         started=time.monotonic()
         previous=previous or {}
+        shared_state=getattr(graph,'_osm_build_state',None) if incremental else None
         profiles={'walking':walking_profile(graph,previous.get('walking')),
-                  'car':driving_profile(raw,previous.get('car'),incremental)}
+                  'car':driving_profile(raw,previous.get('car'),incremental,shared_state=shared_state)}
         built=time.monotonic()
         nodes={**profiles['walking'].graph.nodes,**profiles['car'].graph.nodes}
         combined=SimpleNamespace(nodes=nodes)
@@ -1696,7 +1732,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             for key in sorted(conflict_keys & records.keys() & notices.keys()):
                 error,deferred,repair,_=notices[key]
                 if repair and not deferred:
-                    notices.pop(key)
+                    self.consume_http_notice(key)
                     repair_reason=reason=error
                     attempted=True
             repairable=[k for k in conflict_keys if k in records and now - repairs.get(k, 0) > CONFLICT_RETRY_SECONDS]
@@ -1729,7 +1765,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if result and result['within_tolerance']:
                 # Refresh a usable old tile only after boundary search has
                 # finished. No speculative expansion to refresh source age.
-                expired = [k for k,r in records.items() if time.time()-r['timestamp'] > self.settings['cache_days']*86400]
+                expired = [k for k,r in records.items() if self.tile_expired(r,time.time())]
                 if expired and not attempted and step < MAX_SEARCH_STEPS:
                     key = min(expired, key=lambda k: records[k]['timestamp'])
                     attempted = True
@@ -1774,7 +1810,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.log('TILE FRONTIER step=%d area=%.3f candidates=%r', step, coverage.area,
                      [(c.key,round(c.lower_cost,2),tuple(round(x,2) for x in c.clearance_m)) for c in ordered])
             if not eligible:
-                expired_keys = [k for k,r in records.items() if time.time()-r['timestamp'] > self.settings['cache_days']*86400]
+                expired_keys = [k for k,r in records.items() if self.tile_expired(r,time.time())]
                 if expired_keys and not attempted and step < MAX_SEARCH_STEPS:
                     key = min(expired_keys, key=lambda k: records[k]['timestamp'])
                     attempted = True
@@ -1791,7 +1827,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if expired_keys or self.repair_pending():
                     reason = reason or 'Waiting for tile maintenance'
                     break
-                if provider is not None and getattr(provider,'status','')=='building_index' and not sealed and not graph_sealed and ordered:
+                if provider is not None and self.pbf_index_pending() and not sealed and not graph_sealed and ordered:
                     reason='Waiting for local PBF index; continuing next refresh'
                     break
                 exhausted = True
@@ -1925,7 +1961,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'tiles_required': len(requested), 'tiles_cached': len(records),
             'tiles_missing': len(requested - records.keys()),
             'tiles_missing_start': len(seeds - records.keys()),
-            'tiles_expired': sum(time.time()-r['timestamp'] > self.settings['cache_days']*86400 for r in records.values()),
+            'tiles_expired': sum(self.tile_expired(r,time.time()) for r in records.values()),
             'search_frontier_tiles': len(candidates),
             'search_area_km2': round(active.area, 3) if active else None,
             'search_area_limit_km2': round(limit, 3),
@@ -1935,7 +1971,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'fixed_unreachable_sources': physical_unreachable(self._fixed_progress.get('unreachable', ()), members),
             'snap_failed_sources': physical_unreachable((failed_index,), members) if failed_index is not None else [],
             'snap_failure_reason': snap_failure_reason,
-            'search_pending': not exhausted and bool(result is None or not result.get('within_tolerance') or any(time.time()-r['timestamp']>self.settings['cache_days']*86400 for r in records.values()) or self.repair_pending()),
+            'search_pending': not exhausted and bool(result is None or not result.get('within_tolerance') or any(self.tile_expired(r,time.time()) for r in records.values()) or self.repair_pending()),
             'search_exhausted': exhausted,
             'search_strategy': 'local_batch_corridor' if local_batches else ('graph_ranked_frontier' if used_graph_priority else 'ellipse_frontier_best_first'),
             'local_search_batches':local_batches,'local_search_tiles_added':local_tiles_added,
@@ -1964,12 +2000,29 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
         if result is not None and result.get('within_tolerance') and not self.map_conflicting():
             self.remember_mode_window(active.keys)
+            self.trim_build_state()
         await self.save_active()
         self.log('TILE SEARCH performance: evaluations=%d batches=%d local_tiles=%d elapsed=%.3fs local=%s',evaluations,local_batches,local_tiles_added,time.monotonic()-search_started,local_ready)
         self.log('TILE SEARCH complete progress=%r reason=%r', self.tile_progress, reason)
         return result, checked, reason
 
+    def trim_build_state(self):
+        # Keep exact incremental comparisons on normal maps; cap retained
+        # reference-index memory on exceptional large certified maps. The
+        # routing graph, arc indexes and certificate are not discarded.
+        state=getattr(self.graph,'_osm_build_state',None)
+        if state is None or len(state[0])+len(state[1])<=500_000: return
+        self.graph._osm_build_state=None
+        cached=getattr(self,'_profiles_cache',None)
+        if cached and cached[0] is self.graph:
+            cached[1]['car']._osm_build_state=None
+        self.log('GRAPH large certified snapshot: released raw comparison indexes')
+
     async def persist_tile(self,key,record):
+        cached=getattr(self,'_cached_tile_return',None)
+        self._cached_tile_return=None
+        if cached and cached[0]==key and cached[1] is record and cached[2]==getattr(self,'_http_generation',0):
+            return  # exact disk record just read; do not recompress/fsync
         if getattr(self,'_http_persisted',None)==(key,record['timestamp'],getattr(self,'_http_generation',0)):
             return  # already committed by the background HTTP worker
         try:
@@ -2073,11 +2126,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 'overpass_next_fetch_at':datetime.fromtimestamp(blockers[reason],timezone.utc).isoformat() if reason else None,
                 'overpass_block_reason':reason, 'overpass_block_reasons':list(blockers)}
         if not getattr(self, 'bookkeeping_loaded', True):
-            budget = {key: value if key.startswith('osm_') else None for key,value in budget.items()}
+            budget = {key: value if key.startswith('osm_') or key=='overpass_download_pending' else None for key,value in budget.items()}
         if not self.cache:
             return {**self.tile_progress, **self.tile_stats, **budget, 'map_cache_expired': None}
         age=round(max(0.,now-self.cache['timestamp'])/3600,0)
-        return {'map_fetched_at':datetime.fromtimestamp(self.cache['timestamp'],timezone.utc).isoformat(),**budget,'cache_age_hours':age,'map_age_hours':age,'map_cache_expired':now-self.cache['timestamp']>self.settings['cache_days']*86400,**source_metadata({'osm3s':self.cache.get('osm3s',{})},now,self.settings['cache_days']),**{k:self.cache[k] for k in ('tile_count','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs','tile_duplicates','tile_snapshot_mixed','osm_data_newest_timestamp') if k in self.cache},**self.tile_progress,**self.tile_stats}
+        return {'map_fetched_at':datetime.fromtimestamp(self.cache['timestamp'],timezone.utc).isoformat(),**budget,'cache_age_hours':age,'map_age_hours':age,'map_cache_expired':self.map_expired(now),**source_metadata({'osm3s':self.cache.get('osm3s',{})},now,self.settings['cache_days']),**{k:self.cache[k] for k in ('tile_count','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs','tile_duplicates','tile_snapshot_mixed','osm_data_newest_timestamp') if k in self.cache},**self.tile_progress,**self.tile_stats}
 
     def log_source_age(self):
         meta=self.map_metadata()
@@ -2166,6 +2219,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._mode_windows={}
                 self._saved_mode_windows={}
                 self._mode_result_memo={}
+                self._local_recovery_memo=None
+                self._cached_tile_return=None
                 self.conflict_attempts={}
                 self._http_errors={}
                 self.uncertainty_key=self.uncertainty_result=None
@@ -2293,6 +2348,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         try:
             for attempt in range(2):
                 self._refresh_input = None
+                self._consumed_http_notices={}
                 self._recheck_cache_only = bool(attempt)
                 data = await self._calculate()
                 if self._refresh_input is None:
@@ -2305,6 +2361,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self._quiet_gps_read = True
                     points = self.positions()
                 except ValueError as exc:
+                    self.restore_http_notices()
                     self.log('GPS invalid at publication: %s', exc)
                     return {**self.invalidate_snapshot('waiting_for_gps', str(exc)),
                             **self.gps_readiness(), 'position_quality': 'unknown'}
@@ -2356,6 +2413,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self.last_result = {**data, **meta}
                     self.log('GPS snapshot changed again; publishing last valid route and retrying next refresh')
                     return self.last_result
+                self.restore_http_notices()
                 self.log('GPS snapshot changed during calculation; %s', 'cache-only retry' if not attempt else 'no valid retry route')
                 self.last_points = self.last_accuracy = None
                 # An unpublished, superseded plan must not become the next
@@ -2365,6 +2423,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     'position_quality': 'unknown'}
         finally:
             self._refresh_input = None
+            self._consumed_http_notices=None
             self._recheck_cache_only = False
             self._uncertainty_elapsed = 0.
 
@@ -3031,7 +3090,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         unchanged = unchanged and self.last_result is not None and not pbf_changed and not http_completed
         await self.load_cache(points)
         now = time.time()
-        expired = not self.cache or now-self.cache['timestamp'] > self.settings['cache_days']*86400
+        expired = self.map_expired(now)
         mode_key=self.static_mode_key(original_points,self.gps_accuracy,groups)
         memo=getattr(self,'_mode_result_memo',{}).get(mode_key)
         prior_modes=(self.last_result or {}).get('travel_modes')
@@ -3092,7 +3151,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             result, checked, reason = await self.search_tiles(points, members=groups.members)
             if not self.cache or not self.covers(points):
                 raise FetchDeferred(reason or 'Waiting for mandatory start tiles')
-            fresh = time.time()-self.cache['timestamp'] <= self.settings['cache_days']*86400
+            fresh = not self.map_expired(time.time())
             if result is None:
                 status = ('search_area_exhausted' if self.tile_progress.get('search_exhausted') and str(reason or '').startswith('Search area limit') else 'no_common_path')
                 reason = reason or 'No common reachable point in loaded network (search limited)'

@@ -131,10 +131,22 @@ class Graph:
                         if e.backward: changed[v].append((u,e.length))
                 for node,values in changed.items(): index[node]=index.get(node,[])+values
                 self.__dict__[name]=index
-        depth=getattr(previous,'_index_extensions',0)
-        if 'spatial_index' in previous.__dict__ and depth<4:
-            self.__dict__['spatial_index']=self._join_index(previous.spatial_index,self._build_index(n))
-            self._index_extensions=depth+1
+        if 'spatial_index' in previous.__dict__:
+            # Binary carry over immutable subtrees. Rebalance the small
+            # forest, not the OSM geometry; old leaf boxes are unchanged.
+            parts=list(getattr(previous,'_index_parts',((0,previous.spatial_index),)))
+            root=self._build_index(n)
+            if root is not None:
+                level=0
+                while parts and parts[-1][0]==level:
+                    _,left=parts.pop()
+                    root=self._join_index(left,root);level+=1
+                parts.append((level,root))
+            root=None
+            for _,part in reversed(parts): root=self._join_index(part,root)
+            self.__dict__['spatial_index']=root
+            self._index_parts=tuple(parts)
+            self._index_extensions=getattr(previous,'_index_extensions',0)+1
         return True
 
     @cached_property

@@ -87,3 +87,19 @@ class AttachmentPairs(unittest.TestCase):
             self.assertLessEqual(bound,exact+1e-7)
             strict+=int(bound>min(a for _,a in left)+min(b for _,b in right)+1)
         self.assertGreater(strict,0)
+
+
+class BalancedGeometry(unittest.TestCase):
+    def test_append_index_many_rounds_matches_cold(self):
+        from tile_test.routing import Graph,Edge,radius_snaps,distance
+        nodes={1:BASE,2:east(BASE,10)}
+        graph=Graph(nodes,[Edge(1,2,distance(nodes[1],nodes[2]))])
+        _=graph.spatial_index
+        for j in range(3,35):
+            nodes={**graph.nodes,j:east(BASE,j*10)}
+            edges=graph.edges+[Edge(j-1,j,distance(nodes[j-1],nodes[j]))]
+            fresh=Graph(nodes,edges)
+            self.assertTrue(fresh.reuse_geometry(graph))
+            self.assertEqual(radius_snaps(fresh,east(BASE,j*10-2),25),radius_snaps(Graph(nodes,edges),east(BASE,j*10-2),25))
+            graph=fresh
+        self.assertLessEqual(len(graph._index_parts),6)

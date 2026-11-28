@@ -1919,6 +1919,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     scores=getattr(self,'_frontier_scores',{})
                     threshold=(priority_result or result)['travel_seconds']+self.tolerance_seconds()
                     promising=sum(min(scores.get(key,()),default=inf)<=threshold for key in batch_keys)
+                    # Large static fixed-target maps can profit from a larger
+                    # local batch; all other cells remain eligible.
+                    if (self.car_only_graph() and 0 in self.routing_speeds(points)
+                            and gap>max(120.,8*self.tolerance_seconds()) and len(self.graph.edges)>30_000):
+                        batch_count=min(16,max(batch_count,promising))
                     if 0<promising<batch_count:
                         batch_count=promising
                 added=await self.local_batch(records,batch_keys,limit,batch_count,online_limit)
@@ -2195,6 +2200,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         boundary_graph_skip_reason=details.get('graph_skip_reason'),
                         boundary_graph_nodes=details.get('graph_nodes'),
                         boundary_sealed_walking_domains=details.get('graph_sealed_walking_domains',0),
+                        boundary_fixed_pair_checks=details.get('graph_fixed_pair_checks',0),
                         boundary_graph_lower_seconds=details.get('graph_lower_seconds'),
                         boundary_graph_source_lower_seconds=details.get('graph_source_bounds'),
                         boundary_graph_snap_radius_covered=details.get('graph_snap_radius_covered'),
@@ -2487,6 +2493,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         diagnostics = dict(graph_checked=graph_checked,
                            graph_skip_reason=graph_bounds.get('skip_reason'),
                            graph_nodes=graph_bounds.get('nodes'),
+                           graph_fixed_pair_checks=graph_bounds.get('fixed_pair_checks',0),
                            graph_sealed_walking_domains=graph_bounds.get('sealed_walking_domains',0),
                            graph_lower_seconds=graph_bounds.get('lower_seconds'),
                            graph_source_bounds=graph_bounds.get('source_bounds'),

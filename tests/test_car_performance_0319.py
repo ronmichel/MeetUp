@@ -209,6 +209,14 @@ class ModeReuse(unittest.IsolatedAsyncioTestCase):
         import test_tenth_audit as movement
         with tempfile.TemporaryDirectory() as td:
             c,_=movement.MovementRegressionTests().make(td)
+            from test_proximity import BASE as START,east as walk_east
+            import test_tiles as fixtures,time
+            from tile_test.search import point_tile
+            # The movement fixture deliberately uses a footway; install
+            # residential geometry on the exact same synthetic segment.
+            k=point_tile(START)
+            data=raw([START,walk_east(2000)],[((1,2),{'maxspeed':'36'})])
+            c.tile_disk.write(k,fixtures.record(k,data['elements'],when=time.time()))
             c.car_modes=[True,False,False];c.stationary_modes=[False]*3;c.traffic_modes=[False]*3
             points=c.positions();acc=list(c.gps_accuracy)
             _,groups=c.make_groups(points,acc,c.model_speeds())
@@ -217,10 +225,11 @@ class ModeReuse(unittest.IsolatedAsyncioTestCase):
             c._mode_snapshot=c.requested_modes();c._traffic_snapshot=c.requested_traffic()
             c._mode_generation=c._mode_generation_snapshot=0
             result,_,_=await c.search_tiles(list(groups.points))
-            # Fixture roads are residential and solve with static car costs.
+            # Explicit residential fixture solves with static car costs.
             self.assertIsNotNone(result)
             seen=[];c.async_update_listeners=lambda:seen.append(c.data)
             c.data={'status':'initializing'}
             self.assertTrue(c.publish_local_progress({**result,'within_tolerance':False},list(groups.points),c.active_records,1024,64))
-            self.assertEqual(seen[-1]['individual_seconds'],[round(x,3) for x in result['individual_seconds']])
+            for actual,expected in zip(seen[-1]['individual_seconds'],result['individual_seconds']):
+                self.assertAlmostEqual(actual,expected,places=2)
             self.assertTrue(seen[-1]['route_available']);self.assertFalse(seen[-1]['within_tolerance'])

@@ -1324,6 +1324,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def remember_static_mode_result(self,key,data):
         if (self.graph is None or not data.get('within_tolerance') or data.get('search_pending')
+                or data.get('gps_snapshot_superseded')
                 or any(self.physical_traffic()) or self.map_conflicting()
                 or data.get('uncertainty_status')=='deferred_gps_change'):
             return
@@ -3033,7 +3034,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         expired = not self.cache or now-self.cache['timestamp'] > self.settings['cache_days']*86400
         mode_key=self.static_mode_key(original_points,self.gps_accuracy,groups)
         memo=getattr(self,'_mode_result_memo',{}).get(mode_key)
-        mode_switched=tuple((self.last_result or {}).get('travel_modes',()))!=self.physical_modes()
+        prior_modes=(self.last_result or {}).get('travel_modes')
+        mode_switched=bool(prior_modes and tuple(prior_modes)!=self.physical_modes()
+                           and not (self.last_result or {}).get('gps_snapshot_superseded'))
         if (mode_switched and memo and memo[0] is self.graph and not expired
                 and not pbf_changed and not http_completed and not any(self.physical_traffic())
                 and not self.map_conflicting() and not self.repair_pending(now)):
@@ -3043,7 +3046,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.last_result={**memo[1],**self.gps_metadata()}
             # Keep the original certificate/area, but refresh budget diagnostics.
             current=self.map_metadata()
-            self.last_result.update({k:v for k,v in current.items() if k.startswith('overpass_') or k in ('fetch_failures','osm_pbf_status')})
+            self.last_result.update({k:v for k,v in current.items() if k.startswith('overpass_') or k in ('fetch_failures','osm_pbf_status','map_age_hours','cache_age_hours','map_cache_expired','osm_data_age_hours','osm_data_status','tile_cache_total','tile_cache_size_bytes')})
             self.log('DECISION exact static mode result reused')
             return self.last_result
         self.detail('DECISION accuracy_changed=%s current=%r previous=%r',accuracy_changed,self.gps_accuracy,self.last_accuracy)

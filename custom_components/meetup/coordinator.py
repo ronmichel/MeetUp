@@ -1385,14 +1385,33 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._coverage = coverage
             return
         started=time.monotonic()
-        builder=getattr(self,"_merge_builder",None)
-        if builder is None: builder=self._merge_builder=MergeBuilder()
-        merge = partial(builder.merge, records, coverage.bbox, self.settings['endpoint'],cold_merge=merge_records)
-        cache = await self.hass.async_add_executor_job(merge)
+        desired='car' if car_only else 'mixed' if 'car' in self.physical_modes() else 'walking'
+        disk=getattr(self,'prepared_disk',None)
+        restored=None;cache=None
+        # Exact content key and checksum cover the stored graph AND merge
+        # metadata. A warm restart need not walk the entire raw element list.
+        if disk is not None and (self.graph is None or (old_kind=='car')!=car_only):
+            saved=await self.hass.async_add_executor_job(partial(disk.load,records,desired,with_metadata=True))
+            if saved is not None:
+                restored=saved[:2];meta=saved[2]
+                required=('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs')
+                if (isinstance(meta,dict) and all(meta.get(k)==0 for k in required)
+                        and meta.get('tile_signature')==signature and meta.get('bbox')==list(coverage.bbox)
+                        and meta.get('tile_keys')==[list(k) for k in sorted(records)]
+                        and meta.get('tile_count')==len(records) and meta.get('timestamp')==min(r['timestamp'] for r in records.values())
+                        and isinstance(meta.get('osm3s'),dict)):
+                    cache={**meta,'endpoint':self.settings['endpoint']}
+                    self._merge_builder=None
+        if cache is None:
+            builder=getattr(self,"_merge_builder",None)
+            if builder is None: builder=self._merge_builder=MergeBuilder()
+            merge=partial(builder.merge,records,coverage.bbox,self.settings['endpoint'],cold_merge=merge_records)
+            cache=await self.hass.async_add_executor_job(merge)
         merged=time.monotonic()
         # Source labels alone do not establish append safety. Require clean
         # old/new maps and retained cells, then compare exact OSM records.
         clean=not any(cache.get(k) for k in ('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
+        if not clean: restored=None
         old_clean=not any((self.cache or {}).get(k) for k in ('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
         incremental=clean and (getattr(self,'_pbf_ready',False) or any(r.get('source')=='pbf' for r in records.values()))
         append=incremental and old_clean and set(self.active_records)<=set(records)
@@ -1401,16 +1420,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         old_state=getattr(self.graph,'_osm_build_state',None) if append and old_kind=='walking' else None
         if car_only and previous_profiles:
             old_state=getattr(previous_profiles['car'],'_osm_build_state',None)
-        raw=cache['raw']
-        if old_state:
+        raw=cache.get('raw')
+        if restored is None and old_state:
             raw=await self.hass.async_add_executor_job(preserve_way_prefix,raw,old_state[1])
-        desired='car' if car_only else 'mixed' if 'car' in self.physical_modes() else 'walking'
-        disk=getattr(self,'prepared_disk',None)
-        restored=None
-        # No disk hashing on ordinary incremental expansion. Try an exact
-        # compiled snapshot only on cold activation or profile transition.
-        if clean and disk is not None and (self.graph is None or (old_kind=='car')!=car_only):
-            restored=await self.hass.async_add_executor_job(disk.load,records,desired)
         profiles_cache=None
         if restored is not None:
             graph,profiles=restored
@@ -1438,7 +1450,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Commit only after all required operations succeeded.
         # TileDisk owns durable raw data. The active snapshot only needs
         # source metadata and identifiers after constructing the graph.
-        cache['osm3s']=cache.pop('raw').get('osm3s',{})
+        if 'raw' in cache: cache['osm3s']=cache.pop('raw').get('osm3s',{})
         self.uncertainty_key=None
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
@@ -2409,8 +2421,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         previous=getattr(self,'_prepared_last',{}).get(kind)
         if previous and ((previous[0]() is graph and len(previous)>2 and previous[2]) or now-previous[1]<300.): return
         records=dict(self.active_records);generation=disk.generation
+        metadata=dict(getattr(self,'cache',None) or {}) or None
         async def save():
-            ok=await self.hass.async_add_executor_job(disk.save,records,kind,graph,profiles,generation)
+            ok=await self.hass.async_add_executor_job(disk.save,records,kind,graph,profiles,generation,metadata)
             if disk.generation==generation:
                 self._prepared_last[kind]=(weakref_ref(graph),now,ok)
             self.log('GRAPH prepared disk snapshot kind=%s saved=%s',kind,ok)

@@ -320,3 +320,30 @@ class FingerprintTests(unittest.TestCase):
             with self.assertRaises(TypeError):loaded['raw']['elements'][0]['lat']=49.
             before=source_key({key:loaded},'walking');loaded['timestamp']+=1
             self.assertNotEqual(before,source_key({key:loaded},'walking'))
+
+
+class PreparedMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_warm_graph_does_not_merge_raw_records_again(self):
+        from test_tiles import CoordinatorTests,record
+        from test_traffic import raw,BASE,east
+        from tile_test.search import point_tile,TileCoverage
+        from tile_test.tiles import merge_records
+        from tile_test.prepared import PreparedDisk
+        from tile_test.driving import driving_profile
+        from pathlib import Path
+        from unittest.mock import patch
+        import tempfile
+        pts=[BASE,east(BASE,100)];r=raw(pts,[((1,2),{})]);key=point_tile(BASE)
+        records={key:record(key,r['elements'])};coverage=TileCoverage(frozenset(records))
+        meta=merge_records(records,coverage.bbox,'endpoint');meta['osm3s']=meta.pop('raw')['osm3s']
+        with tempfile.TemporaryDirectory() as td:
+            c,mod=CoordinatorTests().make(td)
+            c.settings.update(person_count=2);c.trackers=['person.a','zone.b']
+            c.car_modes=[True,False];c.stationary_modes=[False,True];c.traffic_modes=[False,False]
+            c.prepared_disk=PreparedDisk(Path(td)/'prepared-v1')
+            profile=driving_profile(r)
+            self.assertTrue(c.prepared_disk.save(records,'car',profile.graph,{'car':profile},0,meta))
+            with patch.object(mod,'merge_records',side_effect=AssertionError('warm graph must not merge')):
+                await c.activate(records)
+            self.assertEqual(c.graph.edges,profile.graph.edges)
+            self.assertEqual(c.cache['tile_signature'],meta['tile_signature'])

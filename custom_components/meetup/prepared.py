@@ -24,7 +24,7 @@ from .connector import ConnectorGuard
 from .tiles import record_fingerprint
 
 _LOGGER=logging.getLogger(__name__)
-MAGIC=b'MUPR\x02'
+MAGIC=b'MUPR\x03'
 KINDS=('walking','car','mixed')
 ROADS=tuple(sorted(ROAD_SPEED))
 OBSTACLES=('point','barrier','motorroad')
@@ -179,15 +179,17 @@ class Reader:
         return Profile(graph,tuple(arcs),stops,rules,unsupported,target)
 
 
-def encode(kind,graph,profiles):
+def encode(kind,graph,profiles,metadata=None):
     writer=Writer()
+    writer.json(metadata)
     if kind in ('walking','mixed'): writer.guarded_graph(graph)
     if kind in ('car','mixed'): writer.car(profiles['car'])
     return writer.data
 
 
-def decode(kind,data):
+def decode(kind,data,*,with_metadata=False):
     reader=Reader(data)
+    metadata=reader.json()
     graph=reader.guarded_graph('walking') if kind in ('walking','mixed') else None
     profiles=None
     if kind in ('car','mixed'):
@@ -195,7 +197,7 @@ def decode(kind,data):
         if graph is None: graph=car.graph
         else: profiles['walking']=walking_profile(graph)
     if reader.pos!=len(data): raise ValueError('Trailing prepared graph data')
-    return graph,profiles
+    return (graph,profiles,metadata) if with_metadata else (graph,profiles)
 
 
 class PreparedDisk:
@@ -213,7 +215,7 @@ class PreparedDisk:
         with self.lock:
             self.generation+=1;self._known.clear()
             if self.root.exists(): shutil.rmtree(self.root)
-    def load(self,records,kind):
+    def load(self,records,kind,*,with_metadata=False):
         path=self.path(kind)
         try:
             with path.open('rb') as f:
@@ -228,21 +230,22 @@ class PreparedDisk:
             data=dec.decompress(compressed,MAX_BODY+1)
             if len(data)>MAX_BODY or not dec.eof or dec.unused_data or dec.unconsumed_tail:
                 raise ValueError('Invalid prepared graph compression')
-            result=decode(kind,data)
-            with self.lock: self._known[kind]=key
-            return result
+            result=decode(kind,data,with_metadata=True)
+            with self.lock: self._known[kind]=(key,result[2] is not None)
+            return result if with_metadata else result[:2]
         except FileNotFoundError: return None
         except (OSError,ValueError,KeyError,TypeError,IndexError,OverflowError,RecursionError,struct.error,zlib.error):
             with self.lock: self._known.pop(kind,None)
             _LOGGER.debug('Prepared routing snapshot unavailable; rebuilding from OSM')
             return None
-    def save(self,records,kind,graph,profiles,generation):
+    def save(self,records,kind,graph,profiles,generation,metadata=None):
         try:
             key=source_key(records,kind);path=self.path(kind)
             with self.lock:
                 if generation!=self.generation: return False
-                if self._known.get(kind)==key and path.is_file(): return True
-            data=encode(kind,graph,profiles)
+                known=self._known.get(kind)
+                if known and known[0]==key and (metadata is None or known[1]) and path.is_file(): return True
+            data=encode(kind,graph,profiles,metadata)
             compressed=zlib.compress(data,1)
             if len(compressed)>MAX_FILE: return False
             header=MAGIC+key+sha256(key+compressed).digest()
@@ -258,7 +261,7 @@ class PreparedDisk:
                     os.replace(name,path)
                 finally:
                     if os.path.exists(name): os.unlink(name)
-                self._known[kind]=key
+                self._known[kind]=(key,metadata is not None)
             return True
         except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,RecursionError,struct.error,zlib.error):
             _LOGGER.debug('Prepared routing snapshot not saved; raw tiles remain available')

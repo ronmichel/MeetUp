@@ -355,6 +355,8 @@ def presentation_status(data):
                               'Waiting for Overpass tile download', 'Waiting for local PBF index',
                               'Waiting for tile maintenance')):
             block = data.get('overpass_block_reason')
+            if reason.startswith('Waiting for local PBF index'):
+                return 'waiting_for_osm_tiles'
             if reason.startswith('Waiting for Overpass tile download') and data.get('overpass_download_pending'):
                 return 'waiting_for_osm_tiles'
             budget_status = {'request_budget': 'waiting_for_request_budget',
@@ -902,6 +904,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         provider=getattr(self,'pbf_provider',None)
         if provider is None: return False
         version=await self.hass.async_add_executor_job(provider.probe)
+        self._pbf_source_available=bool(version)
         if not version:
             changed=getattr(self,'_pbf_ready',False)
             self._pbf_ready=False
@@ -947,7 +950,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def tile_expired(self,record,now):
         version=getattr(self,'_pbf_version',None)
-        if version and record.get('source')=='pbf' and record.get('pbf_version')==version:
+        if version and getattr(self,'_pbf_source_available',True) and record.get('source')=='pbf' and record.get('pbf_version')==version:
             return False
         return now-record['timestamp']>self.settings.get('cache_days',DEFAULTS['cache_days'])*86400
 
@@ -1012,6 +1015,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('TILE background download finished with error: %s',error)
         else:
             errors.pop(key,None)
+            consumed=getattr(self,'_consumed_http_notices',None)
+            if consumed is not None: consumed.pop(key,None)
         return box,fetched_at,error
 
     def http_in_flight(self):
@@ -3123,10 +3128,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             waiting_for_http = http_blocked and not local_work and not local_possible
             repair_pending = self.repair_pending(now)
             # A pending local search may still expand from disk without HTTP.
-            stable = (not expired and not repair_pending and not local_work
+            pending_index=self.pbf_index_pending() and not self.last_result.get('within_tolerance')
+            stable = (not expired and not repair_pending and not local_work and not pending_index
                       and not self.last_result.get('search_pending')
                       and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('search_exhausted')))
-            if (stable or waiting_for_http) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
+            if (stable or (waiting_for_http and not pending_index)) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
                 self.log('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
                 if data.get('within_tolerance') and self.map_conflicting(data):

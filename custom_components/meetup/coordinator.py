@@ -22,7 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS
 from .bounds import source_metadata, select_time_result
 from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit
-from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError
+from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp
@@ -1228,10 +1228,18 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
 
     @staticmethod
-    def build_profiles(raw, graph, coverage):
-        profiles={'walking':walking_profile(graph),'car':driving_profile(raw)}
+    def build_profiles(raw, graph, coverage, previous=None, incremental=False):
+        started=time.monotonic()
+        previous=previous or {}
+        profiles={'walking':walking_profile(graph,previous.get('walking')),
+                  'car':driving_profile(raw,previous.get('car'),incremental)}
+        built=time.monotonic()
         nodes={**profiles['walking'].graph.nodes,**profiles['car'].graph.nodes}
-        return profiles,OpenNodeIndex.build(SimpleNamespace(nodes=nodes),coverage)
+        index=OpenNodeIndex.build(SimpleNamespace(nodes=nodes),coverage)
+        _LOGGER.debug('PROFILES build elapsed=%.3fs open_index=%.3fs car_edges=%d incremental=%s',
+                      built-started,time.monotonic()-built,len(profiles['car'].graph.edges),
+                      getattr(profiles['car'],'_incremental',False))
+        return profiles,index
 
     async def activate(self, records):
         """Build an exact sparse-union graph, never a fictitious rectangle."""
@@ -1242,26 +1250,35 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if self._coverage is None or self._coverage.keys != coverage.keys:
                 self._coverage = coverage
             return
+        started=time.monotonic()
         merge = partial(merge_records, records, coverage.bbox, self.settings['endpoint'])
         cache = await self.hass.async_add_executor_job(merge)
-        # Only clean, single-version local records may use append-only
-        # graph construction. from_osm independently checks exact prefixes.
-        versions={r.get('pbf_version') for r in records.values() if r.get('source')=='pbf'}
-        local_clean=(len(versions)==1 and None not in versions and all(r.get('source')=='pbf' for r in records.values())
-                     and not cache.get('tile_conflicts') and not cache.get('tile_missing_refs'))
-        old_versions={r.get('pbf_version') for r in self.active_records.values() if r.get('source')=='pbf'}
-        append=local_clean and versions==old_versions and set(self.active_records)<=set(records)
-        if local_clean:
-            graph=await self.hass.async_add_executor_job(partial(from_osm,cache['raw'],self.graph if append else None,True))
-        else:
-            graph=await self.hass.async_add_executor_job(from_osm,cache['raw'])
-        # In car mode reuse the same merged raw data for both profiles.
-        # A switch from walking to car on an unchanged graph may still need
-        # one lazy build; no raw merged duplicate stays resident afterwards.
+        merged=time.monotonic()
+        # Source labels alone do not establish append safety. Require clean
+        # old/new maps and retained cells, then compare exact OSM records.
+        clean=not any(cache.get(k) for k in ('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
+        old_clean=not any((self.cache or {}).get(k) for k in ('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
+        incremental=clean and (getattr(self,'_pbf_ready',False) or any(r.get('source')=='pbf' for r in records.values()))
+        append=incremental and old_clean and set(self.active_records)<=set(records)
+        old_state=getattr(self.graph,'_osm_build_state',None) if append else None
+        raw=cache['raw']
+        if old_state:
+            raw=await self.hass.async_add_executor_job(preserve_way_prefix,raw,old_state[1])
+        graph=await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append else None,incremental))
+        walked=time.monotonic()
         profiles_cache=None
+        old_profiles=getattr(self,'_profiles_cache',None)
         if 'car' in self.physical_modes():
-            profiles,index=await self.hass.async_add_executor_job(self.build_profiles,cache['raw'],graph,coverage)
+            previous_profiles=old_profiles[1] if append and old_profiles and old_profiles[0] is self.graph else None
+            profiles,index=await self.hass.async_add_executor_job(self.build_profiles,raw,graph,coverage,previous_profiles,incremental)
             profiles_cache=(graph,profiles,index)
+        perf=getattr(self,'_search_perf',None)
+        if perf is not None:
+            perf['graph_activations']+=1
+            perf['graph_build_seconds']+=time.monotonic()-started
+            perf['walking_incremental_builds']+=int(hasattr(graph,'_osm_parent_token'))
+            perf['car_incremental_builds']+=int(bool(profiles_cache and getattr(profiles_cache[1]['car'],'_incremental',False)))
+        self.log('GRAPH activation merge=%.3fs walking=%.3fs profiles=%.3fs',merged-started,walked-merged,time.monotonic()-walked)
         # Commit only after all required operations succeeded.
         # TileDisk owns durable raw data. The active snapshot only needs
         # source metadata and identifiers after constructing the graph.
@@ -1295,11 +1312,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # A single map/traffic scheduler owns the refresh. The traffic loop
         # yields before each network batch if the map can still improve.
         self._traffic_map_first=True
+        self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
+                               car_incremental_builds=0,mixed_solver_seconds=0.,
+                               local_search_cache_hits=0,local_search_pbf_tiles_generated=0)
         try:
             return await self._search_tiles_impl(points,members=members)
         finally:
             self._traffic_map_first=False
             self._map_priority_result=None
+            self._search_perf=None
+
+    def require_current_mode(self):
+        generation=getattr(self,'_mode_generation_snapshot',None)
+        if generation is not None and generation!=getattr(self,'_mode_generation',0):
+            raise FetchDeferred('Travel mode changed; recalculating')
 
     async def local_batch(self, records, keys, limit, count, online_limit=None):
         """Fill an ordered, bounded set of cells from disk/PBF only.
@@ -1325,7 +1351,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         local_stamp=await self.hass.async_add_executor_job(timestamp_reader) if timestamp_known and any(r.get('source')!='pbf' for r in found.values()) else None
         added=0
         started=time.monotonic()
+        generated=hits=0
         for key,covered in zip(choices,mask):
+            self.require_current_mode()
             extra=bbox_area(tile_bbox(key))
             if area+extra>limit+1e-8: continue
             existing=found.get(key)
@@ -1351,10 +1379,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if online_area+extra>online_limit+1e-8: continue
                 online_area+=extra
             records[key]=record
+            if record is existing: hits+=1
+            else: generated+=1
             area+=extra;added+=1
             if added>=count: break
         if added:
-            self.log('TILE LOCAL BATCH added=%d area_km2=%.3f elapsed=%.3fs',added,area,time.monotonic()-started)
+            perf=getattr(self,'_search_perf',None)
+            if perf is not None:
+                perf['local_search_cache_hits']+=hits
+                perf['local_search_pbf_tiles_generated']+=generated
+            self.log('TILE LOCAL BATCH added=%d cache_hits=%d generated=%d area_km2=%.3f elapsed=%.3fs',added,hits,generated,area,time.monotonic()-started)
         return added
 
     @staticmethod
@@ -1386,7 +1420,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 or self._mode_snapshot!=self.requested_modes()
                 or getattr(self,'_mode_generation_snapshot',None)!=getattr(self,'_mode_generation',0)
                 or self._traffic_snapshot!=self.requested_traffic()
-                or any(self.physical_traffic()) or any(m!='walking' for m in self.physical_modes())
+                or any(self.physical_traffic()) or any(m=='stationary' for m in self.physical_modes())
                 or self.map_conflicting() or not self.gps_ready()):
             return False
         groups,speeds=context
@@ -1413,7 +1447,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if groups.mode=='grouped_network': data['bound_scope']+='_grouped'
         for key in ('individual_m','snap_m','snap_clearance_m'):
             if key in data: data[key]=groups.expand(data[key])
-        data['individual_seconds']=[d/(v/3.6) for d,v in zip(data['individual_m'],self.model_speeds())]
+        if 'car' in self.physical_modes():
+            # The 160 km/h cap is only a bound, never an ETA conversion.
+            data['individual_seconds']=groups.expand(data['individual_seconds'])
+            data['bound_scope']+='_car_static_shared_road_model'
+            data['uncertainty_status']='car_profile_not_supported'
+            data['uncertainty_method']='not_evaluated'
+        else:
+            data['individual_seconds']=[d/(v/3.6) for d,v in zip(data['individual_m'],self.model_speeds())]
         data['individual_minutes']=[round(v/60,2) for v in data['individual_seconds']]
         # Keep all route entities consistent; absolute timestamps still
         # belong to the final revalidated schedule only.
@@ -1480,6 +1521,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
         for step in range(MAX_SEARCH_STEPS+1):
+            self.require_current_mode()
             if pending:
                 if local_ready and step<MAX_SEARCH_STEPS:
                     added=await self.local_batch(records,sorted(pending),limit,LOCAL_BATCH_MAX,online_limit)
@@ -1531,6 +1573,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             reason = repair_reason
             try:
                 result, checked = await self.run_solver(points, candidates)
+                self.require_current_mode()
             except SnapError as exc:
                 self.boundary_details = {'graph_skip_reason': 'snap_failed'}
                 failed_index = exc.index
@@ -1694,6 +1737,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # lower witness different from the published ETA. Batch
                     # according to that witness, not the nominal map gap.
                     batch_count=LOCAL_BATCH_NEAR if gap<=max(30.,3*self.tolerance_seconds()) else LOCAL_BATCH_MAX
+                if result is not None and 'car' in self.active_modes() and failed_index is None:
+                    # Graph scores are ONLY priorities; unscored/later cells
+                    # remain eligible. If few attachments look promising,
+                    # check those first rather than pay for a full batch.
+                    scores=getattr(self,'_frontier_scores',{})
+                    threshold=(priority_result or result)['travel_seconds']+self.tolerance_seconds()
+                    promising=sum(min(scores.get(key,()),default=inf)<=threshold for key in batch_keys)
+                    if 0<promising<batch_count:
+                        batch_count=promising
                 added=await self.local_batch(records,batch_keys,limit,batch_count,online_limit)
                 if added:
                     map_downloaded=True;next_missing=None
@@ -1788,6 +1840,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'search_strategy': 'local_batch_corridor' if local_batches else ('graph_ranked_frontier' if used_graph_priority else 'ellipse_frontier_best_first'),
             'local_search_batches':local_batches,'local_search_tiles_added':local_tiles_added,
             'search_evaluations':evaluations,
+            **{k:round(v,3) if isinstance(v,float) else v for k,v in (getattr(self,'_search_perf',None) or {}).items()},
         }
         recovery = self._snap_recovery
         if recovery is not None and recovery.isolated:
@@ -2413,7 +2466,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if cached is None or cached[0] is not self.graph:
             def build():
                 raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
-                return self.build_profiles(raw,self.graph,coverage)
+                state=getattr(self.graph,'_osm_build_state',None)
+                if state: raw=preserve_way_prefix(raw,state[1])
+                return self.build_profiles(raw,self.graph,coverage,None,bool(state))
             profiles,index=await self.hass.async_add_executor_job(build)
             self._profiles_cache=(self.graph,profiles,index)
         else:
@@ -2432,7 +2487,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Do not hold an unverified old meeting point in the traffic model.
         if sources: preferred=None
         solve_kwargs=dict(profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=self.settings['max_snap'],index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds())
+        solve_started=time.monotonic()
         exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+        elapsed=time.monotonic()-solve_started
+        perf=getattr(self,'_search_perf',None)
+        if perf is not None: perf['mixed_solver_seconds']+=elapsed
+        self.log('MIXED solver elapsed=%.3fs car_edges=%d walking_edges=%d settled=%s best_s=%s',
+                 elapsed,len(profiles['car'].graph.edges),len(profiles['walking'].graph.edges),
+                 (exact or {}).get('settled'),(exact or {}).get('travel_seconds'))
         if not clean: bounds={'skip_reason':'incomplete_or_conflicting_osm'}
         full_snap_coverage=all(coverage.contains(p) and min((c.clearance_m[i] for c in candidates),default=inf)>self.settings['max_snap']+SAFETY_M for i,p in enumerate(points))
         if exact is None and clean and full_snap_coverage:

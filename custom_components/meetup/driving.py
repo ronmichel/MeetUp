@@ -152,15 +152,40 @@ class Profile:
         return True
 
 
-def walking_profile(graph):
-    arcs=[]
-    for j,e in enumerate(graph.edges):
+def reuse_profile_indexes(profile, previous, edge_count, arc_count):
+    """Share immutable arc lists for unchanged keys; copy changed lists."""
+    for name, key in (('adjacency',lambda a:a.u),('by_edge',lambda a:a.edge)):
+        if name not in previous.__dict__: continue
+        index=defaultdict(list,getattr(previous,name))
+        changed=defaultdict(list)
+        for arc in profile.arcs[arc_count:]: changed[key(arc)].append(arc)
+        for k,values in changed.items(): index[k]=index.get(k,[])+values
+        profile.__dict__[name]=index
+    if 'meeting_segments' in previous.__dict__:
+        index=defaultdict(list,previous.meeting_segments)
+        changed=defaultdict(list)
+        for j in range(edge_count,len(profile.graph.edges)):
+            e=profile.graph.edges[j]
+            if e.u in profile.stops and e.v in profile.stops and (profile.target_edges is None or j in profile.target_edges):
+                changed[tuple(sorted((e.u,e.v)))].append(j)
+        for k,values in changed.items(): index[k]=index.get(k,[])+values
+        profile.__dict__['meeting_segments']=index
+
+
+def walking_profile(graph, previous=None):
+    delta=previous is not None and len(graph.edges)>=len(previous.graph.edges) and graph.edges[:len(previous.graph.edges)]==previous.graph.edges
+    start=len(previous.graph.edges) if delta else 0
+    arcs=list(previous.arcs) if delta else []
+    for j in range(start,len(graph.edges)):
+        e=graph.edges[j]
         if e.forward: arcs.append(Arc(j,True,e.u,e.v,e.length,e.length/(CONNECTOR_KMH/3.6)))
         if e.backward: arcs.append(Arc(j,False,e.v,e.u,e.length,e.length/(CONNECTOR_KMH/3.6)))
-    return Profile(graph,tuple(arcs),frozenset(n for n in graph.nodes if n>=0),{})
+    profile=Profile(graph,tuple(arcs),frozenset(n for n in graph.nodes if n>=0),{})
+    if delta: reuse_profile_indexes(profile,previous,start,len(previous.arcs))
+    return profile
 
 
-def driving_profile(raw):
+def driving_profile(raw, previous=None, incremental=False):
     nodes={e['id']:(e['lat'],e['lon']) for e in raw['elements'] if e['type']=='node'}
     blocked={e['id'] for e in raw['elements'] if e['type']=='node' and car_blocked(e.get('tags',{}))}
     rules=defaultdict(list); excluded=set(); unsupported=0
@@ -185,9 +210,24 @@ def driving_profile(raw):
             if not (via_ways or fr or to) and via:
                 excluded.update(w['id'] for w in raw['elements'] if w['type']=='way' and any(v in w['nodes'] for v in via))
             unsupported+=1
+    all_ways=[el for el in raw['elements'] if el['type']=='way']
+    node_records={el['id']:el for el in raw['elements'] if el['type']=='node'} if incremental else {}
+    state=getattr(previous,'_osm_build_state',None) if incremental else None
     edges=[]; arcs=[]; stops=set(); used=set(); eligible=set()
-    for el in raw['elements']:
-        if el['type']!='way' or el['id'] in excluded: continue
+    delta=False; start=0; arc_start=0
+    if state is not None:
+        old_nodes,old_ways,old_excluded,complete=state
+        # New restrictions may change turn state and are always rebuilt.
+        # If they change which old ways are excluded, old arcs are invalid.
+        if (complete and len(all_ways)>=len(old_ways) and all_ways[:len(old_ways)]==old_ways
+                and all(node_records.get(k)==v for k,v in old_nodes.items())
+                and all((w['id'] in excluded)==(w['id'] in old_excluded) for w in old_ways)):
+            delta=True; start=len(previous.graph.edges); arc_start=len(previous.arcs)
+            edges=list(previous.graph.edges); arcs=list(previous.arcs)
+            stops=set(previous.stops); used=set(previous.graph.nodes); eligible=set(previous.target_edges)
+    complete=True
+    for el in all_ways[len(state[1]) if delta else 0:]:
+        if el['id'] in excluded: continue
         t=el.get('tags',{})
         if not car_allowed(t): continue
         f,b=directions(t)
@@ -196,7 +236,9 @@ def driving_profile(raw):
         backward_cost=3.6/speed_kmh(t,'backward') if b else 0.
         can_stop=stop_allowed(t)
         for u,v in zip(el['nodes'],el['nodes'][1:]):
-            if u==v or u not in nodes or v not in nodes or u in blocked or v in blocked: continue
+            if u not in nodes or v not in nodes:
+                complete=False; continue
+            if u==v or u in blocked or v in blocked: continue
             length=distance(nodes[u],nodes[v])
             if length<=1e-5: continue
             j=len(edges); edges.append(Edge(u,v,length,f,b)); used.update((u,v))
@@ -208,6 +250,12 @@ def driving_profile(raw):
     from .connector import ConnectorGuard
     profile.graph.connector_guard=ConnectorGuard(raw,'car')
     profile.target_edges=frozenset(eligible)
+    if incremental:
+        profile._osm_build_state=(node_records,all_ways,frozenset(excluded),complete)
+    if delta:
+        profile.graph.reuse_geometry(previous.graph)
+        reuse_profile_indexes(profile,previous,start,arc_start)
+        profile._incremental=True
     return profile
 
 

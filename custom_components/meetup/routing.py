@@ -328,6 +328,24 @@ def blocked(t):
     return t.get('foot') in DENY or t.get('access') in DENY or t.get('barrier') == 'block'
 
 
+def preserve_way_prefix(raw, old_ways):
+    """Keep immutable existing ways first, independently of source timestamps.
+
+    Merge conflict resolution has already selected the winning records. This
+    only changes iteration order, never which OSM objects are selected.
+    A changed/removed object keeps the normal cold-build order.
+    """
+    if not old_ways:
+        return raw
+    ways={el['id']:el for el in raw['elements'] if el['type']=='way'}
+    if any(ways.get(el['id'])!=el for el in old_ways):
+        return raw
+    old_ids={el['id'] for el in old_ways}
+    return {**raw,'elements': [el for el in raw['elements'] if el['type']!='way']
+            + [ways[el['id']] for el in old_ways]
+            + [el for el in ways.values() if el['id'] not in old_ids]}
+
+
 def from_osm(raw, previous=None, incremental=False):
     started=time.monotonic()
     _LOGGER.debug("GRAPH begin: elements=%d", len(raw["elements"]))

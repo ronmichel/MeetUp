@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.18 supports 2, 3 or 4 people.
+The integration domain is `meetup`. Version 0.3.19 supports 2, 3 or 4 people.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,18 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Car-mode performance (0.3.19, development)
+
+Keep existing XYZ13 OSM cells and independent TomTom traffic zoom. Static mixed
+routes can publish a provisional result immediately; certification continues.
+Clean unchanged mixed-source map snapshots can extend walking and car profiles
+using exact old-object checks. Turn restrictions are rebuilt and changed
+exclusions force a cold car rebuild. Spatial geometry and profile indexes reuse
+only verified prefixes. Mode generation is checked between expansion steps.
+The graph-ranked frontier may use smaller batches; no candidate is excluded by
+a heuristic. New timing/counter attributes distinguish graph construction,
+mixed solving, disk-cache reuse and PBF generation.
 
 ## Repository and release hardening (0.3.18)
 

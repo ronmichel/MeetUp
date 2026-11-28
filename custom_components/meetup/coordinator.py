@@ -1387,7 +1387,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         started=time.monotonic()
         builder=getattr(self,"_merge_builder",None)
         if builder is None: builder=self._merge_builder=MergeBuilder()
-        merge = partial(builder.merge, records, coverage.bbox, self.settings['endpoint'])
+        merge = partial(builder.merge, records, coverage.bbox, self.settings['endpoint'],cold_merge=merge_records)
         cache = await self.hass.async_add_executor_job(merge)
         merged=time.monotonic()
         # Source labels alone do not establish append safety. Require clean
@@ -2453,6 +2453,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._traffic_matcher=None
                 self._traffic_expiry=None
                 self.active_records={}
+                self._merge_builder=None
+                self._walking_search_memo={}
                 self._saved_active_index=None
                 self._mode_windows={}
                 self._saved_mode_windows={}

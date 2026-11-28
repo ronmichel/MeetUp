@@ -381,7 +381,7 @@ class MergeBuilder:
         t,_=stamp(record['raw'])
         return (t if t is not None else float('-inf'),record['timestamp'],key)
 
-    def merge(self,records,bbox,endpoint):
+    def merge(self,records,bbox,endpoint,*,cold_merge=merge_records):
         self.incremental=False
         previous=self.records
         if (self.metadata is not None and previous.keys()<=records.keys()
@@ -424,7 +424,7 @@ class MergeBuilder:
                     if new:self.max_priority=self.priority(new[-1],records[new[-1]])
                     self.incremental=True
                     return result
-        result=merge_records(records,bbox,endpoint)
+        result=cold_merge(records,bbox,endpoint)
         self.clear()
         if (not any(result[k] for k in ('tile_conflicts','tile_car_conflicts','tile_missing_refs','tile_car_missing_refs'))
                 and len(result['raw']['elements'])<=self.MAX_ELEMENTS):

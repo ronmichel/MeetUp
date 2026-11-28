@@ -9,7 +9,7 @@ Use traffic information switch. Routing stays local on OSM; optional TomTom Flow
 modify directed car travel time estimates.
 Routes are computed locally. Missing map tiles are generated from an optional
 local OSM PBF extract or fetched from Overpass, then stored in a shared
-(server-independent, per-entry) permanent compressed cache.
+permanent compressed cache shared by compatible map source configurations.
 
 ## Installation
 
@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.25 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.26 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,37 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Reliability and performance audit (0.3.26)
+
+Partially closed roads now include reachable closure boundaries in the snap
+candidate domain. Fresh Traffic responses stay pinned through decoding and the
+current search; the shared cache still respects HTTP TTL. HTTP deadline and
+network time accounting are separate from decoding and solver CPU. Long road
+segments have a conservative matching fallback. Invalid or incomplete PBF
+extents cannot certify map coverage. Runtime person-source feedback is rejected.
+
+Append-only clean OSM merges, selected mobile walking distance labels and
+vector observations can be reused. Unsafe changes fall back to full rebuilding
+or solving. Continuous minimax uses exact lower envelopes when beneficial.
+Prepared static graphs may be saved even when Traffic is enabled; verified
+record fingerprints and merge metadata accelerate warm restores. Slotted
+records and byte limits reduce optional cache/payload growth. These are not a
+hard process-wide memory cap. No additional runtime packages are required.
+
+Compatible raw map tiles are now stored under `.storage/meetup.shared.tiles/`.
+Public Overpass providers can share; custom endpoint pools and distinct local
+PBF sources are isolated. Clearing a cache protects the active keys of other
+loaded entries. Per-entry graph snapshots and budgets remain separate. No old
+per-entry raw-cache migration is performed. The derived PBF index is rebuilt
+on demand (schema 3); the original extract is unchanged. Expect initial
+re-extraction/downloads when upgrading. Existing config entries need no migration.
+
+The offline audit and its limitations are documented in
+[DEVELOPMENT_AUDIT_0326.md](DEVELOPMENT_AUDIT_0326.md). Dynamic car/mixed
+shortest paths, comprehensive RAM accounting and live HA/TomTom/long-duration
+validation remain future work. Synthetic benchmarks do not show a speedup in
+every scenario; the release is not a guarantee of real-world optimality.
 
 ## Fixed-target performance (0.3.24, development)
 
@@ -426,7 +457,7 @@ or incomplete records are skipped. Legacy directories are removed only after
 the migration completion marker is written. Back up `.storage` if you need to
 downgrade to a pre-0.3.9 release. Clearing the tile cache preserves the PBF
 index and network budgets; removing the entry deletes the entire entry store.
-The tile cache is shared across providers, not across independent MeetUp entries.
+This describes the historical 0.3.10 layout; see the v0.3.26 section below for the current shared cache.
 The reproducible PBF index is shared across entries using the same resolved PBF
 path, at `<index directory>/<path hash>/pbf-index-v2.sqlite`. The default index
 directory is `/media/meetup` if `/media` exists, otherwise
@@ -816,7 +847,7 @@ actual traffic result classification. The next normal refresh starts with
 fresh tiles only and downloads only relevant missing/expired tiles, including
 when stationary refresh is otherwise paused. A superseding travel-mode change
 still discards the calculation. The historical release notes above describe
-the older expiry behavior; the rules in this section apply to v0.3.25.
+the older expiry behavior; the rules in this section apply to v0.3.25 and later.
 
 
 The ledger and RAM cache are shared across entries with the same API key. The

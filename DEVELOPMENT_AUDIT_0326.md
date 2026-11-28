@@ -2,7 +2,7 @@
 
 **Ausgangsbasis:** GitHub `ronmichel/MeetUp`, Commit `4fb8b96a951a6ad46d947fa8e0da288ad1164b92`, exakt aus dem bereitgestellten ZIP. Der lokale Git-Basiscommit `11c6c1b` enthält denselben Dateibaum, aber nicht die ursprüngliche GitHub-Historie. Keine Änderungen wurden auf GitHub veröffentlicht.
 
-**Release-Gate: OFFEN.** Die Versionsnummer bleibt absichtlich 0.3.25. Dieser Entwicklungsstand ist noch kein freigegebenes v0.3.26-Release. Der Nutzer hat eine Freigabe erst nach Abschluss aller Arbeiten gewünscht; die verbleibenden Architekturarbeiten und die reale Produktionsvalidierung sind unten dokumentiert. Keine neue Laufzeitabhängigkeit und keine neue Migrationsroutine wurden eingeführt.
+**Release decision:** The user subsequently requested publication as v0.3.26 despite the outstanding longer-term work listed below. The audit describes the tested development series; the release commit increments version metadata and retains the existing CI gates. No live production validation is claimed.
 
 ## 1. Chronologische Commits und ausgeführte Tests
 
@@ -100,7 +100,7 @@ Für die Basisversion dieselben Kommandos im unveränderten Repository ausführe
 
 ## 4. Cache- und Betriebsänderungen
 
-Der neue gemeinsame rohe OSM-Cache liegt unter `.storage/meetup.shared.tiles/`. Overpass-only-Einträge teilen sich einen Scope; Einträge mit derselben normalisierten lokalen PBF-Pfadkonfiguration ebenfalls. Verschiedene PBF-Pfade bleiben isoliert. Aktive Kacheln anderer geladenen Instanzen werden bei Clear/Prune geschützt. Ein Clear kann gemeinsame inaktive Kacheln entfernen. Der Cache speichert Rohkarten, keine Personenpositionen oder berechneten Treffpunkte; die bestehenden pro-Entry-Daten und Prepared-Snapshots bleiben getrennt. Nicht kompatible private Overpass-Datenquellen sind derzeit nicht separat gescoped; bei benutzerdefinierten Servern mit anderer OSM-Semantik muss die Scope-Regel vor Produktion überprüft werden. Mehrere Einträge teilen nicht automatisch einen laufenden HTTP-Download. Es gibt keine Migration des alten per-Entry-Rohcaches; alte Cacheverzeichnisse werden nicht automatisch gelöscht. Dies kann zunächst zu neuer lokaler Extraktion oder Overpass-Anfragen führen.
+Der neue gemeinsame rohe OSM-Cache liegt unter `.storage/meetup.shared.tiles/`. Overpass-only-Einträge teilen sich einen Scope; Einträge mit derselben normalisierten lokalen PBF-Pfadkonfiguration ebenfalls. Verschiedene PBF-Pfade bleiben isoliert. Aktive Kacheln anderer geladenen Instanzen werden bei Clear/Prune geschützt. Ein Clear kann gemeinsame inaktive Kacheln entfernen. Der Cache speichert Rohkarten, keine Personenpositionen oder berechneten Treffpunkte; die bestehenden pro-Entry-Daten und Prepared-Snapshots bleiben getrennt. Nach dem Audit wurden benutzerdefinierte/private Overpass-Provider-Pools durch einen separaten gehashten Scope isoliert. Mehrere Einträge teilen nicht automatisch einen laufenden HTTP-Download. Es gibt keine Migration des alten per-Entry-Rohcaches; alte Cacheverzeichnisse werden nicht automatisch gelöscht. Dies kann zunächst zu neuer lokaler Extraktion oder Overpass-Anfragen führen.
 
 Der PBF-Index hat `INDEX_SCHEMA=3`, seine Quellenidentität `SOURCE_IDENTITY_SCHEMA=2`. Der Index wird bei Bedarf aus der vorhandenen PBF-Datei neu erstellt; keine Datenbankmigration. Alte PBF-Kacheln werden aufgrund der veränderten Identität nicht als aktuelle Daten verwendet. Auch das binäre Prepared-Format ist versioniert und kann automatisch aus Rohdaten neu gebaut werden. Keine Änderung an den Konfigurationseinträgen erforderlich; eine Neuinstallation ist für einen isolierten Entwicklungs-/Testbetrieb sinnvoll. Bei einem abgelaufenen HTTP-Deadline während der persistenten Reservierung kann eine bereits gespeicherte Budgetreservierung ohne abgeschickte Anfrage gezählt werden (fail-closed); kein realer API-Aufruf erfolgt in diesem Fall.
 
@@ -114,4 +114,4 @@ Der PBF-Index hat `INDEX_SCHEMA=3`, seine Quellenidentität `SOURCE_IDENTITY_SCH
 
 Rust/C++ wurde entsprechend der ursprünglichen Empfehlung nicht eingeführt. Es handelt sich um ein optionales späteres Projekt, nicht um eine notwendige Voraussetzung für die Python-Optimierungen.
 
-Keine Freigabe und kein GitHub-Push, solange diese Einschränkungen nicht bewertet und die noch erforderlichen Tests durchgeführt worden sind. Fehlerfreiheit lässt sich durch die erfolgreichen Tests nicht garantieren.
+Die nachträglich gewünschte Freigabe v0.3.26 ändert diese technischen Einschränkungen nicht. Fehlerfreiheit lässt sich durch die erfolgreichen Tests nicht garantieren.

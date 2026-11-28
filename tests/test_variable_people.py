@@ -325,7 +325,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
         mod=fixtures.get_coordinator();now=datetime(2026,11,25,18,tzinfo=timezone.utc)
         for n in (2,4):
             values={'person_count':n,'individual_seconds':[10.]*n,'speeds_kmh':[5.]*n}
-            self.assertEqual(mod.add_schedule(values,now)['departure_statuses'],['already_together']*n)
+            self.assertEqual(mod.add_schedule(values,now)['departure_statuses'],['leave_now']*n)
             self.assertNotIn('departure_timestamps',mod.add_schedule(values,now))
             self.assertNotIn('meeting_timestamp',mod.add_schedule({**values,'speeds_kmh':[5.]},now))
             self.assertNotIn('meeting_timestamp',mod.add_schedule({**values,'individual_seconds':[1.]*3},now))

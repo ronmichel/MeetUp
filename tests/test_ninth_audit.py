@@ -19,7 +19,7 @@ class ScheduleTests(unittest.TestCase):
             data = {'individual_seconds': [seconds]*3, 'speeds_kmh': [5]*3, 'person_count': 3}
             a = mod.add_schedule(data, now)
             self.assertNotIn('meeting_timestamp', a)
-            self.assertEqual(a['departure_statuses'], ['already_together']*3)
+            self.assertEqual(a['departure_statuses'], ['leave_now']*3)
             for elapsed in (8, 20, 60, 300, 28800):
                 self.assertEqual(mod.add_schedule(data, now + timedelta(seconds=elapsed), a), a)
 

@@ -9,7 +9,7 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry as er, selector
 
 from .const import (DEFAULTS, DOMAIN, MIN_PERSONS, MAX_PERSONS, DEFAULT_PERSONS,
-                    DEFAULT_SPEED, person_count, entry_settings, default_settings)
+                    DEFAULT_SPEED, person_count, entry_settings, default_settings, is_zone_source)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,13 +85,24 @@ def flatten(data):
     return values
 
 
-def schema(values, count, excluded=(), errors=None):
-    fields, expert = {}, {}
+def source_fields(values, count, excluded=()):
+    fields = {}
     for i in range(1, count+1):
         key = f'tracker_{i}'
         fields[vol.Required(key, **({'default': values[key]} if key in values else {}))] = selector.EntitySelector(
-            selector.EntitySelectorConfig(domain=['device_tracker', 'person'], exclude_entities=list(excluded)))
+            selector.EntitySelectorConfig(domain=['device_tracker', 'person', 'zone'], exclude_entities=list(excluded)))
+    return fields
+
+
+def source_schema(values, count, excluded=()):
+    return vol.Schema(source_fields(values,count,excluded))
+
+
+def schema(values, count, excluded=(), errors=None, *, include_sources=True):
+    fields, expert = (source_fields(values,count,excluded) if include_sources else {}), {}
     for key, lo, hi, typ, unit in number_fields(count):
+        if key.startswith('speed_') and is_zone_source(values.get('tracker_'+key.split('_')[1])):
+            continue
         dest = expert if key in EXPERT else fields
         kwargs = {'min': lo, 'max': hi, 'step': 1 if typ is int else 'any',
                   'mode': selector.NumberSelectorMode.BOX}
@@ -113,6 +124,15 @@ def schema(values, count, excluded=(), errors=None):
     return vol.Schema(fields)
 
 
+def validate_sources(data,count,excluded=()):
+    trackers = [data.get(f'tracker_{i}') for i in range(1,count+1)]
+    if any(not isinstance(t,str) or not re.fullmatch(r'(?:device_tracker|person|zone)\.[a-z0-9_]+',t) for t in trackers):
+        return {'base':'invalid_tracker'}
+    if len(set(trackers))!=count: return {'base':'duplicate_trackers'}
+    if any(t in excluded for t in trackers): return {'base':'self_tracking'}
+    return {}
+
+
 def validate(data, excluded=(), *, count=None):
     """Return field-specific errors; validate submitted selectors server-side."""
     try:
@@ -124,13 +144,8 @@ def validate(data, excluded=(), *, count=None):
     allowed = set(DEFAULTS) | {'person_count'} | {f'{p}_{i}' for p in ('tracker','speed') for i in range(1,count+1)}
     if set(data) - allowed:
         return {'base':'invalid_person_count'}
-    trackers = [data.get(f'tracker_{i}') for i in range(1, count+1)]
-    if any(not isinstance(t, str) or not re.fullmatch(r'(?:device_tracker|person)\.[a-z0-9_]+', t) for t in trackers):
-        return {'base': 'invalid_tracker'}
-    if len(set(trackers)) != count:
-        return {'base': 'duplicate_trackers'}
-    if any(t in excluded for t in trackers):
-        return {'base': 'self_tracking'}
+    errors=validate_sources(data,count,excluded)
+    if errors: return errors
     if 'name' in data and (not isinstance(data['name'],str) or not data['name'].strip()):
         return {'name': 'invalid_name'}
     from .osm_sources import valid_endpoint, fallback_endpoints
@@ -149,6 +164,9 @@ def validate(data, excluded=(), *, count=None):
     if not isinstance(key,str) or len(key)>256 or any(c.isspace() or ord(c)<32 for c in key): return {'base':'invalid_traffic'}
     if data.get('traffic_strategy','hybrid') not in ('raster_first','hybrid','vector','raster') or type(data.get('traffic_refresh_stationary',False)) is not bool: return {'base':'invalid_traffic'}
     for key, lo, hi, typ, _ in number_fields(count):
+        if key.startswith('speed_') and is_zone_source(data.get('tracker_'+key.split('_')[1])):
+            data[key]=0.
+            continue
         value = data.get(key, default_for(key, count))
         try:
             if isinstance(value, bool):
@@ -187,17 +205,30 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_persons(self, user_input=None):
         count = self._user_base['person_count']
         excluded = excluded_trackers(self.hass)
-        values = flatten(user_input or {})
+        values = dict(user_input or {})
         errors = {}
         if user_input is not None:
-            # Structural fields only come from the first step, not the payload.
-            if 'person_count' in values or 'name' in values:
-                errors = {'base':'invalid_person_count'}
-            else:
-                errors = validate(values, excluded, count=count)
+            errors=validate_sources(values,count,excluded)
+            if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
+                errors=errors or {'base':'invalid_person_count'}
             if not errors:
-                return self.async_create_entry(title=self._user_base['name'], data={**values, **self._user_base})
-        return self.async_show_form(step_id='persons', data_schema=schema(values, count, excluded, errors), errors=errors)
+                self._sources=values
+                return await self.async_step_settings()
+        return self.async_show_form(step_id='persons',data_schema=source_schema(values,count,excluded),errors=errors)
+
+    async def async_step_settings(self,user_input=None):
+        count=self._user_base['person_count']
+        excluded=excluded_trackers(self.hass)
+        values={**flatten(user_input or {}),**self._sources}
+        errors={}
+        if user_input is not None:
+            if any(key in user_input for key in (*self._sources,'name','person_count')):
+                errors={'base':'invalid_person_count'}
+            else:
+                errors=validate(values,excluded,count=count)
+            if not errors:
+                return self.async_create_entry(title=self._user_base['name'],data={**values,**self._user_base})
+        return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)
 
     @staticmethod
     def async_get_options_flow(config_entry):
@@ -205,17 +236,35 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class MeetUpOptionsFlow(config_entries.OptionsFlow):
-    async def async_step_init(self, user_input=None):
-        count = person_count(self.config_entry.data)
-        excluded = excluded_trackers(self.hass)
-        values = (flatten(user_input) if user_input is not None else
-                  entry_settings(self.config_entry.data, self.config_entry.options))
-        errors = {}
+    async def async_step_init(self,user_input=None):
+        count=person_count(self.config_entry.data)
+        excluded=excluded_trackers(self.hass)
+        self._existing=entry_settings(self.config_entry.data,self.config_entry.options)
+        values=({f'tracker_{i}':self._existing[f'tracker_{i}'] for i in range(1,count+1)}
+                if user_input is None else dict(user_input))
+        errors={}
         if user_input is not None:
-            if 'person_count' in values or 'name' in values:
-                errors = {'base':'invalid_person_count'}
-            else:
-                errors = validate(values, excluded, count=count)
+            errors=validate_sources(values,count,excluded)
+            if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
+                errors=errors or {'base':'invalid_person_count'}
             if not errors:
-                return self.async_create_entry(title='', data=values)
-        return self.async_show_form(step_id='init', data_schema=schema(values, count, excluded, errors), errors=errors)
+                self._sources=values
+                return await self.async_step_settings()
+        return self.async_show_form(step_id='init',data_schema=source_schema(values,count,excluded),errors=errors)
+
+    async def async_step_settings(self,user_input=None):
+        count=person_count(self.config_entry.data)
+        excluded=excluded_trackers(self.hass)
+        if user_input is None:
+            values={**self._existing,**self._sources}
+        else:
+            values={**flatten(user_input),**self._sources}
+        errors={}
+        if user_input is not None:
+            if any(key in user_input for key in (*self._sources,'name','person_count')):
+                errors={'base':'invalid_person_count'}
+            else:
+                errors=validate(values,excluded,count=count)
+            if not errors:
+                return self.async_create_entry(title='',data=values)
+        return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)

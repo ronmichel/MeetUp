@@ -19,7 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS
+from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS, is_zone_source
 from .bounds import source_metadata, select_time_result
 from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed
 from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
@@ -594,6 +594,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.log('EVENT registering state listeners: %r', self.trackers)
         return async_track_state_change_event(self.hass, self.trackers, self._changed)
 
+    def source_is_zone(self,index):
+        trackers=getattr(self,'trackers',())
+        return index<len(trackers) and is_zone_source(trackers[index])
+
+    def source_positions_unchanged(self,points,baseline):
+        return (len(points)==len(baseline) and all(
+            tuple(a)==tuple(b) if self.source_is_zone(i) else distance(a,b)<=self.settings['movement']
+            for i,(a,b) in enumerate(zip(points,baseline))))
+
+    def read_source(self,entity,state):
+        point,accuracy=self.read_position(state)
+        # The configured centre is a fixed model coordinate; zone.radius
+        # is geofence membership, not a measurement error.
+        return point,0. if is_zone_source(entity) else accuracy
+
     @staticmethod
     def read_position(state):
         """Validate a single state without mutating coordinator fields."""
@@ -642,15 +657,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # Do not mutate gps_accuracy while a routing task awaits I/O.
                 states = [new if entity == event.data['entity_id'] else self.hass.states.get(entity)
                           for entity in self.trackers]
-                samples = [self.read_position(state) for state in states]
+                samples = [self.read_source(entity,state) for entity,state in zip(self.trackers,states)]
                 points, accuracies = map(list, zip(*samples))
                 speeds = self.model_speeds()
                 _, groups = self.make_groups(points, accuracies, speeds)
                 if (groups is not None and groups.members == self.previous_groups()
                         and previous.get('speeds_kmh') == list(speeds)
                         and accuracies == self.last_accuracy
-                        and all(distance(a, b) <= self.settings['movement']
-                                for a, b in zip(points, self.last_points))):
+                        and self.source_positions_unchanged(points,self.last_points)):
                     self.log('EVENT small movement; periodic refresh still checks age and maintenance')
                     return
             except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -683,8 +697,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             state = (change.get('new_state') if entity == change.get('entity_id')
                      else states.get(entity))
             try:
-                self.read_position(state)
-                if limit:
+                self.read_source(entity,state)
+                if limit and not is_zone_source(entity):
                     reported = getattr(state, 'last_reported', None) or state.last_updated
                     if now - reported.timestamp() > limit:
                         stale.append(i)
@@ -720,7 +734,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                          attrs.get('latitude'), attrs.get('longitude'), attrs.get('gps_accuracy'),
                          getattr(state, 'last_updated', None), getattr(state, 'last_reported', None))
             try:
-                point, radius = self.read_position(state)
+                point, radius = self.read_source(entity,state)
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f'No valid GPS coordinates: {entity}') from exc
             # last_reported also advances when a tracker reports identical data.
@@ -733,7 +747,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.gps_accuracy = accuracy
         self.gps_updated_at = updated
         limit = self.settings.get('max_gps_age_seconds', 0)
-        if limit and time.time() - min(updated) > limit:
+        mobile_stamps=[stamp for i,stamp in enumerate(updated) if not self.source_is_zone(i)]
+        if limit and mobile_stamps and time.time() - min(mobile_stamps) > limit:
             raise ValueError('At least one GPS source state is older than the configured limit')
         return points
 
@@ -741,7 +756,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         stamps=getattr(self,'gps_updated_at',[])
         if not stamps:
             return {}
-        age=max(0.,time.time()-min(stamps))
+        mobile_stamps=[stamp for i,stamp in enumerate(stamps) if not self.source_is_zone(i)]
+        age=max(0.,time.time()-min(mobile_stamps)) if mobile_stamps else 0.
         limit=self.settings.get('max_gps_age_seconds',0) or 300
         return {'gps_state_updated_at':[datetime.fromtimestamp(t,timezone.utc).isoformat() for t in stamps],
                 'oldest_gps_age_seconds':int(age//60)*60, 'gps_age_status':'stale' if age>limit else 'fresh'}
@@ -1556,7 +1572,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return False
         groups,speeds=context
         try:
-            samples=[self.read_position(self.hass.states.get(entity)) for entity in self.trackers]
+            samples=[self.read_source(entity,self.hass.states.get(entity)) for entity in self.trackers]
             current,accuracy=map(list,zip(*samples))
         except (ValueError,TypeError,AttributeError,KeyError): return False
         if self.snapshot_changed(groups.metadata(),current,accuracy):
@@ -2329,8 +2345,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return False  # the first calculation already checked this exact snapshot
         # Include the actual last calculated positions when reusing a result.
         for baseline in (original, self.last_points):
-            if baseline is not None and (len(points) != len(baseline) or any(
-                    distance(a, b) > self.settings['movement'] for a, b in zip(points, baseline))):
+            if baseline is not None and not self.source_positions_unchanged(points,baseline):
                 return True
         speeds = self.model_speeds()
         _, groups = self.make_groups(points, accuracy, speeds)
@@ -2482,9 +2497,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def requested_modes(self):
         count = person_count(self.settings)
-        return tuple('car' if car else 'stationary' if stationary else 'walking'
-                     for car, stationary in zip(getattr(self, 'car_modes', [False]*count),
-                                                getattr(self, 'stationary_modes', [False]*count)))
+        return tuple('stationary' if self.source_is_zone(i) else 'car' if car else 'stationary' if stationary else 'walking'
+                     for i,(car, stationary) in enumerate(zip(getattr(self, 'car_modes', [False]*count),
+                                                getattr(self, 'stationary_modes', [False]*count))))
 
     def physical_modes(self):
         return getattr(self, '_mode_snapshot', None) or self.requested_modes()
@@ -2496,8 +2511,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def make_groups(self, points, accuracy, speeds):
         prior=self.previous_groups()
-        proximity=group_positions(points,accuracy,prior,identities=self.trackers)
-        groups=anchor_groups(points,accuracy,proximity,speeds,prior,identities=self.trackers)
+        exact=frozenset(i for i in range(len(points)) if self.source_is_zone(i))
+        proximity=group_positions(points,accuracy,prior,identities=self.trackers,exact=exact)
+        groups=anchor_groups(points,accuracy,proximity,speeds,prior,identities=self.trackers,exact=exact)
         # Different profiles cannot share a single effective routed start.
         # Retain the map-free all-together case and a common stationary anchor.
         if groups is not None and groups.mode!='co_located' and 'car' in self.physical_modes():
@@ -2560,6 +2576,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def set_traffic(self,index,enabled,*,restore=False):
+        if self.source_is_zone(index): return
         if not hasattr(self,'traffic_modes'): self.traffic_modes=[False]*len(self.requested_modes());self._traffic_explicit=set()
         if restore and index in self._traffic_explicit: return
         if not restore:
@@ -2585,6 +2602,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _select_mode(self, index, mode):
+        if self.source_is_zone(index): return
         if self.requested_modes()[index] == mode:
             return
         self.car_modes[index] = mode == 'car'
@@ -2593,6 +2611,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def restore_mode(self, index, mode, state):
+        if self.source_is_zone(index): return
         # Restore the pair independent of entity registration order. In the
         # event of inconsistent restored states, Stationary wins over Car.
         if index in self._explicit_modes:
@@ -2609,6 +2628,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def set_mode(self, index, mode, enabled):
         if mode not in ('car', 'stationary'):
             raise ValueError('Invalid travel mode')
+        if self.source_is_zone(index): return
         self._explicit_modes.add(index)
         current = self.requested_modes()[index]
         self._select_mode(index, mode if enabled else 'walking' if current == mode else current)
@@ -3041,7 +3061,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.detail('PROXIMITY mode=%s physical_groups=%r max_pair_m=%.3f effective_accuracy=%r',
                  groups.mode, group_meta['routing_groups'], groups.diameter_m, groups.accuracy)
         movement = [distance(a, b) for a, b in zip(original_points, self.last_points)] if self.last_points is not None else None
-        unchanged = movement is not None and all(d <= self.settings['movement'] for d in movement)
+        unchanged = movement is not None and self.source_positions_unchanged(original_points,self.last_points)
         accuracy_changed = self.gps_accuracy != self.last_accuracy
         same_groups = groups.members == self.previous_groups()
         same_speeds = ((self.last_result or {}).get('speeds_kmh') == list(original_speeds) and

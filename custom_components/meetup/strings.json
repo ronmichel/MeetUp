@@ -3,19 +3,26 @@
     "step": {
       "user": {
         "title": "MeetUp",
-        "description": "The number of people cannot be changed after setup.",
+        "description": "The number of coordinate sources cannot be changed after setup.",
         "data": {
           "name": "Name",
-          "person_count": "Number of people"
+          "person_count": "Number of coordinate sources"
         }
       },
       "persons": {
-        "title": "Configure people",
-        "description": "Select distinct GPS trackers. Routing is local; Overpass receives only rounded map regions.",
+        "title": "Select coordinate sources",
+        "description": "Zones are fixed destinations at their centre.",
         "data": {
-          "tracker_1": "Person 1 (person or device tracker)",
-          "tracker_2": "Person 2 (person or device tracker)",
-          "tracker_3": "Person 3 (person or device tracker)",
+          "tracker_1": "Source 1 (person, device tracker or zone)",
+          "tracker_2": "Source 2 (person, device tracker or zone)",
+          "tracker_3": "Source 3 (person, device tracker or zone)",
+          "tracker_4": "Source 4 (person, device tracker or zone)"
+        }
+      },
+      "settings": {
+        "title": "Configure routing",
+        "description": "Walking speeds apply only to mobile sources. Zones remain stationary.",
+        "data": {
           "speed_1": "Walking speed person 1",
           "speed_2": "Walking speed person 2",
           "speed_3": "Walking speed person 3",
@@ -23,7 +30,6 @@
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "tracker_4": "Person 4 (person or device tracker)",
           "speed_4": "Walking speed person 4"
         },
         "sections": {
@@ -56,9 +62,9 @@
       }
     },
     "error": {
-      "duplicate_trackers": "Select distinct trackers.",
+      "duplicate_trackers": "Select distinct coordinate sources.",
       "invalid_endpoint": "Invalid HTTP(S) URL.",
-      "invalid_tracker": "Select a person or device tracker.",
+      "invalid_tracker": "Select a person, device tracker or zone.",
       "self_tracking": "Calculated meeting points cannot be input trackers.",
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",
@@ -71,11 +77,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Configure meeting point",
+        "title": "Select coordinate sources",
+        "description": "Zones are fixed destinations at their centre.",
         "data": {
-          "tracker_1": "Person 1 (person or device tracker)",
-          "tracker_2": "Person 2 (person or device tracker)",
-          "tracker_3": "Person 3 (person or device tracker)",
+          "tracker_1": "Source 1 (person, device tracker or zone)",
+          "tracker_2": "Source 2 (person, device tracker or zone)",
+          "tracker_3": "Source 3 (person, device tracker or zone)",
+          "tracker_4": "Source 4 (person, device tracker or zone)"
+        }
+      },
+      "settings": {
+        "title": "Configure routing",
+        "data": {
           "speed_1": "Walking speed person 1",
           "speed_2": "Walking speed person 2",
           "speed_3": "Walking speed person 3",
@@ -83,7 +96,6 @@
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "tracker_4": "Person 4 (person or device tracker)",
           "speed_4": "Walking speed person 4"
         },
         "sections": {
@@ -112,13 +124,14 @@
               "pbf_max_area": "Maximum local search area (PBF)"
             }
           }
-        }
+        },
+        "description": "Walking speeds apply only to mobile sources. Zones remain stationary."
       }
     },
     "error": {
-      "duplicate_trackers": "Select distinct trackers.",
+      "duplicate_trackers": "Select distinct coordinate sources.",
       "invalid_endpoint": "Invalid HTTP(S) URL.",
-      "invalid_tracker": "Select a person or device tracker.",
+      "invalid_tracker": "Select a person, device tracker or zone.",
       "self_tracking": "Calculated meeting points cannot be input trackers.",
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",

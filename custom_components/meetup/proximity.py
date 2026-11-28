@@ -97,7 +97,7 @@ def _make_groups(points, accuracy, members, diameter):
     return Groups(tuple(p for p, _ in centers), tuple(a for _, a in centers), members, diameter)
 
 
-def group_positions(points, accuracy, previous_members=(), *, identities=None):
+def group_positions(points, accuracy, previous_members=(), *, identities=None, exact=()):
     """Complete-link groups with intact old groups first; compact splits next.
 
     Every pair in a new group must be within 10 m. A subset of an old
@@ -112,7 +112,7 @@ def group_positions(points, accuracy, previous_members=(), *, identities=None):
     pairs = { (i, j): distance(points[i], points[j]) for i, j in combinations(indices, 2) }
     diameter = max(pairs.values(), default=0.)
     previous = tuple(frozenset(g) for g in previous_members)
-    good = [a is not None and 0 < a < ACCURACY_LIMIT_M for a in accuracy]
+    good = [i in exact or (a is not None and 0 < a < ACCURACY_LIMIT_M) for i,a in enumerate(accuracy)]
     # Cache eligibility and score components per subset, not per partition.
     metrics = {}
     for size in range(1, n+1):
@@ -144,7 +144,7 @@ def group_positions(points, accuracy, previous_members=(), *, identities=None):
     return _make_groups(points, accuracy, members, diameter)
 
 
-def anchor_groups(points, accuracy, groups, speeds, previous_members=(), *, identities=None):
+def anchor_groups(points, accuracy, groups, speeds, previous_members=(), *, identities=None, exact=()):
     """One compatible stationary anchor; independently partition mobile starts."""
     n = len(points)
     if len(accuracy) != n or len(speeds) != n:
@@ -152,14 +152,17 @@ def anchor_groups(points, accuracy, groups, speeds, previous_members=(), *, iden
     stationary = tuple(i for i, v in enumerate(speeds) if v == 0)
     if not stationary:
         return groups
+    fixed=tuple(i for i in stationary if i in exact)
+    if fixed and any(tuple(points[i])!=tuple(points[fixed[0]]) for i in fixed):
+        return None  # distinct configured centres cannot share an exact target
     identical = all(tuple(points[i]) == tuple(points[stationary[0]]) for i in stationary)
     if not identical:
         retained = any(set(stationary) <= set(g) for g in previous_members)
         threshold = RELEASE_M if retained else NEAR_M
-        if not (all(accuracy[i] is not None and 0 < accuracy[i] < ACCURACY_LIMIT_M for i in stationary)
+        if not (all(i in exact or (accuracy[i] is not None and 0 < accuracy[i] < ACCURACY_LIMIT_M) for i in stationary)
                 and all(distance(points[i], points[j]) <= threshold for i, j in combinations(stationary, 2))):
             return None
-    target, radius = _center_radius(points, accuracy, stationary)
+    target, radius = (tuple(points[fixed[0]]),0.) if fixed else _center_radius(points, accuracy, stationary)
     if len(groups.members) == 1 or all(tuple(p) == tuple(points[0]) for p in points) or len(stationary) == n:
         return Groups((target,), (radius,), (tuple(range(n)),), groups.diameter_m)
     mobile = tuple(i for i in range(n) if i not in stationary)
@@ -171,7 +174,12 @@ def anchor_groups(points, accuracy, groups, speeds, previous_members=(), *, iden
     # Keep original ordering when every person is an independent source.
     if all(len(g) == 1 for g in members):
         members = tuple(sorted(members))
-    return _make_groups(points, accuracy, members, groups.diameter_m)
+    result=_make_groups(points, accuracy, members, groups.diameter_m)
+    if fixed:
+        ps=list(result.points); radii=list(result.accuracy)
+        j=members.index(stationary);ps[j]=target;radii[j]=radius
+        return Groups(tuple(ps),tuple(radii),members,result.diameter_m)
+    return result
 
 
 def local_result(points, accuracy, groups, speeds_kmh):

@@ -34,6 +34,7 @@ def accuracy_value(value):
 
 
 def offset_point(p, radius, bearing):
+    if radius==0: return tuple(p)  # do not move an exact configured anchor by rounding
     lat,lon=map(radians,p)
     a=radius/R
     b=radians(bearing)

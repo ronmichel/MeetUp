@@ -3,19 +3,26 @@
     "step": {
       "user": {
         "title": "MeetUp",
-        "description": "Die Personenanzahl kann nach der Einrichtung nicht mehr geändert werden.",
+        "description": "Die Anzahl der Koordinatenquellen ist nach der Einrichtung fest.",
         "data": {
           "name": "Name",
-          "person_count": "Anzahl der Personen"
+          "person_count": "Anzahl der Koordinatenquellen"
         }
       },
       "persons": {
-        "title": "Personen konfigurieren",
-        "description": "Wähle unterschiedliche GPS-Tracker. Das Routing erfolgt lokal; Overpass erhält nur gerundete Kartengebiete.",
+        "title": "Koordinatenquellen auswählen",
+        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt.",
         "data": {
-          "tracker_1": "Person 1 (Person oder Device-Tracker)",
-          "tracker_2": "Person 2 (Person oder Device-Tracker)",
-          "tracker_3": "Person 3 (Person oder Device-Tracker)",
+          "tracker_1": "Quelle 1 (Person, Device-Tracker oder Zone)",
+          "tracker_2": "Quelle 2 (Person, Device-Tracker oder Zone)",
+          "tracker_3": "Quelle 3 (Person, Device-Tracker oder Zone)",
+          "tracker_4": "Quelle 4 (Person, Device-Tracker oder Zone)"
+        }
+      },
+      "settings": {
+        "title": "Routing konfigurieren",
+        "description": "Gehgeschwindigkeiten gelten nur für bewegliche Quellen. Zonen bleiben stationär.",
+        "data": {
           "speed_1": "Gehgeschwindigkeit Person 1",
           "speed_2": "Gehgeschwindigkeit Person 2",
           "speed_3": "Gehgeschwindigkeit Person 3",
@@ -23,7 +30,6 @@
           "movement": "Bewegungsschwelle (0 = exakt)",
           "endpoint": "Overpass-API-Adresse",
           "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
-          "tracker_4": "Person 4 (Person oder Device-Tracker)",
           "speed_4": "Gehgeschwindigkeit Person 4"
         },
         "sections": {
@@ -56,9 +62,9 @@
       }
     },
     "error": {
-      "duplicate_trackers": "Wähle unterschiedliche Tracker.",
+      "duplicate_trackers": "Wähle unterschiedliche Koordinatenquellen.",
       "invalid_endpoint": "Ungültige HTTP(S)-Adresse.",
-      "invalid_tracker": "Bitte eine Person oder einen Device-Tracker auswählen.",
+      "invalid_tracker": "Wähle eine Person, einen Device-Tracker oder eine Zone.",
       "self_tracking": "Berechnete Treffpunkte dürfen nicht als Startposition dienen.",
       "invalid_name": "Bitte einen Namen eingeben.",
       "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",
@@ -71,11 +77,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Treffpunkt konfigurieren",
+        "title": "Koordinatenquellen auswählen",
+        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt.",
         "data": {
-          "tracker_1": "Person 1 (Person oder Device-Tracker)",
-          "tracker_2": "Person 2 (Person oder Device-Tracker)",
-          "tracker_3": "Person 3 (Person oder Device-Tracker)",
+          "tracker_1": "Quelle 1 (Person, Device-Tracker oder Zone)",
+          "tracker_2": "Quelle 2 (Person, Device-Tracker oder Zone)",
+          "tracker_3": "Quelle 3 (Person, Device-Tracker oder Zone)",
+          "tracker_4": "Quelle 4 (Person, Device-Tracker oder Zone)"
+        }
+      },
+      "settings": {
+        "title": "Routing konfigurieren",
+        "data": {
           "speed_1": "Gehgeschwindigkeit Person 1",
           "speed_2": "Gehgeschwindigkeit Person 2",
           "speed_3": "Gehgeschwindigkeit Person 3",
@@ -83,7 +96,6 @@
           "movement": "Bewegungsschwelle (0 = exakt)",
           "endpoint": "Overpass-API-Adresse",
           "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
-          "tracker_4": "Person 4 (Person oder Device-Tracker)",
           "speed_4": "Gehgeschwindigkeit Person 4"
         },
         "sections": {
@@ -112,13 +124,14 @@
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
             }
           }
-        }
+        },
+        "description": "Gehgeschwindigkeiten gelten nur für bewegliche Quellen. Zonen bleiben stationär."
       }
     },
     "error": {
-      "duplicate_trackers": "Wähle unterschiedliche Tracker.",
+      "duplicate_trackers": "Wähle unterschiedliche Koordinatenquellen.",
       "invalid_endpoint": "Ungültige HTTP(S)-Adresse.",
-      "invalid_tracker": "Bitte eine Person oder einen Device-Tracker auswählen.",
+      "invalid_tracker": "Wähle eine Person, einen Device-Tracker oder eine Zone.",
       "self_tracking": "Berechnete Treffpunkte dürfen nicht als Startposition dienen.",
       "invalid_name": "Bitte einen Namen eingeben.",
       "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",

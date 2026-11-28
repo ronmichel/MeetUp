@@ -285,16 +285,20 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             f.async_show_form=lambda **kw:kw;f.async_create_entry=lambda **kw:kw
             o=flow.MeetUpOptionsFlow();o.hass=None;o.config_entry=types.SimpleNamespace(data=data,options={})
             o.async_show_form=lambda **kw:kw;o.async_create_entry=lambda **kw:kw
-            with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',side_effect=lambda v,c,*a:c),patch.object(flow,'setup_schema',return_value='setup'):
+            with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',side_effect=lambda v,c,*a,**kw:c),patch.object(flow,'source_schema',side_effect=lambda v,c,*a:c),patch.object(flow,'setup_schema',return_value='setup'):
                 first=await f.async_step_user();self.assertEqual(first['step_id'],'user')
                 invalid=await f.async_step_user({'name':'MeetUp','person_count':True});self.assertIn('person_count',invalid['errors'])
                 second=await f.async_step_user({'name':'MeetUp','person_count':str(n)});self.assertEqual(second['step_id'],'persons');self.assertEqual(second['data_schema'],n)
                 payload={k:v for k,v in data.items() if k!='person_count'}
-                result=await f.async_step_persons(payload);self.assertEqual(result['data']['person_count'],n)
+                sources={k:v for k,v in payload.items() if k.startswith('tracker_')}
+                settings_payload={k:v for k,v in payload.items() if k not in sources}
+                self.assertEqual((await f.async_step_persons(sources))['step_id'],'settings')
+                result=await f.async_step_settings(settings_payload);self.assertEqual(result['data']['person_count'],n)
                 self.assertEqual((await o.async_step_init())['data_schema'],n)
-                rejected=await o.async_step_init({**payload,'person_count':n+1});self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
-                rejected=await o.async_step_init({**payload,'speed_1':0});self.assertEqual(rejected['errors'],{'speed_1':'invalid_speed'})
-                accepted=await o.async_step_init({**payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)
+                self.assertEqual((await o.async_step_init(sources))['step_id'],'settings')
+                rejected=await o.async_step_settings({**settings_payload,'person_count':n+1});self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
+                rejected=await o.async_step_settings({**settings_payload,'speed_1':0});self.assertEqual(rejected['errors'],{'speed_1':'invalid_speed'})
+                accepted=await o.async_step_settings({**settings_payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)
 
     async def test_fresh_install_no_migration(self):
         mod=fixtures.load_integration()
@@ -362,6 +366,10 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('person_count',fields);self.assertNotIn('name',fields)
                 self.assertEqual({k for k in fields if k.startswith('tracker_')},{f'tracker_{i}' for i in range(1,n+1)})
                 self.assertEqual({k for k in fields if k.startswith('speed_')},{f'speed_{i}' for i in range(1,n+1)})
+                zone_fields=flow.schema({**settings(n),'tracker_1':'zone.example'},n,include_sources=False)
+                self.assertNotIn('speed_1',zone_fields);self.assertNotIn('tracker_1',zone_fields)
+                self.assertIn('speed_2',zone_fields)
+                self.assertIn('zone',fields['tracker_1']['domain'])
                 self.assertIn('expert',fields)
                 self.assertEqual(fields['expert'][0]['traffic_strategy']['translation_key'],'traffic_strategy')
                 self.assertTrue(fields['expert'][1]['collapsed'])

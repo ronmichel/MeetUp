@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.20'
+VERSION = '0.3.21'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -89,9 +89,14 @@ def configured_trackers(settings):
     return [settings[f'tracker_{i}'] for i in range(1, person_count(settings)+1)]
 
 
+def is_zone_source(entity):
+    return isinstance(entity,str) and entity.startswith('zone.')
+
+
 def configured_speeds(settings):
     """Configured physical tracker speeds in km/h, in tracker order."""
-    return tuple(settings.get(f'speed_{i}', DEFAULT_SPEED) for i in range(1, person_count(settings)+1))
+    return tuple(0. if is_zone_source(settings.get(f'tracker_{i}')) else settings.get(f'speed_{i}', DEFAULT_SPEED)
+                 for i in range(1, person_count(settings)+1))
 
 
 def default_settings(count):

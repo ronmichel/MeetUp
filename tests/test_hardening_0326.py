@@ -74,3 +74,25 @@ class LongEdgeTests(unittest.TestCase):
         f=Feature((c,d),'residential',.5,18.,False,True)
         intervals,_,_=m.vector_intervals({xyz(c):Tile((f,),100.)})
         self.assertIn((0,True),intervals)
+
+
+class DynamicSourceTests(unittest.TestCase):
+    def test_person_reassigned_to_meetup_tracker_rejected(self):
+        from test_zone_sources import ZoneRuntime,state
+        from test_proximity import BASE,east
+        from types import SimpleNamespace,ModuleType
+        from unittest.mock import patch
+        import sys,tempfile
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[BASE,east(100),east(200)])
+            person=state(east(100));person.attributes['source']='device_tracker.meeting'
+            helpers=ModuleType('homeassistant.helpers')
+            registry=ModuleType('homeassistant.helpers.entity_registry')
+            registry.async_get=lambda hass:SimpleNamespace(async_get=lambda entity:SimpleNamespace(platform='meetup'))
+            helpers.entity_registry=registry
+            with patch.dict(sys.modules,{'homeassistant.helpers':helpers,'homeassistant.helpers.entity_registry':registry}):
+                with self.assertRaises(ValueError): c.read_source('person.a',person)
+                c.hass.states['person.a']=person
+                self.assertIn(2,c.gps_readiness()['gps_missing_sources'])
+                registry.async_get=lambda hass:SimpleNamespace(async_get=lambda entity:SimpleNamespace(platform='mobile_app'))
+                self.assertEqual(c.read_source('person.a',person)[0],east(100))

@@ -608,7 +608,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
             tuple(a)==tuple(b) if self.source_is_zone(i) else distance(a,b)<=self.settings['movement']
             for i,(a,b) in enumerate(zip(points,baseline))))
 
+    def source_is_feedback(self, entity, state):
+        """Person sources can be reassigned after the config flow has run."""
+        if state is None: return False
+        if not entity.startswith("person."): return False
+        source=state.attributes.get("source")
+        if not isinstance(source,str) or not source.startswith("device_tracker."): return False
+        # HA entity registry lookups are in-memory and run in the event loop.
+        from homeassistant.helpers import entity_registry as er
+        entry=er.async_get(self.hass).async_get(source)
+        return entry is not None and entry.platform==DOMAIN
+
     def read_source(self,entity,state):
+        if self.source_is_feedback(entity,state):
+            raise ValueError("MeetUp output cannot be a location source")
         point,accuracy=self.read_position(state)
         # The configured centre is a fixed model coordinate; zone.radius
         # is geofence membership, not a measurement error.
@@ -644,7 +657,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return (state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE),
                     attrs.get('latitude'), attrs.get('longitude'),
                     accuracy_value(attrs.get('gps_accuracy')),
-                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool))
+                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'))
 
         before, after = signature(old), signature(new)
         waiting = (getattr(self, 'data', None) or {}).get('status') == 'waiting_for_gps'

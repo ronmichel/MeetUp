@@ -1,0 +1,111 @@
+DOMAIN = 'meetup'
+VERSION = '0.3.17'
+IMMEDIATE_THRESHOLD_SECONDS = 60
+DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
+MIN_PERSONS = 2
+MAX_PERSONS = 4
+DEFAULT_PERSONS = 3
+DEFAULT_SPEED = 5.0
+MIB = 1024 * 1024
+PLATFORMS = ['sensor', 'device_tracker', 'switch']
+ATTRIBUTION = '© OpenStreetMap contributors — https://www.openstreetmap.org/copyright'
+DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':10,'max_snap':100,'max_area':64,'cache_days':7,'max_gps_age_seconds':0,'daily_requests':24,'daily_mib':10,'max_response_mib':32,'cache_max_mib':0,'endpoint':'https://overpass-api.de/api/interpreter'}
+
+DEFAULTS.update(pbf_path='', pbf_index_dir='', pbf_max_area=1024, overpass_fallbacks='auto')
+
+DEFAULTS.update(traffic_api_key='', traffic_strategy='hybrid', traffic_vector_limit=190000, traffic_raster_limit=190000, traffic_reset_day=1, traffic_zoom=13, traffic_ttl=300, traffic_refresh_stationary=False)
+
+# Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
+DETAILS = (
+    'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
+    'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',
+    'model_status', 'mode_change_pending', 'traffic_result_hidden', 'calculation_mode', 'routing_groups', 'stationary_persons', 'fixed_target', 'fixed_individual_lower_seconds', 'effective_gps_accuracy_m',
+    'snap_connector_model', 'snap_failed_sources', 'snap_failure_reason', 'travel_modes', 'walking_speeds_kmh', 'car_speed_cap_kmh', 'speed_semantics', 'car_model', 'car_unsupported_restrictions', 'meeting_candidate_model', 'traffic_status', 'traffic_enabled', 'traffic_model_complete', 'traffic_verified', 'traffic_raster_freeflow_model', 'traffic_green_tiles_used', 'traffic_green_upper_seconds', 'traffic_green_nominal_individual_seconds', 'traffic_green_upper_individual_seconds', 'traffic_path_states', 'traffic_match_counts', 'traffic_features', 'traffic_vector_tiles_used', 'traffic_raster_tiles_used', 'traffic_vector_monthly_used', 'traffic_raster_monthly_used', 'traffic_reason', 'traffic_local_lower_seconds', 'traffic_incumbent_seconds', 'traffic_local_gap_seconds', 'traffic_snap_relaxed', 'traffic_static_map_pending', 'traffic_model_local_within_tolerance', 'traffic_rematch_lower_seconds', 'traffic_optimistic_boundary_seconds','traffic_optimistic_boundary_scope','traffic_optimistic_boundary_relaxed','traffic_optimistic_boundary_reason', 'traffic_joint_lower_seconds', 'traffic_joint_model_within_tolerance', 'traffic_raster_relative_interval_arcs', 'traffic_raster_relative_unbounded_arcs', 'traffic_lower_seconds', 'traffic_model_gap_seconds', 'traffic_model_within_tolerance', 'traffic_map_model_within_tolerance', 'traffic_pending', 'traffic_closure_arcs', 'traffic_partial_closure_arcs', 'traffic_snap_changed', 'traffic_estimated', 'traffic_snapshot_expired', 'traffic_expired_tiles', 'traffic_path_m_by_state', 'traffic_path_seconds_by_state', 'traffic_path_osm_gap_fallback_m', 'traffic_path_vector_observed_m', 'traffic_path_vector_observed_seconds', 'osm_tile_zoom', 'tile_car_conflicts', 'tile_car_missing_refs',
+    'person_count', 'effective_person_count', 'speeds_kmh', 'effective_speeds_kmh', 'travel_seconds', 'optimal_travel_seconds', 'max_pair_distance_m', 'map_cache_expired',
+    'local_earliest_seconds', 'local_latest_seconds',
+    'optimization_tolerance_seconds', 'optimality_gap_seconds', 'within_tolerance',
+    'held_previous_point', 'optimal_latitude', 'optimal_longitude', 'optimal_distance_m',
+    'input_gps_accuracy_m', 'meeting_accuracy_m', 'time_uncertainty_seconds',
+    'optimal_time_uncertainty_seconds', 'uncertainty_method', 'uncertainty_status',
+    'uncertainty_scenarios', 'uncertainty_failed_scenarios',
+    'sampled_earliest_seconds', 'sampled_latest_seconds',
+    'tiles_required', 'tiles_cached', 'tiles_missing', 'tiles_missing_start', 'tiles_expired',
+    'tile_count', 'tile_conflicts', 'tile_missing_refs', 'tile_duplicates',
+    'tile_snapshot_mixed', 'osm_data_newest_timestamp',
+    'tile_cache_total', 'tile_cache_size_bytes',
+    'local_search_batches', 'local_search_tiles_added', 'search_evaluations',
+    'search_frontier_tiles', 'search_area_km2', 'search_area_limit_km2', 'search_online_area_limit_km2',
+    'search_next_lower_seconds', 'search_next_relevant_lower_seconds', 'fixed_unreachable_sources', 'route_available', 'search_pending', 'search_exhausted', 'search_strategy',
+    'boundary_method', 'boundary_geometric_lower_seconds',
+    'boundary_graph_checked', 'boundary_graph_skip_reason', 'boundary_graph_nodes', 'boundary_graph_lower_seconds',
+    'boundary_graph_source_lower_seconds', 'boundary_graph_snap_radius_covered',
+    'boundary_graph_infinite', 'boundary_graph_decisive', 'boundary_graph_avoids_expansion', 'boundary_graph_no_route',
+    'snap_covered', 'snap_clearance_m', 'snap_strategy', 'snap_original_m', 'snap_isolated_sources', 'snap_recovery_sources', 'snap_recovery_exhausted', 'uncertainty_scenarios_planned',
+    'map_fetched_at', 'overpass_download_pending', 'overpass_next_fetch_at', 'overpass_block_reason', 'overpass_block_reasons', 'overpass_budget_remaining_requests',
+    'overpass_budget_remaining_bytes', 'overpass_budget_limit_requests', 'overpass_budget_limit_bytes', 'gps_age_status', 'gps_ready_count', 'gps_missing_sources', 'gps_stale_sources', 'position_quality', 'gps_snapshot_superseded',
+)
+
+STATUSES = ('initializing', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted',
+            'waiting_for_request_budget', 'waiting_for_download_budget', 'waiting_for_overpass',
+            'provisional', 'within_tolerance', 'optimal_model', 'co_located', 'stationary_conflict',
+            'waiting_for_osm_tiles',
+            'waiting_for_tile_maintenance',
+            'osm_download_failed',
+            'osm_data_conflict',
+            'osm_cache_expired',
+            'osm_search_incomplete',
+            'osm_search_step_limit',
+            'gps_changed_recalculating',
+            'snap_unresolved',
+            'waiting_for_traffic',
+            'waiting_for_traffic_budget',
+            'waiting_for_traffic_retry',
+            'waiting_for_traffic_refresh',
+            'waiting_for_traffic_limit',
+            'waiting_for_traffic_cache',
+            'traffic_api_key_missing',
+            'traffic_auth_failed',
+            'traffic_download_failed',
+            'traffic_cache_not_permitted',
+            'traffic_budget_error',
+            'traffic_route_unavailable',
+            'traffic_matching_incomplete',
+            'traffic_optimality_unproven',
+            'traffic_model_estimate',
+            'traffic_model_within_tolerance',
+            'optimization_not_certified')
+
+
+def person_count(settings):
+    """Structural count is mandatory for every entry."""
+    count = settings.get('person_count')
+    if type(count) is not int or not MIN_PERSONS <= count <= MAX_PERSONS:
+        raise ValueError('Invalid configured person count')
+    return count
+
+
+def configured_trackers(settings):
+    return [settings[f'tracker_{i}'] for i in range(1, person_count(settings)+1)]
+
+
+def configured_speeds(settings):
+    """Configured physical tracker speeds in km/h, in tracker order."""
+    return tuple(settings.get(f'speed_{i}', DEFAULT_SPEED) for i in range(1, person_count(settings)+1))
+
+
+def default_settings(count):
+    """Give four starts enough room for additional search tiles."""
+    person_count({'person_count': count})
+    return {**DEFAULTS, 'max_area': 128 if count == 4 else DEFAULTS['max_area']}
+
+
+def entry_settings(data, options):
+    """Combine only known settings; options never override structural count."""
+    count = person_count(data)
+    active = {f'{prefix}_{i}' for prefix in ('tracker', 'speed') for i in range(1, count+1)}
+    mutable = (set(DEFAULTS) - {'name'}) | active
+    out = {**default_settings(count), 'person_count': count}
+    out.update({k:v for k,v in data.items() if k in mutable or k == 'name'})
+    out.update({k:v for k,v in options.items() if k in mutable})
+    out.update({f'speed_{i}':v for i,v in enumerate(configured_speeds(out),1)})
+    return out

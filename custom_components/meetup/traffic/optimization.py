@@ -1,0 +1,168 @@
+"""Conditional model witnesses, deliberately separate from nominal ETA.
+
+In hybrid and raster_first, green uses the explicit OSM = free-flow assumption.
+Absent vector observations use static OSM costs after all edge tiles are loaded.
+Other raster colours do not bound absolute costs. Unknown costs stay at the
+static lower bound, never become a finite upper bound. An incumbent is a
+feasible route with finite pessimistic costs, not merely a low estimated ETA.
+"""
+from math import inf, isfinite
+from .matching import Observation
+from ..driving import choices, solve_profiles, position_allowed, open_at
+from ..routing import SnapError, radius_snaps
+
+
+def known_arc(o):
+    # A fully modeled closed arc can still have finite, usable portions.
+    return o.state in ('vector','vector_fallback','unmonitored','raster_green') and (isfinite(o.hi) or bool(o.closed))
+
+
+def known_open(obs, profile, edge, fraction=None):
+    for a in profile.by_edge[edge]:
+        o=obs.get((a.edge,a.forward))
+        if o is None or not known_arc(o): continue
+        if isfinite(o.hi): return True
+        end=0.; open_ranges=[]
+        for lo,hi in o.closed:
+            if lo>end: open_ranges.append((end,lo,1.))
+            end=max(end,hi)
+        if end<1.: open_ranges.append((end,1.,1.))
+        if open_ranges and (fraction is None or open_at(open_ranges,fraction)): return True
+    return False
+
+
+def known_snaps(result, profile, obs, sources, *, require_nearest=True):
+    if result is None or (require_nearest and result.get('snap_strategy')!='nearest'): return False
+    positions=result.get('traffic_snap_positions')
+    if positions is not None:
+        return all(known_open(obs,profile,j,f) for i in sources for j,f in positions[i])
+    return all(known_open(obs,profile,j) for i in sources for j in result['traffic_snap_edges'][i])
+
+
+def stop_support(profile, result, obs):
+    # A vertex reached from a motorway may be a legal meeting point only
+    # because an adjoining local street permits stopping. Verify one such
+    # street, not all streets at that junction.
+    p=(result['latitude'],result['longitude'])
+    options=[(j,f) for j,f,_ in radius_snaps(profile.graph,p,.05) if j in profile.target_edges]
+    verified=next((j for j,f in options if known_open(obs,profile,j,f)),None)
+    if verified is not None: return verified
+    return next((j for j,f in options if any((o:=obs.get((a.edge,a.forward))) is None or o.estimate!=inf or
+                (o.closed and not any(lo<f<hi for lo,hi in o.closed)) for a in profile.by_edge[j])),None)
+
+
+def stop_verified(profile, result, obs, args):
+    if 'stationary' in args['modes']: return True
+    p=(result['latitude'],result['longitude'])
+    return any(j in profile.target_edges and known_open(obs,profile,j,f) for j,f,_ in radius_snaps(profile.graph,p,.05))
+
+
+def witness(result, args, profile, obs, sources, *, require_nearest=True):
+    if not known_snaps(result,profile,obs,sources,require_nearest=require_nearest): return False
+    for i in sources:
+        for j,f,a,b in result['route_paths'][i]:
+            if a==b: continue
+            o=obs.get((j,f),Observation(0,0,inf,'unknown'))
+            if not known_arc(o) or any(min(max(a,b),hi)>max(min(a,b),lo) for lo,hi in o.closed): return False
+    return stop_verified(profile,result,obs,args)
+
+
+def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, nominal_bounds):
+    """Solve the verified subgraph for a current incumbent, then a relaxation.
+
+    Unknown traversal arcs are excluded from the upper search WITHOUT
+    changing snap or meeting eligibility. Re-solving on each data generation
+    revalidates the incumbent even when buffered features conflict. The lower
+    search allows all possible snaps when no fixed-snap witness exists.
+    """
+    base_args={**args,'fixed_progress':None,'preferred':None,'preference_extra_seconds':0.}
+    green={k:o for k,o in obs.items() if o.state=='raster_green'}
+    # A nominal result may use the optimistic endpoint of a green interval.
+    # It is not an upper witness unless its actual traversals are exact.
+    uses_green=nominal is not None and any((j,f) in green for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
+    upper=nominal if not uses_green and witness(nominal,args,profile,obs,sources) else None
+    if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
+        return upper,nominal,nominal_bounds,False
+    allowed={k for k,o in obs.items() if known_arc(o)}
+    snaps_ready=known_snaps(nominal,profile,obs,sources)
+    if upper is None and allowed and snaps_ready and not args.get('alternative'):
+        try:
+            upper_costs={**costs,**{k:o.hi for k,o in green.items()}}
+            upper_pieces={k:v for k,v in pieces.items() if k not in green}
+            # Mixed vector/green arcs must retain measured piecewise rates.
+            # A whole-edge average would distort snaps and continuous minima.
+            for k,o in green.items():
+                if not o.covered: continue
+                base=next(a.base_time_s for a in profile.by_edge[k[0]] if a.forward==k[1])
+                v=pieces.get(k,((0.,1.,base),))
+                cuts=sorted({0.,1.,*(x for lo,hi,_ in v for x in (lo,hi)),*(x for lo,hi in o.raster_fill for x in (lo,hi))})
+                upper_pieces[k]=tuple((lo,hi,base/.75 if any(l<=(lo+hi)/2<=h for l,h in o.raster_fill)
+                    else next(rate for l,h,rate in v if l<=(lo+hi)/2<=h)) for lo,hi in zip(cuts,cuts[1:]))
+            candidate,_=solve_profiles(**{**base_args,'index':None},car_times=upper_costs,car_pieces=upper_pieces,
+                                       traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
+                                       verified_stop_filter=lambda j,f:known_open(obs,profile,j,f))
+            if witness(candidate,args,profile,obs,sources): upper=candidate
+        except SnapError:
+            pass
+    # Remove raster estimates and closures from the relaxation. Closures
+    # can enlarge the snap domain, so retaining them as infinite lower costs
+    # would change the set of admissible starts/stops in the wrong direction.
+    # Base time is keyed by direction (direction-specific maxspeed).
+    base_times={(a.edge,a.forward):a.base_time_s for a in profile.arcs}
+    lower_costs={k:max(base_times[k],o.lo) for k,o in obs.items() if isfinite(o.lo) and o.lo>base_times[k]}
+    lower_pieces={}
+    for k,v in pieces.items():
+        if k not in lower_costs: continue
+        if obs[k].closed:
+            # Reopen only the blocked portion in the optimistic model;
+            # retain the actual finite piecewise costs, never their average.
+            lower_pieces[k]=tuple((lo,hi,base_times[k] if rate==inf else rate) for lo,hi,rate in v)
+        elif costs.get(k)==lower_costs[k]: lower_pieces[k]=v
+    closed={j for (j,f),v in costs.items() if v==inf}
+    raster=any(o.state.startswith('raster') for o in obs.values())
+    snap_options={}; relaxed=False
+    anchor=args['modes'].index('stationary') if 'stationary' in args['modes'] else None
+    for i in sources:
+        if anchor is not None and args['points'][i]==args['points'][anchor]: continue
+        for target,p in [(False,args['points'][i])]+([(True,args['points'][anchor])] if anchor is not None else []):
+            eligible=position_allowed(profile,costs,pieces) if closed else None
+            try: current=choices(profile,p,args['max_snap'],target=target,position_filter=eligible,endpoint_edges=closed)
+            except ValueError: current=[]
+            # A verified nearest path guarantees that unknown later closures
+            # cannot trigger disconnected-snap recovery in this fixed graph.
+            if upper is not None and current and known_open(obs,profile,current[0][0],current[0][1]) and not args.get('alternative'):
+                # The lower model retains the same known closures below,
+                # hence the normal nearest policy selects this same snap.
+                continue
+            relaxed=True
+            snap_options[i,target]=choices(profile,p,args['max_snap'],True,target=target,endpoint_edges=profile.by_edge)
+    if upper is not None and not relaxed:
+        # The known open nearest snaps have a feasible verified route; known
+        # closures may therefore constrain the lower traversal domain too.
+        lower_costs.update({k:inf for k,v in costs.items() if v==inf})
+        for k,v in pieces.items():
+            if costs.get(k)==inf:
+                # If ambiguity lowered all finite costs to base, keep that
+                # lower estimate while retaining the confirmed closed range.
+                lower_pieces[k]=v if k in lower_pieces else tuple((lo,hi,inf if rate==inf else base_times[k]) for lo,hi,rate in v)
+    if not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):
+        low,low_bounds=nominal,nominal_bounds
+    else:
+        if upper is None: base_args['alternative']=True
+        try:
+            low,low_bounds=solve_profiles(**{**base_args,'optimistic_boundary':True},
+                                          car_times=lower_costs,car_pieces=lower_pieces,traffic_sources=sources,snap_options=snap_options)
+        except SnapError:
+            low,low_bounds=None,{'skip_reason':'traffic_relaxed_snap_failed'}
+    # The frozen matching certificate can become weaker after an OSM
+    # expansion (e.g. a newly discovered parallel road makes a match
+    # ambiguous). When ALL snaps were relaxed, divide the conditional
+    # lower bound by the largest optimistic/base piece-rate ratio. This
+    # is also a lower bound for the static relaxation, without another
+    # Dijkstra; hence it survives arbitrary decreases to static costs.
+    # Never use this scaling with a restricted snap domain or closures.
+    if upper is None and low is not None and 'source_bounds' in low_bounds and not any(v==inf for v in lower_costs.values()):
+        factor=max(1.,max((rate/base_times[k] for k,v in lower_pieces.items() for _,_,rate in v),default=1.),
+                   max((v/base_times[k] for k,v in lower_costs.items() if k not in lower_pieces),default=1.))
+        low_bounds={**low_bounds,'rematch_static_scale':factor}
+    return upper,low,low_bounds,relaxed

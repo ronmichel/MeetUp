@@ -1,0 +1,17 @@
+{
+  "domain": "meetup",
+  "name": "MeetUp",
+  "version": "0.3.17",
+  "config_flow": true,
+  "documentation": "https://wiki.openstreetmap.org/wiki/Overpass_API",
+  "codeowners": [],
+  "dependencies": [
+    "device_tracker"
+  ],
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "after_dependencies": [
+    "person"
+  ]
+}

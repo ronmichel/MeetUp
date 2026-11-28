@@ -1,0 +1,589 @@
+"""Static, directed car profile and mixed-mode time routing.
+
+The car-enabled meeting domain is existing shared OSM vertices and
+continuous segments on local streets eligible for stopping, not arbitrary
+points on motorway carriageways.
+This is a static model, not a parking/traffic/legal navigation guarantee.
+Paths carry base edge indices, directions and fractions for future traffic.
+"""
+from dataclasses import dataclass
+from collections import defaultdict
+from functools import cached_property
+from heapq import heappush, heappop
+from math import inf, isfinite
+import re
+
+from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
+
+CAR_CAP_KMH = 160.
+CONNECTOR_KMH = 5.
+ROAD_SPEED = {'motorway':120, 'motorway_link':60, 'trunk':100, 'trunk_link':60,
+              'primary':80,'primary_link':50,'secondary':70,'secondary_link':45,
+              'tertiary':60,'tertiary_link':40,'unclassified':50,'residential':30,
+              'living_street':10,'service':15,'road':30,'track':15}
+STOP_ROADS = {'residential','living_street','service','unclassified','tertiary','road'}
+
+
+def access(tags, direction=None):
+    for k in ('motorcar','motor_vehicle','vehicle','access'):
+        if direction and f'{k}:{direction}' in tags:
+            return tags[f'{k}:{direction}'] in ALLOW
+        if k in tags:
+            return tags[k] in ALLOW
+    return True
+
+
+def car_allowed(tags):
+    from .connector import LINE_BARRIERS
+    kind=tags.get('highway')
+    if tags.get('barrier') in LINE_BARRIERS: return False
+    return (kind in ROAD_SPEED and tags.get('area') != 'yes' and tags.get('indoor') != 'yes'
+            and (kind!='track' or any(tags.get(k) in ALLOW for k in ('motorcar','motor_vehicle','vehicle')))
+            and (tags.get('service') not in ('driveway','emergency_access') or any(tags.get(k) in ALLOW for k in ('motorcar','motor_vehicle','vehicle','access')))
+            and not any(k.endswith(':conditional') and k.split(':')[0] in ('access','vehicle','motor_vehicle','motorcar','oneway') for k in tags)
+            and (access(tags,'forward') or access(tags,'backward')))
+
+
+def car_blocked(tags):
+    if not access(tags) or any(k.endswith(':conditional') and k.split(':')[0] in ('access','vehicle','motor_vehicle','motorcar') for k in tags): return True
+    barrier=tags.get('barrier')
+    if barrier in {'wall','fence','hedge','retaining_wall','jersey_barrier','guard_rail','city_wall','ditch'}: return True
+    if barrier in {'block','bollard','cycle_barrier','bus_trap','stile','turnstile','height_restrictor'}:
+        return not any(tags.get(k) in ALLOW for k in ('motorcar','motor_vehicle','vehicle'))
+    if barrier in {'gate','lift_gate','swing_gate','chain'}:
+        return tags.get('locked')=='yes' or not any(tags.get(k) in ALLOW for k in ('motorcar','motor_vehicle','vehicle','access'))
+    return bool(barrier and barrier not in {'cattle_grid','toll_booth','border_control','entrance','kerb'})
+
+
+def speed_kmh(tags, direction):
+    default=ROAD_SPEED[tags['highway']]
+    value=tags.get('maxspeed:'+direction, tags.get('maxspeed','')).strip().lower()
+    match=re.fullmatch(r'(\d+(?:\.\d+)?)\s*(km/h|kph|mph)?',value)
+    if match:
+        speed=float(match[1])*(1.609344 if match[2]=='mph' else 1.)
+        if speed>0: return min(CAR_CAP_KMH,speed)
+    if value in ('walk','walking_pace'): return 5.
+    if value=='de:urban': return 50.
+    if value=='de:rural': return 100.
+    if value=='none' and tags['highway']=='motorway': return default
+    return default
+
+
+def directions(tags):
+    direction=tags.get('oneway:motorcar',tags.get('oneway:motor_vehicle',tags.get('oneway:vehicle',tags.get('oneway',
+                  'yes' if tags.get('junction')=='roundabout' or tags.get('highway') in ('motorway','motorway_link') else 'no'))))
+    if direction not in ('yes','1','true','no','0','false','-1'): return False,False
+    return direction!='-1' and access(tags,'forward'), direction not in ('yes','1','true') and access(tags,'backward')
+
+
+def stop_allowed(tags):
+    return (tags.get('highway') in STOP_ROADS and tags.get('motorroad')!='yes'
+            and not any(('parking' in k or 'stopping' in k) and v in ('no_stopping','no','none') for k,v in tags.items())
+            and tags.get('service') not in ('driveway','emergency_access') and tags.get('junction') not in ('roundabout','circular'))
+
+
+@dataclass(frozen=True,slots=True)
+class Arc:
+    edge: int
+    forward: bool
+    u: int
+    v: int
+    length: float
+    base_time_s: float  # seconds at the profile reference speed
+    way: int = 0
+    road: str = ""
+
+
+@dataclass
+class Profile:
+    graph: Graph
+    arcs: tuple
+    stops: frozenset
+    rules: dict
+    unsupported: int = 0
+    target_edges: frozenset | None = None
+
+    @cached_property
+    def adjacency(self):
+        out=defaultdict(list)
+        for a in self.arcs: out[a.u].append(a)
+        return out
+
+    @cached_property
+    def by_edge(self):
+        out=defaultdict(list)
+        for a in self.arcs: out[a.edge].append(a)
+        return out
+
+    @cached_property
+    def meeting_segments(self):
+        out=defaultdict(list)
+        for j,e in enumerate(self.graph.edges):
+            if e.u in self.stops and e.v in self.stops and (self.target_edges is None or j in self.target_edges):
+                out[tuple(sorted((e.u,e.v)))].append(j)
+        return out
+
+    def path_tiles(self, path, zoom):
+        """XYZ tiles intersecting the actual road portions of a path."""
+        from .tile_grid import segment_xyz_tiles
+        out=set()
+        for j,forward,start,end in path:
+            e=self.graph.edges[j]
+            if start==end: continue
+            a,b=self.graph.nodes[e.u],self.graph.nodes[e.v]
+            out.update(segment_xyz_tiles(interpolate(a,b,start),interpolate(a,b,end),zoom))
+        return frozenset(out)
+
+    def state(self,node,way=0,prior=0):
+        return (node,way,prior) if node in self.rules else (node,0,0)
+
+    def allowed(self,state,arc):
+        node,way,prior=state
+        if not way: return True
+        for from_way,to_way,kind in self.rules.get(node,()):
+            if way!=from_way: continue
+            matches=arc.way==to_way
+            if kind in ('no_u_turn','only_u_turn') and from_way==to_way:
+                matches=matches and arc.v==prior
+            if kind in ('no_straight_on','only_straight_on') and from_way==to_way:
+                matches=matches and arc.v!=prior
+            if kind.startswith('only_') and not matches: return False
+            if kind.startswith('no_') and matches: return False
+        return True
+
+
+def walking_profile(graph):
+    arcs=[]
+    for j,e in enumerate(graph.edges):
+        if e.forward: arcs.append(Arc(j,True,e.u,e.v,e.length,e.length/(CONNECTOR_KMH/3.6)))
+        if e.backward: arcs.append(Arc(j,False,e.v,e.u,e.length,e.length/(CONNECTOR_KMH/3.6)))
+    return Profile(graph,tuple(arcs),frozenset(n for n in graph.nodes if n>=0),{})
+
+
+def driving_profile(raw):
+    nodes={e['id']:(e['lat'],e['lon']) for e in raw['elements'] if e['type']=='node'}
+    blocked={e['id'] for e in raw['elements'] if e['type']=='node' and car_blocked(e.get('tags',{}))}
+    rules=defaultdict(list); excluded=set(); unsupported=0
+    for el in raw['elements']:
+        if el['type']!='relation': continue
+        t=el.get('tags',{}); members=el.get('members',[])
+        if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:vehicle') or any(x.strip() in ('motorcar','motor_vehicle','vehicle') for x in t.get('except','').split(';')): continue
+        kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
+        if not kind and not any(k in t for k in ('restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:vehicle:conditional')):
+            continue  # e.g. bicycle-only restrictions are irrelevant to cars
+        fr=[m['ref'] for m in members if m['role']=='from' and m['type']=='way']
+        to=[m['ref'] for m in members if m['role']=='to' and m['type']=='way']
+        via=[m['ref'] for m in members if m['role']=='via' and m['type']=='node']
+        via_ways=[m['ref'] for m in members if m['role']=='via' and m['type']=='way']
+        if len(via)==1 and not via_ways and fr and to and (len(to)==1 or kind.startswith('no_')) and kind.startswith(('no_','only_')) and not any('conditional' in k for k in t):
+            for f in fr:
+                for a in to: rules[via[0]].append((f,a,kind))
+        else:
+            # Unsupported via-way/conditional restrictions: conservative
+            # exclusion, rather than allowing a potentially prohibited turn.
+            excluded.update(via_ways or fr or to)
+            if not (via_ways or fr or to) and via:
+                excluded.update(w['id'] for w in raw['elements'] if w['type']=='way' and any(v in w['nodes'] for v in via))
+            unsupported+=1
+    edges=[]; arcs=[]; stops=set(); used=set(); eligible=set()
+    for el in raw['elements']:
+        if el['type']!='way' or el['id'] in excluded: continue
+        t=el.get('tags',{})
+        if not car_allowed(t): continue
+        f,b=directions(t)
+        if not (f or b): continue
+        forward_cost=3.6/speed_kmh(t,'forward') if f else 0.
+        backward_cost=3.6/speed_kmh(t,'backward') if b else 0.
+        can_stop=stop_allowed(t)
+        for u,v in zip(el['nodes'],el['nodes'][1:]):
+            if u==v or u not in nodes or v not in nodes or u in blocked or v in blocked: continue
+            length=distance(nodes[u],nodes[v])
+            if length<=1e-5: continue
+            j=len(edges); edges.append(Edge(u,v,length,f,b)); used.update((u,v))
+            if f: arcs.append(Arc(j,True,u,v,length,length*forward_cost,el['id'],t['highway']))
+            if b: arcs.append(Arc(j,False,v,u,length,length*backward_cost,el['id'],t['highway']))
+            if can_stop: stops.update((u,v)); eligible.add(j)
+    profile=Profile(Graph({n:nodes[n] for n in used},edges),tuple(arcs),frozenset(stops),dict(rules),unsupported)
+    # Only eligible local segments may be used for stationary target access.
+    from .connector import ConnectorGuard
+    profile.graph.connector_guard=ConnectorGuard(raw,'car')
+    profile.target_edges=frozenset(eligible)
+    return profile
+
+
+def open_at(segments, fraction):
+    """A point is accessible on a finite adjacent piece, including its end.
+
+    A closure boundary can be reached from the open side but not crossed.
+    """
+    return any(isfinite(rate) and lo-1e-9<=fraction<=hi+1e-9 for lo,hi,rate in segments)
+
+
+def position_allowed(profile,times,piece_map):
+    def permitted(j,f):
+        return any(open_at(piece_map.get((a.edge,a.forward),((0.,1.,times.get((a.edge,a.forward),a.base_time_s)),)),f)
+                   for a in profile.by_edge[j])
+    return permitted
+
+
+def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endpoint_edges=(),position_filter=None):
+    if not all_snaps and not target and edge_allowed is None and position_filter is None:
+        j,t,d=nearest(profile.graph,p,max_distance=radius)
+        return [(j,t,d)] if d<=radius else []
+    found=radius_snaps(profile.graph,p,radius,directed_endpoints=all_snaps or bool(endpoint_edges),endpoint_edges=endpoint_edges)
+    if target and getattr(profile,'target_edges',None) is not None:
+        found=[c for c in found if c[0] in profile.target_edges]
+    if edge_allowed is not None:
+        found=[c for c in found if edge_allowed(c[0])]
+    if position_filter is not None:
+        found=[c for c in found if position_filter(c[0],c[1])]
+    return found if all_snaps else found[:1]
+
+
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False):
+    """Exact shared local-road minimax on frozen directed profile costs.
+
+    Turn-restricted state is distinct from physical arrival at a candidate.
+    Stationary targets remain exact GPS locations via a final snap connector.
+    Return (result, small open-node bound metadata). No extra Dijkstra.
+    """
+    n=len(points)
+    if n<2 or len(modes)!=n or len(speeds)!=n or any(m not in ('car','walking','stationary') for m in modes) or any(type(v) not in (int,float) or not isfinite(v) or v<0 or ((m=='stationary')!=(v==0)) for m,v in zip(modes,speeds)) or speeds.count(0)>1:
+        raise ValueError('Invalid mixed routing inputs')
+    # Optional immutable cost snapshot for later Traffic provider work.
+    # No provider/HTTP calls are made here. Enforce the global speed cap
+    # so even supplied costs cannot invalidate geographic lower bounds.
+    snap_options=snap_options or {}
+    allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
+    car_times=dict(car_times or {})
+    traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
+    car_pieces=dict(car_pieces or {})
+    if car_times:
+        known={(a.edge,a.forward):a for a in profiles['car'].arcs}
+        for key,t in car_times.items():
+            if key not in known or type(t) not in (int,float) or t<known[key].length*3.6/CAR_CAP_KMH*(1-1e-12) or not (isfinite(t) or t==inf):
+                raise ValueError('Invalid car time overlay')
+    for key,segments in car_pieces.items():
+        if key not in car_times or not segments or segments[0][0]!=0 or segments[-1][1]!=1:
+            raise ValueError('Invalid traffic pieces')
+        last=0.; total=0.; arc=known[key]
+        for lo,hi,rate in segments:
+            if lo!=last or not lo<hi<=1 or not (isfinite(rate) or rate==inf) or rate<arc.length*3.6/CAR_CAP_KMH*(1-1e-12):
+                raise ValueError('Invalid traffic pieces')
+            total+=(hi-lo)*rate;last=hi
+        if (total==inf)!=(car_times[key]==inf) or (isfinite(total) and abs(total-car_times[key])>1e-7*max(1,total)): raise ValueError('Traffic piece total mismatch')
+    closed_edges=frozenset(j for (j,_),t in car_times.items() if t==inf)
+    if any(m=='car' and v<CAR_CAP_KMH/3.6 for m,v in zip(modes,speeds)):
+        raise ValueError('Car lower-bound speed must cover the global model cap')
+    anchor=speeds.index(0) if 0 in speeds else None
+    mobile=[i for i in range(n) if i!=anchor]
+    common=set.intersection(*(set(profiles[modes[i]].stops) for i in mobile)) if anchor is None else set()
+    shared = (set.intersection(*(set(profiles[modes[i]].meeting_segments) for i in mobile))
+              if anchor is None else set())
+    # Closed local streets must not create a stopping candidate accessible
+    # only from an adjoining motorway. A direction still open suffices.
+    stop_filter=None
+    if anchor is None and closed_edges and any(m=='car' and i in traffic_sources for i,m in enumerate(modes)):
+        car=profiles['car']
+        pos_ok=position_allowed(car,car_times,car_pieces)
+        open_stop_edges={j for j in (car.target_edges if car.target_edges is not None else car.by_edge)
+                         if any(isfinite(rate) for a in car.by_edge[j] for _,_,rate in car_pieces.get((j,a.forward),((0.,1.,car_times.get((j,a.forward),a.base_time_s)),)))}
+        common &= {node for j in open_stop_edges for node,f in ((car.graph.edges[j].u,0.),(car.graph.edges[j].v,1.)) if pos_ok(j,f)}
+        shared = {key for key in shared if any(j in open_stop_edges for j in car.meeting_segments[key])}
+        def stop_filter(u,v,x):
+            return any(j in open_stop_edges and pos_ok(j,x if car.graph.edges[j].u==u else 1-x)
+                       for j in car.meeting_segments[u,v])
+    if anchor is None and verified_stop_edges is not None:
+        car=profiles['car']
+        common &= {node for j in verified_stop_edges for node,f in ((car.graph.edges[j].u,0.),(car.graph.edges[j].v,1.))
+                   if verified_stop_filter is None or verified_stop_filter(j,f)}
+        shared = {key for key in shared if any(j in verified_stop_edges for j in car.meeting_segments.get(key,()))}
+        if verified_stop_filter is not None:
+            prior_stop_filter=stop_filter
+            def stop_filter(u,v,x):
+                return (prior_stop_filter is None or prior_stop_filter(u,v,x)) and any(
+                    j in verified_stop_edges and verified_stop_filter(j,x if car.graph.edges[j].u==u else 1-x)
+                    for j in car.meeting_segments[u,v])
+    preference_node=None; preference_segment=None; preference_fraction=None
+    if anchor is None and preferred is not None and preference_extra_seconds>0:
+        # Verify the former point against today's shared stopping domain.
+        # No connector from the preferred point is included in travel costs.
+        # A tolerance of 5 cm is solely for numerical/geometric roundoff.
+        profile=profiles[modes[mobile[0]]]
+        options=[]
+        for j,f,d in radius_snaps(profile.graph,preferred,.05):
+            e=profile.graph.edges[j]; key=tuple(sorted((e.u,e.v)))
+            for node in (e.u,e.v):
+                if node in common:
+                    offset=distance(preferred,profile.graph.nodes[node])
+                    if offset<=.05: options.append((offset,0,node,0.))
+            if key in shared and 1e-9<f<1-1e-9:
+                options.append((d,1,key,f if e.u==key[0] else 1-f))
+        if options:
+            _,kind,key,f=min(options)
+            if kind==0: preference_node=key
+            else: preference_segment,preference_fraction=key,f
+    extra = max(0.,preference_extra_seconds) if preference_node is not None or preference_segment is not None else 0.
+    pending=[{} for _ in points]; settled=[{} for _ in points]; arrivals=[{} for _ in points]
+    prev=[{} for _ in points]; lengths=[{} for _ in points]; start_offset=[{} for _ in points]
+    heap=[]; target_choices={}; offsets=[0.]*n; best=inf; best_node=None; counts=defaultdict(int)
+    finals={}; start_choices={}; snap_edges=[set() for _ in points]; snap_positions=[[] for _ in points]; at_node=[defaultdict(list) for _ in points]
+    def model_weight(i,a): return (car_times.get((a.edge,a.forward),a.base_time_s) if i in traffic_sources else a.base_time_s) if modes[i]=='car' else a.length/speeds[i]
+    def weight(i,a):
+        if allowed_arcs is not None and modes[i]=='car' and i in traffic_sources and (a.edge,a.forward) not in allowed_arcs:
+            return inf
+        return model_weight(i,a)
+    def pieces(i,a):
+        if allowed_arcs is not None and modes[i]=='car' and i in traffic_sources and (a.edge,a.forward) not in allowed_arcs: return ((0.,1.,inf),)
+        return car_pieces.get((a.edge,a.forward),((0.,1.,weight(i,a)),)) if modes[i]=='car' and i in traffic_sources else ((0.,1.,weight(i,a)),)
+    def partial_cost(i,a,start,end):
+        if start==end: return 0.
+        lo,hi=sorted((start,end))
+        return sum((min(hi,r)-max(lo,l))*rate for l,r,rate in pieces(i,a) if min(hi,r)>max(lo,l))
+    def add_lines(li,i,a,canonical,start,t,state,metres,offset):
+        # Each piece yields one affine arrival expression in canonical fraction.
+        for lo,hi,rate in pieces(i,a):
+            if a.forward: lo=max(lo,start)
+            else: hi=min(hi,start)
+            if hi<lo or not isfinite(rate): continue
+            origin=lo if a.forward else hi
+            x=origin if canonical else 1-origin
+            slope=rate if a.forward==canonical else -rate
+            cost=t+partial_cost(i,a,start,origin)
+            if not isfinite(cost): continue
+            l,r=(lo,hi) if canonical else (1-hi,1-lo)
+            li.append((cost-slope*x,slope,l,r,state,a.edge,a.forward,start,metres,offset,canonical,a.length))
+    def connector(i,d): return d/(CONNECTOR_KMH/3.6 if modes[i]=='car' else speeds[i])
+    def offer(i,state,t,metres,offset,link):
+        if t < pending[i].get(state,inf):
+            pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
+            heappush(heap,(t,i,state))
+    def finish(i,t,metres,offset,state,tail,target_offset):
+        if t < finals.get(i,(inf,))[0]: finals[i]=(t,metres,offset,state,tail,target_offset)
+    for i in mobile:
+        profile=profiles[modes[i]]
+        if anchor is not None and tuple(points[i])==tuple(points[anchor]):
+            finish(i,0.,0.,0.,None,None,0.)
+            continue
+        endpoint_edges=closed_edges if modes[i]=='car' and i in traffic_sources else ()
+        position_filter=position_allowed(profile,car_times,car_pieces) if endpoint_edges else None
+        try: start=snap_options[(i,False)] if (i,False) in snap_options else choices(profile,points[i],max_snap,alternative,position_filter=position_filter,endpoint_edges=endpoint_edges)
+        except ValueError as exc: raise SnapError(i,f'{modes[i]}: {exc}') from exc
+        if not start: raise SnapError(i,'No accessible road with unobstructed mapped connector within configured snap radius for '+modes[i])
+        offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
+        if anchor is not None:
+            try: target=snap_options[(i,True)] if (i,True) in snap_options else choices(profile,points[anchor],max_snap,alternative,target=True,position_filter=position_filter,endpoint_edges=endpoint_edges)
+            except ValueError: target=[]
+            if not target: raise SnapError(anchor,'No accessible target road with unobstructed mapped connector within configured snap radius for '+modes[i])
+            offsets[anchor]=max(offsets[anchor],target[0][2]); target_choices[i]=defaultdict(list); snap_edges[i].update(j for j,_,_ in target); snap_positions[i].extend((j,f) for j,f,_ in target)
+            for j,t,d in target:
+                e=profile.graph.edges[j]
+                if t<=1e-9: target_choices[i][e.u].append((None,0.,d))
+                elif t>=1-1e-9: target_choices[i][e.v].append((None,0.,d))
+                else:
+                    for a in profile.by_edge[j]:
+                        if isfinite(partial_cost(i,a,0. if a.forward else 1.,t)): target_choices[i][a.u].append((a,t if a.forward else 1-t,d))
+            # Direct same-segment start-to-target path, including one-way.
+            by_target=defaultdict(list)
+            for j,t,d in target: by_target[j].append((t,d))
+            for j,s,d in start:
+                for t,td in by_target[j]:
+                    for a in profile.by_edge[j]:
+                        f=(t-s) if a.forward else (s-t)
+                        cost=partial_cost(i,a,s,t) if f>=0 else inf
+                        if isfinite(cost):
+                            finish(i,connector(i,d+td)+cost,d+td+f*a.length,d,None,(j,a.forward,s,t),td)
+        for j,s,d in start:
+            e=profile.graph.edges[j]
+            if s<=1e-9 or s>=1-1e-9:
+                node=e.u if s<=1e-9 else e.v
+                offer(i,profile.state(node),connector(i,d),d,d,None)
+            else:
+                for a in profile.by_edge[j]:
+                    cost=partial_cost(i,a,s,1. if a.forward else 0.)
+                    if not isfinite(cost): continue
+                    f=1-s if a.forward else s
+                    offer(i,profile.state(a.v,a.way,a.u),connector(i,d)+cost,d+f*a.length,d,
+                          (None,(j,a.forward,s,1. if a.forward else 0.)))
+    while heap:
+        t,i,state=heappop(heap)
+        if state in settled[i] or t!=pending[i].get(state): continue
+        if anchor is None and t>best+extra: break
+        if anchor is not None and t>finals.get(i,(inf,))[0]:
+            continue
+        settled[i][state]=t; node=state[0]; profile=profiles[modes[i]]
+        at_node[i][node].append(state)
+        if node not in arrivals[i]:
+            arrivals[i][node]=(t,state)
+            if anchor is None and node in common:
+                counts[node]+=1
+                if counts[node]==len(mobile):
+                    score=(t,sum(arrivals[k][node][0] for k in mobile),profile.graph.nodes[node],node)
+                    if best_node is None or score<best_score: best_score=score; best=t; best_node=node
+        if anchor is not None:
+            for a,f,d in target_choices[i].get(node,()):
+                if a is None or profile.allowed(state,a):
+                    finish(i,t+(partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0)+connector(i,d),lengths[i][state]+(f*a.length if a else 0)+d,
+                           start_offset[i][state],state,(a.edge,a.forward,0. if a.forward else 1.,f if a.forward else 1-f) if a else None,d)
+        for a in profile.adjacency.get(node,()):
+            if profile.allowed(state,a) and isfinite(weight(i,a)):
+                nd=t+weight(i,a)
+                if nd<=best+extra and nd<=finals.get(i,(inf,))[0]:
+                    offer(i,profile.state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
+    def path(i,state,tail=None):
+        out=[] if tail is None else [tail]
+        while state is not None:
+            link=prev[i][state]
+            if link is None: break
+            state,segment=link; out.append(segment)
+        return list(reversed(out))
+    # The heap cutoff is the best *vertex* cost. A cheaper edge-interior
+    # optimum discovered below cannot change the cutoff used for open nodes.
+    cutoff=best
+    result=None
+    best_arrivals=None
+    pos=None
+    preferred_arrivals=None; preferred_pos=None
+    def node_arrivals(node):
+        return [(arrivals[i][node][0],lengths[i][arrivals[i][node][1]],
+                 start_offset[i][arrivals[i][node][1]],arrivals[i][node][1],None) for i in mobile]
+    def line_arrivals(picked,x):
+        out=[]
+        for t,l in picked:
+            _,_,_,_,state,j,forward,f,metres,offset,canonical,length=l
+            end=x if canonical else 1-x
+            out.append((t,metres+abs(end-f)*length,offset,state,(j,forward,f,end)))
+        return out
+    if anchor is None:
+        if best_node is not None:
+            pos=profiles[modes[mobile[0]]].graph.nodes[best_node]
+            best_arrivals=node_arrivals(best_node)
+        if preference_node is not None and all(preference_node in arrivals[i] for i in mobile):
+            preferred_pos=profiles[modes[mobile[0]]].graph.nodes[preference_node]
+            preferred_arrivals=node_arrivals(preference_node)
+        # Same OSM segment across profiles (unordered positive node IDs).
+        # Do not invent transfers between geometrically nearby parallel ways.
+        # For each start snap, direct partial paths may reach the meeting
+        # before either endpoint; include those independently of settled states.
+        source_snaps=[defaultdict(list) for _ in points]
+        for i in mobile:
+            for j,f,d in start_choices[i]: source_snaps[i][j].append((f,d))
+        for u,v in sorted(shared):
+            # Cheap rejection: every source must have reached an endpoint or
+            # have its own start on this segment, possibly without reaching an end.
+            if not all(u in arrivals[i] or v in arrivals[i] or any(j in source_snaps[i] for j in profiles[modes[i]].meeting_segments[u,v]) for i in mobile):
+                continue
+            lines=[]
+            for i in mobile:
+                profile=profiles[modes[i]]; li=[]
+                for j in profile.meeting_segments[u,v]:
+                    e=profile.graph.edges[j]; canonical=e.u==u
+                    for a in profile.by_edge[j]:
+                        if not isfinite(weight(i,a)) and not any(isfinite(rate) for _,_,rate in pieces(i,a)): continue
+                        for state in at_node[i].get(a.u,()):
+                            if not profile.allowed(state,a): continue
+                            t=settled[i][state]
+                            if t>best+(extra if (u,v)==preference_segment else 0.): continue
+                            add_lines(li,i,a,canonical,0. if a.forward else 1.,t,state,lengths[i][state],start_offset[i][state])
+                        # Starts on this exact edge can use its partial arc
+                        # without first going to an endpoint or changing direction.
+                        for f,d in source_snaps[i].get(j,()):
+                            at=f if canonical else 1-f
+                            t=connector(i,d)
+                            add_lines(li,i,a,canonical,f,t,None,d,d)
+                if not li: break
+                lines.append(li)
+            if len(lines)!=len(mobile): continue
+            # The lower envelope per source and the maximum of these
+            # envelopes are piecewise affine. All domain endpoints and
+            # intersections of distinct slopes suffice for an exact minimum.
+            all_lines=[l for li in lines for l in li]
+            fractions={0.,1.}
+            if stop_filter is not None:
+                car=profiles['car']
+                for j in car.meeting_segments[u,v]:
+                    for a in car.by_edge[j]:
+                        for lo,hi,_ in car_pieces.get((j,a.forward),()):
+                            fractions.update((lo,hi) if car.graph.edges[j].u==u else (1-hi,1-lo))
+            if (u,v)==preference_segment: fractions.add(preference_fraction)
+            for k,a in enumerate(all_lines):
+                fractions.update((a[2],a[3]))
+                for b in all_lines[k+1:]:
+                    if abs(a[1]-b[1])<1e-12: continue
+                    x=(b[0]-a[0])/(a[1]-b[1])
+                    if max(a[2],b[2])<=x<=min(a[3],b[3]): fractions.add(x)
+            for x in sorted(fractions):
+                # Physical endpoint arrivals were handled separately; allow
+                # direct snapped positions in the interior, including ties.
+                if not 0.<x<1. or (stop_filter is not None and not stop_filter(u,v,x)): continue
+                picked=[]
+                for li in lines:
+                    possible=[(max(0.,l[0]+l[1]*x),k,l) for k,l in enumerate(li) if l[2]<=x<=l[3]]
+                    if not possible: break
+                    t,_,l=min(possible,key=lambda a:(a[0],a[1])); picked.append((t,l))
+                if len(picked)!=len(mobile): continue
+                cost=max(t for t,_ in picked)
+                is_preferred=(u,v)==preference_segment and x==preference_fraction
+                if cost>best+1e-8 and not is_preferred: continue
+                profile=profiles[modes[mobile[0]]]
+                candidate_pos=interpolate(profile.graph.nodes[u],profile.graph.nodes[v],x)
+                if is_preferred:
+                    preferred_pos=candidate_pos
+                    preferred_arrivals=line_arrivals(picked,x)
+                if cost>best+1e-8: continue
+                total=sum(t for t,_ in picked)
+                if best_arrivals is not None and (cost>best+1e-8 or (abs(cost-best)<=1e-8 and (total,candidate_pos)>=(sum(a[0] for a in best_arrivals),pos))): continue
+                best=cost; pos=candidate_pos; best_arrivals=line_arrivals(picked,x)
+        if best_arrivals is not None:
+            times=[0.]*n; ds=[0.]*n; paths=[[] for _ in points]
+            for i,(t,metres,offset,state,tail) in zip(mobile,best_arrivals):
+                times[i]=t; ds[i]=metres; offsets[i]=offset; paths[i]=path(i,state,tail)
+    elif len(finals)==len(mobile):
+        times=[0.]*n; ds=[0.]*n; paths=[[] for _ in points]
+        for i in mobile:
+            t,metres,offset,state,tail,td=finals[i]
+            times[i]=t; ds[i]=metres; offsets[i]=offset; paths[i]=path(i,state,tail)
+            offsets[anchor]=max(offsets[anchor],td)
+        pos=points[anchor]
+    if pos is not None:
+        result={'latitude':pos[0],'longitude':pos[1],'travel_seconds':max(times),'individual_seconds':times,
+                'distance_m':max(ds),'individual_m':ds,'snap_m':offsets,'settled':sum(map(len,settled)),
+                'meeting_candidate_model':'shared_local_road_segments' if anchor is None else 'fixed_gps_target',
+                'route_paths':paths,'traffic_snap_edges':[sorted(e) for e in snap_edges],'traffic_snap_positions':snap_positions,'snap_strategy':'alternative_local' if alternative else 'nearest'}
+    if result is not None and preferred_arrivals is not None:
+        ptimes,pdist,poffsets,ppaths=[],[],[],[]
+        for i,(t,metres,offset,state,tail) in zip(mobile,preferred_arrivals):
+            ptimes.append(t); pdist.append(metres); poffsets.append(offset); ppaths.append(path(i,state,tail))
+        result['preferred']={'latitude':preferred_pos[0],'longitude':preferred_pos[1],
+                             'travel_seconds':max(ptimes),'individual_seconds':ptimes,
+                             'distance_m':max(pdist),'individual_m':pdist,'snap_m':poffsets,'route_paths':ppaths}
+    if anchor is not None and fixed_progress is not None:
+        fixed_progress.update(unreachable=tuple(i for i in mobile if i not in finals),
+                              snap_m=tuple(offsets), anchor=anchor)
+    bounds={'skip_reason':'not_evaluated'}
+    if index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (not alternative or result is None))):
+        clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
+        if all(d>o+2 for d,o in zip(clearance,([max_snap]*n if alternative or snap_options or optimistic_boundary else offsets))):
+            scores={c.key:[inf]*n for c in candidates if c.key is not None}
+            if anchor is None:
+                vals=index.mobile(points,speeds,[{k:v[0] for k,v in ar.items()} for ar in arrivals],cutoff,scores=scores)
+            else:
+                vals=[]
+                for i in range(n):
+                    if i==anchor: vals.append(inf); continue
+                    # A finite completed target route may have pruned pushes.
+                    source_cutoff=finals.get(i,(inf,))[0]
+                    best_attachment=inf
+                    for k,p in index.nodes:
+                        t=arrivals[i].get(k,(source_cutoff,))[0]+distance(p,points[anchor])/speeds[i]
+                        best_attachment=min(best_attachment,t)
+                        for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
+                    vals.append(best_attachment)
+                vals=tuple(vals)
+            bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores}
+            if optimistic_boundary:
+                bounds.update(optimistic_boundary=True, snap_domain='full_radius', cost_scope='frozen_matched_costs')
+            if anchor is not None and result is None and alternative:
+                bounds['fixed_unreachable_sealed']=any(i not in finals and vals[i]==inf for i in mobile)
+        else: bounds={'skip_reason':'snap_not_covered','nodes':len(index.nodes)}
+    return result,bounds

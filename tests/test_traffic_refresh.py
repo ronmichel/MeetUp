@@ -1,0 +1,254 @@
+"""Field-log regressions: snapshot expiry, persistent matching and frontier ranking."""
+import math
+import tempfile
+import time
+import unittest
+from unittest.mock import patch, AsyncMock
+
+from test_traffic import FakeClient, CAP, Feature, Tile, Run, route, Matcher, solve_profiles, profiles, raw, east, BASE, xyz, pixel_to_latlon
+from test_mode_switches import init_modes
+from test_graph_bounds import KEY, pos
+import test_ninth_audit as gps_tests
+import test_tiles as fixtures
+from tile_test.graph_bounds import OpenNodeIndex
+from tile_test.search import Candidate, point_tile, rank_graph_frontier
+
+
+class ClockClient(FakeClient):
+    def __init__(self, tiles=()):
+        super().__init__(dict(tiles)); self.now=100.; self.clock=lambda:self.now
+    def purge(self):
+        for k,e in tuple(self.cache.items()):
+            if e.expires<=self.now: self.cache.pop(k)
+    async def fetch(self,kind,tile,settings,**kwargs):
+        self.purge(); self.calls.append((kind,tile)); self.used[kind]+=1
+        e=Tile(self.tiles.get((kind,tile),bytes(256*256*4) if kind=='raster' else ()),self.now+120,self.now)
+        self.cache[kind,tile]=e
+        return e,'downloaded'
+
+
+def two_tiles():
+    z,x,y=xyz(BASE);tile=(z,x,y);other=(z,x+1,y)
+    a=pixel_to_latlon(*tile,2000,2000)
+    b=pixel_to_latlon(*tile,4096,2000)
+    c=pixel_to_latlon(*other,2000,2000)
+    pp=profiles(raw([a,b,c],[((1,2,3),{'maxspeed':'36'})]))
+    args=dict(profiles=pp,points=[a,c],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)
+    fs=(Feature((a,b),'residential',.25,9.,False,True),Feature((b,c),'residential',.5,18.,False,True))
+    return args,tile,other,fs
+
+
+class SnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def execute(self,fn,*args): return fn(*args)
+
+    async def test_expiry_during_matching_preserves_result_then_next_refresh_replaces_only_expired_tile(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args);m=Matcher(args['profiles']['car'])
+        client=ClockClient({('vector',a):()})
+        first=Tile((fs[0],),105.,100.);second=Tile((fs[1],),300.,100.)
+        client.cache.update({('vector',a):first,('vector',b):second})
+        async def expire(fn,*args):
+            result=fn(*args)
+            if getattr(fn,'func',fn)==m.observations:
+                client.now=106.;client.purge()
+            return result
+        run=Run.start()
+        with patch.object(m,'vector_intervals',wraps=m.vector_intervals) as matching:
+            r,_,meta,expiry=await route(client,{},run,m,expire,args,initial,bounds,{0})
+            self.assertGreater(r['travel_seconds'],initial['travel_seconds']*2)
+            self.assertEqual(expiry,105.);self.assertEqual(client.calls,[])
+            self.assertTrue(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_expired_tiles'],1)
+            self.assertTrue(meta['traffic_pending']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
+            self.assertFalse(meta['traffic_verified']);self.assertEqual(matching.call_count,2)
+            self.assertNotIn(('vector',a),client.cache)
+            self.assertIs(run.snapshot['vector',a],first)
+            # Same HA refresh, including further OSM expansion: pinned version wins.
+            rr,_,_,_=await route(client,{},run,m,self.execute,args,initial,bounds,{0})
+            self.assertAlmostEqual(rr['travel_seconds'],r['travel_seconds']);self.assertEqual(client.calls,[])
+            self.assertEqual(matching.call_count,2)
+            # Next HA refresh: only expired A is downloaded; still-valid B is reused.
+            rr,_,mm,_=await route(client,{},Run.start(),m,self.execute,args,initial,bounds,{0})
+            self.assertEqual(client.calls,[('vector',a)]);self.assertEqual(matching.call_count,3)
+            self.assertLess(rr['travel_seconds'],r['travel_seconds']);self.assertGreater(rr['travel_seconds'],initial['travel_seconds'])
+            self.assertFalse(mm['traffic_snapshot_expired']);self.assertIs(client.cache['vector',b],second)
+
+    async def test_pin_before_awaited_map_work_and_cache_only_retry(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args);m=Matcher(args['profiles']['car']);c=ClockClient()
+        c.cache['vector',a]=Tile((fs[0],),101.,100.)
+        run=Run.for_refresh(c,{})
+        self.assertEqual(run.deadline,math.inf)
+        c.now=102.;c.purge()
+        r,_,meta,_=await route(c,{},run,m,self.execute,args,initial,bounds,{0},cache_only=True)
+        self.assertGreater(r['travel_seconds'],initial['travel_seconds']);self.assertEqual(c.calls,[])
+        self.assertTrue(meta['traffic_snapshot_expired']);self.assertTrue(math.isfinite(run.deadline))
+        r,_,meta,_=await route(c,{},Run.start(),m,self.execute,args,initial,bounds,{0},cache_only=True)
+        self.assertAlmostEqual(r['travel_seconds'],initial['travel_seconds']);self.assertFalse(meta['traffic_snapshot_expired'])
+
+    async def test_expiry_during_download_of_another_tile(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args);m=Matcher(args['profiles']['car'])
+        c=ClockClient({('vector',b):(fs[1],)})
+        c.cache['vector',a]=Tile((fs[0],),101.,100.)
+        fetch=c.fetch
+        async def expire(*args,**kwargs):
+            c.now=102.;return await fetch(*args,**kwargs)
+        c.fetch=expire
+        r,_,meta,_=await route(c,{},Run.start(),m,self.execute,args,initial,bounds,{0})
+        self.assertEqual(c.calls,[('vector',b)])
+        self.assertTrue(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
+        self.assertGreater(r['travel_seconds'],initial['travel_seconds']*2)
+
+    async def test_route_metrics_count_traversed_lengths_not_snap_arcs(self):
+        a,b=BASE,east(BASE,200);pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]));m=Matcher(pp['car'])
+        from tile_test.routing import interpolate, distance
+        p,q=interpolate(a,b,.25),interpolate(a,b,.75)
+        args=dict(profiles=pp,points=[p,q],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)
+        r,bb=solve_profiles(**args);client=ClockClient({('vector',xyz(a)):(Feature((a,b),'residential',.5,18.,False,True),)})
+        rr,_,meta,_=await route(client,{},Run.start(),m,self.execute,args,r,bb,{0})
+        self.assertAlmostEqual(sum(meta['traffic_path_m_by_state'].values()),distance(p,q),places=1)
+        self.assertAlmostEqual(sum(meta['traffic_path_seconds_by_state'].values()),rr['travel_seconds'],places=1)
+        self.assertGreater(sum(meta['traffic_path_m_by_state'].values()),0)
+
+
+class PersistentMatchingTests(unittest.TestCase):
+    def test_matching_cache_identity_overlay_and_graph_generation(self):
+        args,a,b,fs=two_tiles();m=Matcher(args['profiles']['car'])
+        x=Tile((fs[0],),200.,100.);y=Tile((fs[1],),300.,100.)
+        with patch.object(m,'vector_intervals',wraps=m.vector_intervals) as match:
+            first=m.observations({a:x,b:y},{})
+            self.assertEqual(match.call_count,2)
+            second=m.observations({b:y,a:x},{})
+            self.assertIs(first,second);self.assertEqual(match.call_count,2)
+            third=m.observations({a:x.limited(50),b:y},{})
+            self.assertEqual(first,third);self.assertEqual(match.call_count,2)
+            # Same expiry timestamp is not a generation identifier.
+            changed=Tile((),200.,100.)
+            fourth=m.observations({a:changed,b:y},{})
+            self.assertNotEqual(first,fourth);self.assertEqual(match.call_count,3)
+        m2=Matcher(args['profiles']['car'])
+        with patch.object(m2,'vector_intervals',wraps=m2.vector_intervals) as match:
+            self.assertEqual(m2.observations({a:x,b:y},{}),first);self.assertEqual(match.call_count,2)
+
+    def test_old_graph_matching_released_when_matcher_is_gone(self):
+        import gc,weakref
+        args,a,b,fs=two_tiles();m=Matcher(args['profiles']['car']);x=Tile((fs[0],),200.)
+        m.observations({a:x},{})
+        self.assertEqual(len(x.derived),1);ref=weakref.ref(m);del m;gc.collect()
+        self.assertIsNone(ref());self.assertEqual(len(x.derived),0)
+
+    def test_closure_diagnostic_does_not_log_raw_reference(self):
+        args,a,_,fs=two_tiles();m=Matcher(args['profiles']['car'])
+        closed=Feature(fs[0].points,'residential',0,0,True,True,'private-reference')
+        with self.assertLogs('tile_test.traffic.matching',level='DEBUG') as logs:
+            obs,_,_,_=m.observations({a:Tile((closed,),200.)},{})
+        text=' '.join(logs.output)
+        self.assertIn('TRAFFIC closure feature',text);self.assertIn('max_cross_track_m=',text)
+        self.assertIn('TRAFFIC closure edge=',text);self.assertNotIn('private-reference',text)
+        self.assertTrue(any(o.estimate==math.inf for o in obs.values()))
+
+
+class FrontierTests(unittest.TestCase):
+    def test_scores_do_not_change_global_bounds(self):
+        points=[pos(.3,.3),pos(.6,.6)];index=OpenNodeIndex(((7,pos(1.1,.5)),(8,pos(-.1,.5))))
+        keys={point_tile(p) for _,p in index.nodes}
+        scores={k:[math.inf]*2 for k in keys};settled=[{7:20.,8:500.},{7:80.,8:1000.}]
+        plain=index.mobile(points,(5.,10.),settled,1000.)
+        ranked=index.mobile(points,(5.,10.),settled,1000.,scores=scores)
+        self.assertEqual(plain,ranked);self.assertTrue(all(all(math.isfinite(v) for v in row) for row in scores.values()))
+        self.assertEqual(plain,tuple(min(row[i] for row in scores.values()) for i in range(2)))
+        scores={k:[math.inf]*2 for k in keys}
+        plain=index.fixed(points,(5.,0.),(0.,0.),{7:80.,8:1000.},2000.)
+        ranked=index.fixed(points,(5.,0.),(0.,0.),{7:80.,8:1000.},2000.,scores=scores)
+        self.assertEqual(plain,ranked)
+
+    def test_graph_rank_keeps_snap_priority_and_never_removes_candidates(self):
+        snap=Candidate((1,1),1.,(1.,500.));cheap=Candidate((2,2),2.,(500.,500.))
+        reachable=Candidate((3,3),4.,(500.,500.));unseen=Candidate((4,4),3.,(500.,500.))
+        result=dict(snap_m=[10,10],travel_seconds=100.,optimal_travel_seconds=100.,individual_seconds=[100.,90.])
+        scores={cheap.key:[900.,900.],reachable.key:[10.,30.]}
+        ranked=rank_graph_frontier([cheap,unseen,reachable,snap],scores,result,(5.,10.),10.)
+        self.assertEqual(ranked,[snap,reachable,cheap,unseen])
+        self.assertEqual(set(ranked),{snap,cheap,reachable,unseen})
+        self.assertEqual(ranked[1].lower_cost,4.)
+
+    def test_fixed_priority_keeps_time_determining_source_first(self):
+        a=Candidate((1,1),4.,(500.,500.,500.),(5.,300.,math.inf))
+        b=Candidate((2,2),2.,(500.,500.,500.),(300.,2.,math.inf))
+        result=dict(snap_m=[0,0,0],travel_seconds=100.,optimal_travel_seconds=100.,individual_seconds=[100.,95.,0.])
+        r=rank_graph_frontier([b,a],{a.key:[80.,math.inf,math.inf],b.key:[math.inf,1.,math.inf]},result,(5.,5.,0.),10.)
+        self.assertEqual(r,[a,b])
+
+
+class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expiry_at_publication_retains_real_route_and_refreshes_despite_overpass(self):
+        a,b=BASE,east(BASE,200)
+        with tempfile.TemporaryDirectory() as td:
+            c=init_modes(gps_tests.GPSTests().make(td,[a,b],[5,5]),2)
+            c.trackers=c.trackers[:2]
+            c.settings.update(traffic_refresh_stationary=False)
+            c.set_mode(0,'car',True);c.set_mode(1,'stationary',True);c.set_traffic(0,True)
+            c.traffic_client=FakeClient({('vector',xyz(a)):(Feature((a,b),'residential',.25,9.,False,True),)})
+            # Use a real residential graph and fixed-target calculation.
+            graph_raw=raw([a,b],[((1,2),{'maxspeed':'36'})])
+            from tile_test.search import point_tile
+            k=point_tile(a);c.tile_disk.write(k,fixtures.record(k,graph_raw['elements'],when=time.time()))
+            original=c._calculate_checked
+            async def late():
+                r=await original()
+                c._traffic_expiry=time.monotonic()-1
+                # Simulate HTTP cache expiry after solve but before publication.
+                c.traffic_client.cache.clear()
+                return r
+            with patch.object(c,'_calculate_checked',side_effect=late):
+                first=await c._async_update_data()
+            self.assertTrue(first['route_available']);self.assertEqual(first['traffic_reason'],'snapshot_expired')
+            self.assertTrue(first['traffic_pending']);self.assertTrue(first['traffic_snapshot_expired'])
+            self.assertGreater(first['travel_seconds'],70.)
+            c.next_fetch=time.time()+300
+            c.traffic_client.tiles['vector',xyz(a)]=()
+            second=await c._async_update_data()
+            self.assertEqual(len(c.traffic_client.calls),2)
+            self.assertTrue(second['route_available']);self.assertLess(second['travel_seconds'],first['travel_seconds'])
+            self.assertFalse(second['traffic_snapshot_expired'])
+
+    async def test_area_limit_not_proof_of_no_route(self):
+        pts=[pos(.4,.3),pos(.4,.7)]
+        data=fixtures.CoordinatorTests.road(pts+[pos(-.2,.3),pos(1.2,.7)],[(1,3),(2,4)])
+        from test_variable_people import CoordinatorTests
+        with tempfile.TemporaryDirectory() as td:
+            c=CoordinatorTests().make(td,pts,[5,5],data);c.settings['max_area']=4
+            result=await c._calculate()
+            self.assertTrue(result['search_exhausted']);self.assertFalse(result['boundary_graph_no_route'])
+            self.assertEqual(result['status'],'search_area_exhausted')
+
+
+class HybridTTLTests(unittest.IsolatedAsyncioTestCase):
+    async def execute(self,fn,*args): return fn(*args)
+    async def test_shared_primary_snap_tile_is_vector_even_under_ttl_pressure(self):
+        z,x,y=xyz(BASE);a=(z,x,y);b=(z,x+1,y)
+        short=pixel_to_latlon(*a,4000,2000);anchor=pixel_to_latlon(*b,100,2000);long=pixel_to_latlon(*b,3500,2000)
+        pp=profiles(raw([short,anchor,long],[((1,2,3),{'maxspeed':'36'})]));m=Matcher(pp['car'])
+        args=dict(profiles=pp,points=[short,long,anchor],modes=['car','car','stationary'],speeds=[CAP,CAP,0],max_snap=10)
+        initial,bounds=solve_profiles(**args)
+        self.assertGreater(initial['individual_seconds'][1],10*initial['individual_seconds'][0])
+        # The critical car's target snap covers the shared approach edge,
+        # hence both tiles are primary despite the short other route.
+        for ttl in (300.,60.):
+            with self.subTest(raster_ttl=ttl):
+                c=ClockClient();c.used['vector']=40;c.lifetimes={'vector':60.,'raster':ttl}
+                run=Run.start()
+                r,_,meta,_=await route(c,{'traffic_vector_limit':100,'traffic_raster_limit':100},run,m,self.execute,args,initial,bounds,{0,1})
+                self.assertIsNotNone(r);self.assertEqual(run.hybrid_primary_tiles,{a,b})
+                self.assertEqual(set(c.calls),{('vector',a),('vector',b)})
+                self.assertFalse(meta['traffic_verified'])
+
+    async def test_partial_vector_reports_actual_observed_fraction(self):
+        a,b=BASE,east(BASE,400);pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]));m=Matcher(pp['car'])
+        from tile_test.routing import interpolate,distance
+        middle=interpolate(a,b,.5)
+        args=dict(profiles=pp,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)
+        initial,bounds=solve_profiles(**args)
+        c=ClockClient({('vector',xyz(a)):(Feature((a,middle),'residential',.5,18.,False,True),)})
+        r,_,meta,_=await route(c,{},Run.start(),m,self.execute,args,initial,bounds,{0})
+        self.assertAlmostEqual(meta['traffic_path_vector_observed_m'],distance(a,middle),places=1)
+        self.assertAlmostEqual(meta['traffic_path_vector_observed_seconds'],40.,places=1)
+        self.assertAlmostEqual(sum(meta['traffic_path_m_by_state'].values()),400.,places=1)
+        self.assertAlmostEqual(sum(meta['traffic_path_seconds_by_state'].values()),r['travel_seconds'],places=1)

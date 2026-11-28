@@ -1,0 +1,241 @@
+"""Account-key shared RAM cache and fail-closed persistent request ledger."""
+import asyncio
+from collections import OrderedDict, Counter
+from dataclasses import dataclass, field
+from weakref import WeakKeyDictionary
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+import logging
+import re
+import time
+from math import isfinite
+from aiohttp import ClientTimeout
+from .mvt import decode, MAX_BYTES
+
+_LOG=logging.getLogger(__name__)
+ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure,part_of_two_way_road,left_hand_traffic,openlr)'
+
+
+def period(now, day):
+    d=datetime.fromtimestamp(now,timezone.utc)
+    year,month=d.year,d.month
+    if d.day<day:
+        month-=1
+        if not month: year-=1;month=12
+    return f'{year:04d}-{month:02d}-{day:02d}'
+
+
+def ttl(headers, limit=300, now=None):
+    now=time.time() if now is None else now
+    cc=headers.get('Cache-Control','').lower()
+    if 'no-store' in cc or 'no-cache' in cc: return 0.
+    m=re.search(r'(?:^|,)\s*max-age\s*=\s*"?(\d+)',cc)
+    if not m: return 0.
+    try:
+        age=float(headers.get('Age','0'))
+        if not isfinite(age) or age<0: return 0.
+        if headers.get('Date'):
+            date=parsedate_to_datetime(headers['Date'])
+            if date.tzinfo is None: date=date.replace(tzinfo=timezone.utc)
+            age=max(age,now-date.timestamp())
+        return max(0.,min(limit,int(m[1])-age))
+    except (ValueError,TypeError,OverflowError): return 0.
+
+@dataclass(frozen=True)
+class Tile:
+    data: object
+    expires: float
+    received: float | None = None
+    # Derived data belongs to the HTTP tile, not to a permanent graph cache.
+    # Weak matcher keys drop old graph generations automatically.
+    derived: object = field(default_factory=WeakKeyDictionary, compare=False, repr=False)
+    token: object = field(default_factory=object, compare=False, repr=False)
+
+    def limited(self, limit):
+        expiry = self.expires if self.received is None else min(self.expires, self.received + limit)
+        return self if expiry == self.expires else Tile(self.data, expiry, self.received, self.derived, self.token)
+
+
+class Client:
+    def __init__(self, session, store, key, *, clock=time.monotonic, wall=time.time):
+        self.session=session;self.store=store;self._key=key
+        self.clock=clock; self.wall=wall; self.lock=asyncio.Lock()
+        self.cache=OrderedDict(); self.used={};self.loaded=False;self.period=None
+        self.next_request=0.;self.backoff={};self.disabled=False
+        self.reset_day=None
+        self.refs=0
+        self.registrations={}
+        self.limits={"vector":190000,"raster":190000}
+        self._purge_handle=None
+        self._released=False
+        self._release_task=None
+        self.lifetimes={}  # bounded format-level TTL statistics, no geometry
+
+    def get(self,kind,tile,limit=300):
+        key=(kind,tile); value=self.cache.get(key)
+        if value and value.expires>self.clock():
+            limited=value.limited(limit)
+            return limited if limited.expires>self.clock() else None
+        if value: self.cache.pop(key,None)
+        return None
+
+    def purge(self):
+        for k,v in list(self.cache.items()):
+            if v.expires<=self.clock(): self.cache.pop(k,None)
+
+    def schedule_purge(self):
+        if self._purge_handle: self._purge_handle.cancel();self._purge_handle=None
+        if self.cache:
+            self._purge_handle=asyncio.get_running_loop().call_later(max(.001,min(v.expires for v in self.cache.values())-self.clock()),self.expire)
+
+    def expire(self):
+        self._purge_handle=None;self.purge();self.schedule_purge()
+
+    def update_limits(self):
+        self.refs=len(self.registrations)
+        self.limits={kind:min((v[kind] for v in self.registrations.values()),default=190000)
+                     for kind in ('vector','raster')}
+
+    def register(self,entry_id,settings):
+        self._released=False
+        settings=settings or {}
+        self.registrations[entry_id]={kind:settings.get('traffic_'+kind+'_limit',190000)
+                                      for kind in ('vector','raster')}
+        self.registrations[entry_id]['day']=settings.get('traffic_reset_day',1)
+        self.update_limits()
+        # Explicit setup/reload may retry an earlier authentication failure.
+        if self.disabled:
+            self.disabled=False
+            self.backoff.clear()
+
+    async def reserve(self,kind,limit,day):
+        days={v['day'] for v in self.registrations.values()}
+        if days and days!={day}: raise ValueError("conflicting traffic reset days")
+        current=period(self.wall(),day)
+        if not self.loaded:
+            raw=await self.store.async_load()
+            if raw is not None:
+                if not isinstance(raw,dict) or type(raw.get('day')) is not int or not 1<=raw['day']<=28 or not isinstance(raw.get('period'),str) or not isinstance(raw.get('used'),dict): raise ValueError('invalid traffic ledger')
+                if any(type(raw['used'].get(k)) is not int or raw['used'][k]<0 for k in ('vector','raster')): raise ValueError('invalid traffic counts')
+                old_start=datetime.strptime(raw['period'],'%Y-%m-%d').replace(tzinfo=timezone.utc)
+                if old_start.day!=raw['day'] or old_start.timestamp()>self.wall(): raise ValueError('invalid traffic period')
+                self.period=raw['period'];self.used=dict(raw['used']);self.reset_day=raw['day']
+            self.loaded=True
+        if self.reset_day is not None and self.reset_day!=day:
+            # Retain usage until the NEXT new reset boundary, including a
+            # live shared-client reconfiguration. Commit before changing RAM.
+            await self.store.async_save({'day':day,'period':current,'used':self.used})
+            self.period=current
+        self.reset_day=day
+        if self.period is None or current>self.period:
+            self.period=current;self.used={'vector':0,'raster':0}
+        if current<self.period or self.used.get(kind,0)>=min(190000,limit,self.limits[kind]): return False
+        new={**self.used,kind:self.used[kind]+1}
+        await self.store.async_save({'day':day,'period':current,'used':new})
+        self.used=new
+        return True
+
+    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None):
+        async with self.lock:
+            if self._released: return None,'cache_only'
+            self.purge()
+            hit=self.get(kind,tile,settings.get('traffic_ttl',300))
+            if hit:
+                _LOG.debug('TRAFFIC cache hit format=%s tile=%s remaining_ttl=%.1f',kind,tile,hit.expires-self.clock())
+                return hit,'cache_hit'
+            if cache_only: return None,'cache_only'
+            if self.disabled: return None,'auth_disabled'
+            if self.clock()<self.backoff.get(kind,0): return None,'backoff'
+            if deadline is not None and self.clock()+.25>=deadline: return None,'time_limit'
+            delay=max(0.,self.next_request-self.clock())
+            if delay: await asyncio.sleep(delay)
+            try:
+                if not await self.reserve(kind,settings.get('traffic_'+kind+'_limit',190000),settings.get('traffic_reset_day',1)):
+                    return None,'budget_exhausted'
+            except Exception as exc:
+                _LOG.warning('TRAFFIC ledger blocked (%s)',type(exc).__name__);return None,'ledger_error'
+            self.next_request=self.clock()+.25
+            z,x,y=tile
+            url=f'https://api.tomtom.com/maps/orbis/traffic/flow/{kind}/tile/{z}/{x}/{y}'
+            params={'apiVersion':'2'}
+            if kind=='vector': params['attributes']=ATTRIBUTES
+            else: params.update(style='light',tileSize='512')
+            started=self.clock()
+            try:
+                timeout=8. if deadline is None else min(8.,max(.1,deadline-self.clock()))
+                async with self.session.get(url,params=params,headers={'TomTom-Api-Key':self._key},timeout=ClientTimeout(total=timeout),allow_redirects=False) as r:
+                    code=r.status
+                    if code!=200:
+                        if code in (401,403): self.disabled=True
+                        self.backoff[kind]=self.clock()+(300 if code==429 else 60)
+                        _LOG.warning('TRAFFIC HTTP %s format=%s tile=%s used=%s',code,kind,tile,self.used.get(kind))
+                        return None,'http_'+str(code)
+                    data=bytearray()
+                    async for chunk in r.content.iter_chunked(65536):
+                        data.extend(chunk)
+                        if len(data)>MAX_BYTES: raise ValueError('response too large')
+                    lifetime=ttl(r.headers,300,self.wall())
+                    received=self.clock()
+                if lifetime<=0: return None,'cache_not_permitted'
+                if kind=='vector':
+                    payload=await asyncio.to_thread(decode,bytes(data),tile)
+                    _LOG.debug('TRAFFIC vector summary tile=%s categories=%s absolute=%d relative=%d closures=%d two_way=%d openlr=%d',tile,dict(Counter(f.category for f in payload)),sum(f.absolute is not None for f in payload),sum(f.relative is not None for f in payload),sum(f.closed for f in payload),sum(f.two_way for f in payload),sum(f.openlr is not None for f in payload))
+                else:
+                    from .matching import decode_raster,raster_size
+                    payload=await asyncio.to_thread(decode_raster,bytes(data))
+                    _LOG.debug("TRAFFIC raster summary tile=%s size=%s",tile,raster_size(payload))
+                entry=Tile(payload,received+lifetime,received)
+                if entry.expires<=self.clock(): return None,'expired'
+                old=self.lifetimes.get(kind,lifetime)
+                self.lifetimes[kind]=.8*old+.2*lifetime
+                self.cache[kind,tile]=entry
+                while len(self.cache)>128: self.cache.popitem(last=False)
+                self.schedule_purge()
+                _LOG.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
+                limited=entry.limited(settings.get('traffic_ttl',300))
+                return (limited,'downloaded') if limited.expires>self.clock() else (None,'expired')
+            except Exception as exc:
+                self.backoff[kind]=self.clock()+60
+                # Never print exception text, response body, request headers or key.
+                _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s',kind,tile,type(exc).__name__)
+                return None,'fetch_error'
+
+
+def shared_client(hass,session,key,store_factory,settings=None,*,entry_id=None):
+    digest=sha256(key.encode()).hexdigest()
+    clients=hass.data.setdefault('meetup_traffic_clients',{})
+    if digest not in clients: clients[digest]=Client(session,store_factory(digest),key)
+    client=clients[digest]
+    client.register(entry_id if entry_id is not None else object(),settings)
+    return client
+
+
+def release_client(hass,client,entry_id=None):
+    if client is None: return
+    if entry_id is None:
+        entry_id=next(iter(client.registrations),None)
+    client.registrations.pop(entry_id,None)
+    client.update_limits()
+    if client.refs: return
+    client._released=True
+    if client.lock.locked():
+        # Keep the same ledger owner through an in-flight HTTP request or
+        # reservation. A reload with this key must not create a second client.
+        if client._release_task is None or client._release_task.done():
+            async def finish():
+                async with client.lock:
+                    if not client.refs: _discard_client(hass,client)
+            client._release_task=asyncio.create_task(finish())
+        return
+    _discard_client(hass,client)
+
+
+def _discard_client(hass,client):
+    clients=hass.data.get('meetup_traffic_clients',{})
+    for digest,c in tuple(clients.items()):
+        if c is client: clients.pop(digest,None)
+    if client._purge_handle: client._purge_handle.cancel();client._purge_handle=None
+    client.cache.clear()
+    # Keep the persistent quota ledger, including across a configuration reload.
+

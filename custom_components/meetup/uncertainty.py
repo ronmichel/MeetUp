@@ -1,0 +1,163 @@
+"""Deterministic GPS sensitivity analysis; estimates, not confidence bounds."""
+import logging
+from itertools import combinations
+from math import asin, atan2, ceil, cos, degrees, isfinite, radians, sin
+from .routing import R, distance, solve, nearest, travel_speeds, fixed_scenario_costs
+
+_LOGGER=logging.getLogger(__name__)
+_SCENARIO_LOGGER=logging.getLogger(__name__ + ".scenarios")
+MAX_SCENARIO_EDGES = 100_000
+# Baseline work budget from the existing three-source limit. This is an
+# estimate of graph work, not a hard CPU-time guarantee.
+SCENARIO_WORK_BUDGET = MAX_SCENARIO_EDGES * 3 * 56
+
+
+def scenario_count(n):
+    return 8 * (n + n * (n - 1) // 2 + 1)
+
+
+def scenario_edge_limit(n, fixed=False):
+    if n < 2:
+        raise ValueError('Expected at least two effective sources')
+    return MAX_SCENARIO_EDGES if fixed else min(MAX_SCENARIO_EDGES, SCENARIO_WORK_BUDGET // (n * scenario_count(n)))
+
+
+def accuracy_value(value):
+    """HA uses zero as the default when accuracy isn't supplied."""
+    if isinstance(value,bool):
+        return None
+    try:
+        n=float(value)
+        return n if isfinite(n) and n>0 else None
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+
+def offset_point(p, radius, bearing):
+    lat,lon=map(radians,p)
+    a=radius/R
+    b=radians(bearing)
+    phi=asin(max(-1.,min(1.,sin(lat)*cos(a)+cos(lat)*sin(a)*cos(b))))
+    lam=lon+atan2(sin(b)*sin(a)*cos(lat),cos(a)-sin(lat)*sin(phi))
+    return degrees(phi), (degrees(lam)+180)%360-180
+
+
+def scenarios(points,accuracy):
+    if len(points) != len(accuracy):
+        raise ValueError('Scenario accuracy count mismatch')
+    rings=[[offset_point(p,a,k*45) for k in range(8)] for p,a in zip(points,accuracy)]
+    for i in range(len(points)):
+        for k in range(8):
+            q=list(points)
+            q[i]=rings[i][k]
+            yield q
+    # Each unordered pair gets every opposing direction, with other
+    # sources nominal. The set is invariant under tracker permutations.
+    for i,j in combinations(range(len(points)),2):
+        for k in range(8):
+            q=list(points)
+            q[i]=rings[i][k]
+            q[j]=rings[j][(k+4)%8]
+            yield q
+    for k in range(8):
+        yield [ring[k] for ring in rings]
+
+
+def empty_estimate(accuracy, *, fixed=False):
+    return {'input_gps_accuracy_m':list(accuracy),'uncertainty_method':'gps_fixed_target_scenarios' if fixed else 'gps_network_scenarios_v2',
+          'meeting_accuracy_m':None,'time_uncertainty_seconds':None,'optimal_time_uncertainty_seconds':None,
+          'sampled_earliest_seconds':None,'sampled_latest_seconds':None,
+          'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_status':'unknown'}
+
+
+def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
+    speeds = travel_speeds(points, speeds)
+    if len(accuracy) != len(points):
+        raise ValueError('Scenario accuracy count mismatch')
+    fixed = 0 in speeds
+    base = empty_estimate(accuracy, fixed=fixed)
+    if any(a is None for a in accuracy):
+        base['uncertainty_status']='missing_gps_accuracy'
+        return base
+    if len(graph.edges) > scenario_edge_limit(len(points), fixed):
+        base['uncertainty_status']='graph_too_large'
+        return base
+    if any(a>=100000 for a in accuracy):
+        base['uncertainty_status']='gps_accuracy_too_large'
+        return base
+    point=(selected['latitude'],selected['longitude'])
+    ref = selected['travel_seconds']
+    exact = selected['optimal_travel_seconds']
+    if fixed:
+        base['meeting_accuracy_m'] = ceil(accuracy[speeds.index(0)])
+    nominal=(selected['optimal_latitude'],selected['optimal_longitude'])
+    spatial=0. if fixed else distance(point,nominal)
+    temporal=0.
+    optimal_temporal=0.
+    failures=0
+    count=0
+    min_time=max_time=ref
+    cases=list(scenarios(points,accuracy))
+    base["uncertainty_scenarios_planned"]=len(cases)
+    unique={tuple(p) for q in cases for p in q}
+    # Check each distinct location once; invalid coverage makes the entire
+    # estimate unavailable regardless of successful remaining scenarios.
+    clearances={p: coverage.clearance(p) for p in unique}
+    # Warm the snap cache and reject all invalid ring positions before any
+    # expensive shortest-path simulation. Keep the explicit coverage test:
+    # clearance alone is not an inside/outside predicate for all callers.
+    invalid = set()
+    for p in unique:
+        if not coverage.contains(p) or clearances[p] <= 0:
+            invalid.add(p)
+            continue
+        try:
+            _, _, offset = nearest(graph, p,max_distance=max_snap)
+        except ValueError:
+            invalid.add(p)
+            continue
+        if offset > max_snap or clearances[p] <= offset:
+            invalid.add(p)
+    if invalid:
+        base.update(uncertainty_status='incomplete_scenarios',
+                    uncertainty_failed_scenarios=sum(any(tuple(p) in invalid for p in q) for q in cases))
+        return base
+    fixed_results = fixed_scenario_costs(graph, cases, speeds, max_snap) if fixed else None
+    for q in cases:
+        count+=1
+        try:
+            r = next(fixed_results) if fixed else solve(graph,q,max_snap,preferred=point,evaluate_preferred=True,trace=False,speeds=speeds)
+        except ValueError as exc:
+            failures+=1
+            _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d failed: %s',count,exc)
+            break
+        if not r or (not fixed and not r.get('preferred')):
+            failures+=1
+            _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d no route to selected point',count)
+            break
+        # Require simulated snap connectors to remain inside the known region.
+        if any(clearances[tuple(p)]<=o for p,o in zip(q,r['snap_m'])):
+            failures+=1
+            _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d snap outside covered region',count)
+            break
+        displacement = None if fixed else distance(point, (r['latitude'], r['longitude']))
+        selected_cost=r['travel_seconds'] if fixed else r['preferred']['travel_seconds']
+        if displacement is not None:
+            spatial = max(spatial, displacement)
+        temporal=max(temporal,abs(selected_cost-ref))
+        optimal_temporal=max(optimal_temporal,abs(r['travel_seconds']-exact))
+        min_time=min(min_time,selected_cost)
+        max_time=max(max_time,selected_cost)
+        _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d optimal_shift_m=%s selected_cost_s=%.2f optimal_cost_s=%.2f',
+                      count, displacement, selected_cost, r['travel_seconds'])
+    base.update(uncertainty_scenarios=count-failures,uncertainty_failed_scenarios=failures)
+    # A failed simulation can conceal an arbitrarily large error. Don't
+    # publish the successful subset as if it were a complete estimate.
+    if failures or not count:
+        base['uncertainty_status']='incomplete_scenarios'
+        return base
+    base.update(uncertainty_status='estimated',meeting_accuracy_m=base['meeting_accuracy_m'] if fixed else ceil(spatial),
+                time_uncertainty_seconds=ceil(temporal),
+                optimal_time_uncertainty_seconds=ceil(optimal_temporal),
+                sampled_earliest_seconds=round(min_time,2),sampled_latest_seconds=round(max_time,2))
+    return base

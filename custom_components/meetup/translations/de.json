@@ -1,0 +1,254 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MeetUp",
+        "description": "Die Personenanzahl kann nach der Einrichtung nicht mehr geändert werden.",
+        "data": {
+          "name": "Name",
+          "person_count": "Anzahl der Personen"
+        }
+      },
+      "persons": {
+        "title": "Personen konfigurieren",
+        "description": "Wähle unterschiedliche GPS-Tracker. Das Routing erfolgt lokal; Overpass erhält nur gerundete Kartengebiete.",
+        "data": {
+          "tracker_1": "Person 1 (Person oder Device-Tracker)",
+          "tracker_2": "Person 2 (Person oder Device-Tracker)",
+          "tracker_3": "Person 3 (Person oder Device-Tracker)",
+          "speed_1": "Gehgeschwindigkeit Person 1",
+          "speed_2": "Gehgeschwindigkeit Person 2",
+          "speed_3": "Gehgeschwindigkeit Person 3",
+          "interval": "Prüfintervall",
+          "movement": "Bewegungsschwelle (0 = exakt)",
+          "endpoint": "Overpass-API-Adresse",
+          "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
+          "tracker_4": "Person 4 (Person oder Device-Tracker)",
+          "speed_4": "Gehgeschwindigkeit Person 4"
+        },
+        "sections": {
+          "expert": {
+            "name": "Erweiterte Einstellungen",
+            "data": {
+              "max_snap": "Maximaler Abstand zum Weg",
+              "max_area": "Maximale Overpass-Suchfläche (mindestens Startkacheln)",
+              "cache_days": "Karten-Cache-Gültigkeit",
+              "max_gps_age_seconds": "Max. Alter der GPS-Statusmeldung (0 = aus)",
+              "daily_requests": "HTTP-Anfragen pro 24 h (Standard: 24)",
+              "daily_mib": "Netzwerkbudget pro 24 h",
+              "max_response_mib": "Max. entpackte Antwortgröße",
+              "cache_max_mib": "Kachel-Cache-Limit (0 = unbegrenzt)",
+              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr)",
+              "traffic_strategy": "Verkehrsstrategie",
+              "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
+              "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
+              "traffic_reset_day": "Budget-Reset-Tag (UTC, im Konto prüfen)",
+              "traffic_ttl": "Maximales Traffic-Cache-Alter",
+              "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
+              "traffic_zoom": "TomTom-Traffic-Zoom",
+              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
+              "overpass_fallbacks": "Overpass-Ersatzserver (auto, leer = aus, oder URLs durch Leerzeichen/Kommas getrennt)",
+              "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
+              "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "duplicate_trackers": "Wähle unterschiedliche Tracker.",
+      "invalid_endpoint": "Ungültige HTTP(S)-Adresse.",
+      "invalid_tracker": "Bitte eine Person oder einen Device-Tracker auswählen.",
+      "self_tracking": "Berechnete Treffpunkte dürfen nicht als Startposition dienen.",
+      "invalid_name": "Bitte einen Namen eingeben.",
+      "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",
+      "invalid_speed": "1–12 km/h eingeben.",
+      "invalid_person_count": "Wähle bei der Einrichtung 2 bis 4 Personen. Die Anzahl bleibt danach fest.",
+      "invalid_traffic": "Ungültige Verkehrseinstellungen.",
+      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Treffpunkt konfigurieren",
+        "data": {
+          "tracker_1": "Person 1 (Person oder Device-Tracker)",
+          "tracker_2": "Person 2 (Person oder Device-Tracker)",
+          "tracker_3": "Person 3 (Person oder Device-Tracker)",
+          "speed_1": "Gehgeschwindigkeit Person 1",
+          "speed_2": "Gehgeschwindigkeit Person 2",
+          "speed_3": "Gehgeschwindigkeit Person 3",
+          "interval": "Prüfintervall",
+          "movement": "Bewegungsschwelle (0 = exakt)",
+          "endpoint": "Overpass-API-Adresse",
+          "optimization_tolerance": "Optimierungstoleranz (0 = exakt)",
+          "tracker_4": "Person 4 (Person oder Device-Tracker)",
+          "speed_4": "Gehgeschwindigkeit Person 4"
+        },
+        "sections": {
+          "expert": {
+            "name": "Erweiterte Einstellungen",
+            "data": {
+              "max_snap": "Maximaler Abstand zum Weg",
+              "max_area": "Maximale Overpass-Suchfläche (mindestens Startkacheln)",
+              "cache_days": "Karten-Cache-Gültigkeit",
+              "max_gps_age_seconds": "Max. Alter der GPS-Statusmeldung (0 = aus)",
+              "daily_requests": "HTTP-Anfragen pro 24 h (Standard: 24)",
+              "daily_mib": "Netzwerkbudget pro 24 h",
+              "max_response_mib": "Max. entpackte Antwortgröße",
+              "cache_max_mib": "Kachel-Cache-Limit (0 = unbegrenzt)",
+              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr)",
+              "traffic_strategy": "Verkehrsstrategie",
+              "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
+              "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
+              "traffic_reset_day": "Budget-Reset-Tag (UTC, im Konto prüfen)",
+              "traffic_ttl": "Maximales Traffic-Cache-Alter",
+              "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
+              "traffic_zoom": "TomTom-Traffic-Zoom",
+              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
+              "overpass_fallbacks": "Overpass-Ersatzserver (auto, leer = aus, oder URLs durch Leerzeichen/Kommas getrennt)",
+              "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
+              "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "duplicate_trackers": "Wähle unterschiedliche Tracker.",
+      "invalid_endpoint": "Ungültige HTTP(S)-Adresse.",
+      "invalid_tracker": "Bitte eine Person oder einen Device-Tracker auswählen.",
+      "self_tracking": "Berechnete Treffpunkte dürfen nicht als Startposition dienen.",
+      "invalid_name": "Bitte einen Namen eingeben.",
+      "invalid_number": "Bitte die Zahlenwerte und Einheiten prüfen.",
+      "invalid_speed": "1–12 km/h eingeben.",
+      "invalid_person_count": "Wähle bei der Einrichtung 2 bis 4 Personen. Die Anzahl bleibt danach fest.",
+      "invalid_traffic": "Ungültige Verkehrseinstellungen.",
+      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "meeting_time": {
+        "name": "Treffzeit"
+      },
+      "time_uncertainty": {
+        "name": "Treffzeit Ungenauigkeit"
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "initializing": "Initialisierung",
+          "waiting_for_gps": "Warten auf GPS",
+          "not_available": "Nicht verfügbar",
+          "search_area_exhausted": "Suchflächenlimit erreicht",
+          "no_common_path": "Keine gemeinsame Route",
+          "provisional": "Vorläufig",
+          "within_tolerance": "Innerhalb der Toleranz",
+          "optimal_model": "Optimal im Modell",
+          "co_located": "Bereits beieinander",
+          "stationary_conflict": "Stationäre Personen an verschiedenen Orten",
+          "waiting_for_request_budget": "Warten auf Anfragebudget",
+          "waiting_for_download_budget": "Warten auf Downloadbudget",
+          "waiting_for_overpass": "Warten auf Overpass",
+          "waiting_for_osm_tiles": "Warten auf OSM-Kacheln",
+          "waiting_for_tile_maintenance": "Warten auf Kartenaktualisierung",
+          "osm_download_failed": "OSM-Download fehlgeschlagen",
+          "osm_data_conflict": "OSM-Datenkonflikt oder fehlende Referenzen",
+          "osm_cache_expired": "OSM-Kartencache abgelaufen",
+          "osm_search_incomplete": "OSM-Suche noch nicht abgeschlossen",
+          "osm_search_step_limit": "OSM-Suchschrittlimit erreicht",
+          "gps_changed_recalculating": "GPS geändert – Neuberechnung ausstehend",
+          "snap_unresolved": "Straßenanschluss noch nicht geklärt",
+          "waiting_for_traffic": "Warten auf Verkehrsdaten",
+          "waiting_for_traffic_budget": "Traffic-Anfragebudget ausgeschöpft",
+          "waiting_for_traffic_retry": "Warten auf nächsten Traffic-Abruf",
+          "waiting_for_traffic_refresh": "Verkehrsdaten abgelaufen – Aktualisierung ausstehend",
+          "waiting_for_traffic_limit": "Traffic-Abruflimit je Berechnung erreicht",
+          "waiting_for_traffic_cache": "Verkehrsdaten fehlen – Abruf pausiert",
+          "traffic_api_key_missing": "TomTom-API-Schlüssel fehlt",
+          "traffic_auth_failed": "TomTom-Authentifizierung fehlgeschlagen",
+          "traffic_download_failed": "Traffic-Download fehlgeschlagen",
+          "traffic_cache_not_permitted": "Traffic-Caching nicht erlaubt",
+          "traffic_budget_error": "Traffic-Budgetspeicher fehlerhaft",
+          "traffic_route_unavailable": "Keine Route mit aktuellen Verkehrsdaten",
+          "traffic_matching_incomplete": "Verkehrsdaten teilweise oder mehrdeutig zugeordnet",
+          "traffic_optimality_unproven": "Verkehrsroute modelliert – Optimalität noch nicht nachgewiesen",
+          "traffic_model_estimate": "Verkehrsschätzung – reales Optimum nicht bestätigt",
+          "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz (Schätzung)",
+          "optimization_not_certified": "Optimalität nicht nachgewiesen"
+        }
+      },
+      "meeting_timestamp": {
+        "name": "Treffzeitpunkt"
+      },
+      "individual_time": {
+        "name": "Reisezeit {tracker}"
+      },
+      "departure_time": {
+        "name": "Aufbruchzeit {tracker}"
+      },
+      "departure_status": {
+        "name": "Aufbruchstatus {tracker}",
+        "state": {
+          "already_together": "Bereits beieinander",
+          "leave_now": "Jetzt",
+          "wait": "Später aufbrechen",
+          "stationary": "Kein Aufbruch"
+        }
+      },
+      "departure_delay": {
+        "name": "Aufbruch in {tracker}"
+      }
+    },
+    "device_tracker": {
+      "location": {
+        "name": "Treffpunkt"
+      }
+    },
+    "switch": {
+      "car_mode": {
+        "name": "Automodus {tracker}"
+      },
+      "stationary_mode": {
+        "name": "Stationär {tracker}"
+      },
+      "traffic_mode": {
+        "name": "Verkehrsinformationen verwenden {tracker}"
+      }
+    }
+  },
+  "services": {
+    "recalculate": {
+      "name": "Treffpunkt neu berechnen",
+      "description": "Berechnet den ausgewählten Eintrag ohne Bewegungsschwelle neu. Downloadlimits bleiben wirksam.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Integrationseintrag",
+          "description": "Der ausgewählte Treffpunkt."
+        }
+      }
+    },
+    "clear_cache": {
+      "name": "Kartencache leeren",
+      "description": "Löscht den gemeinsamen Kartencache. Das Downloadbudget bleibt erhalten.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Integrationseintrag",
+          "description": "Der ausgewählte Treffpunkt."
+        }
+      }
+    }
+  },
+  "selector": {
+    "traffic_strategy": {
+      "options": {
+        "raster_first": "Raster zuerst (grüne Intervalle)",
+        "hybrid": "Hybrid (Vektor für Hauptroute, grüne Intervalle für Alternativen)",
+        "vector": "Nur Vektor",
+        "raster": "Nur Raster (Schätzung)"
+      }
+    }
+  }
+}

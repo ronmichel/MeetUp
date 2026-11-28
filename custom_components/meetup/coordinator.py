@@ -1,0 +1,2953 @@
+"""Manage persistent OSM tiles and calculate rendezvous locally."""
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from email.utils import parsedate_to_datetime
+from math import isfinite, ceil, floor, inf
+from functools import partial
+from pathlib import Path
+from hashlib import sha256
+from .pbf import PBFProvider
+from .osm_sources import fallback_endpoints, query_for as osm_query_for
+from aiohttp import ClientError, ClientTimeout
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS
+from .bounds import source_metadata, select_time_result
+from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit
+from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError
+from .snap_recovery import recover_local_snap
+from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
+from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp
+from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed
+from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
+from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
+from .tile_grid import OSM_ZOOM, MAX_TILE_AREA_KM2, CACHE_SCHEMA, segment_xyz_tiles
+from .traffic.client import shared_client
+from .traffic.lazy import Run, route as traffic_route
+from .traffic.matching import Matcher
+from .bounds import geometric_lower_seconds
+from types import SimpleNamespace
+
+_LOGGER = logging.getLogger(__name__)
+_DETAIL_LOGGER = logging.getLogger(__name__ + ".detail")
+MAX_RETRY_AFTER = 86400
+BUDGET_WINDOW_SECONDS = 86400
+QUERY_TIMEOUT = 120
+HTTP_TIMEOUT = 210
+HTTP_POOL_TIMEOUT = 180
+HTTP_FALLBACK_TIMEOUT = 90
+# Limit CPU/disk work per refresh while permitting cheap cached expansions.
+MAX_SEARCH_STEPS = 12
+LOCAL_BATCH_MAX = 8
+LOCAL_BATCH_NEAR = 4
+CONFLICT_RETRY_SECONDS = 3600
+SCHEDULE_INTERVAL_SECONDS = 300
+# On a superseded snapshot, favor a fresh nominal plan over a second long
+# sensitivity run. This affects only the optional uncertainty calculation.
+RETRY_SCENARIO_WORK = 1_000_000
+
+
+class OSMResponseError(ValueError):
+    """Safe, locally constructed response validation message."""
+
+
+class FetchDeferred(ValueError):
+    """Normal retry/budget deferral, not a network failure."""
+
+
+def retry_delay(failures):
+    return min(3600, 120 * 2 ** min(max(0, failures - 1), 5))
+
+
+def retry_after_seconds(value, now):
+    """Parse delta-seconds or an HTTP date without using local time.
+
+    RFC mail-style -0000 dates parse as naive UTC. Treat them as UTC,
+    never as the host's timezone. Invalid headers do not override backoff.
+    """
+    try:
+        delay = float(value)
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            delay = date.timestamp() - now
+        except (ValueError, TypeError, OverflowError, OSError):
+            return 0.
+    return min(MAX_RETRY_AFTER, max(0., delay)) if isfinite(delay) else 0.
+
+
+def snapshot_keys(snapshot):
+    """Validate the active tile index; geometry is rebuilt from disk records."""
+    keys = snapshot.get('tile_keys')
+    if not isinstance(keys, list) or not keys:
+        raise ValueError('Missing active tile index')
+    result = set()
+    for key in keys:
+        if (not isinstance(key, (list, tuple)) or len(key) != 2
+                or any(type(v) is not int for v in key)):
+            raise ValueError('Invalid active tile key')
+        key = tuple(key)
+        tile_bbox(key)  # validates row and column
+        result.add(key)
+    return result
+
+
+def can_reuse_tiles(coverage, seeds):
+    """Use the same geographic warm-start rule before and after restart."""
+    return (seeds <= coverage.keys or
+            seeds <= coverage.keys | {side.neighbor for side in coverage.frontier})
+
+
+def physical_unreachable(indices, members):
+    """Translate zero-based solver sources to one-based physical trackers."""
+    if any(type(i) is not int or not 0 <= i < len(members) for i in indices):
+        raise ValueError('Invalid effective source index')
+    return sorted(p + 1 for i in indices for p in members[i])
+
+
+def sanitize_budget(value):
+    """Recover valid rolling-budget records without trusting storage types."""
+    value = value if isinstance(value, dict) else {}
+
+    def numeric(v):
+        return type(v) in (int, float) and 0 <= v <= 2**53 and isfinite(v)
+
+    def sequence(v):
+        return v if isinstance(v, (tuple, list)) else ()
+
+    now = time.time()
+    # A future timestamp (clock correction/corruption) must not reserve
+    # rolling budget for years; retain its charge for at most the next day.
+    times = [min(t, now) for t in sequence(value.get('fetch_times')) if numeric(t)]
+    downloads = [[min(row[0], now), row[1]] for row in sequence(value.get('downloads'))
+                 if isinstance(row, (tuple, list)) and len(row) == 2
+                 and all(numeric(v) for v in row)]
+    failures = value.get('fetch_failures', 0)
+    next_fetch = value.get('next_fetch', 0.)
+    return {'endpoint': value.get('endpoint') if isinstance(value.get('endpoint'), str) else None,
+            'fetch_times': times, 'downloads': downloads,
+            'fetch_failures': failures if type(failures) is int and failures >= 0 else 0,
+            'next_fetch': next_fetch if numeric(next_fetch) else 0.}
+
+
+def cached_expansions(pool, found, area, limit):
+    """Batch cache hits without spending the next missing cell's area budget.
+
+    A higher-priority cached cell may consume the remaining area. Once a
+    missing cell is encountered, reserve its space before any later hit.
+    The caller can re-evaluate the route before actually downloading it.
+    """
+    reserve = 0.
+    for candidate in pool:
+        extra = bbox_area(tile_bbox(candidate.key))
+        if candidate.key not in found:
+            if not reserve:
+                reserve = extra
+            continue
+        if area + reserve + extra <= limit + 1e-8:
+            area += extra
+            yield candidate
+
+
+def trim_active_tiles(previous, seeds, points, limit):
+    """Retain nearby connected cached cells after crossing an area limit.
+
+    Mandatory seeds always win. Keep up to one maximum-sized tile of
+    headroom for new search work rather than filling the budget with the
+    old footprint. This is a warm-start heuristic, not a certificate;
+    all actual routing and frontier bounds are recalculated afterwards.
+    """
+    kept = set(seeds)
+    area = TileCoverage(frozenset(kept)).area
+    # XYZ tiles have a latitude-dependent area. Reserve a tile in this
+    # region rather than the equatorial maximum. This is only a heuristic.
+    nearby=set(previous)|kept|{side.neighbor for k in set(previous)|kept for side in cell_sides(k) if side.neighbor is not None}
+    reserve=max((bbox_area(tile_bbox(k)) for k in nearby),default=0.)
+    budget = max(area, limit - reserve)
+    remaining = set(previous) - kept
+    frontier = {side.neighbor for k in kept for side in cell_sides(k)} & remaining
+
+    priorities = {}
+
+    def priority(key):
+        # Minimize the maximum distance to the starts, then their sum.
+        # This favors the shared corridor over tiles behind a single start.
+        # Connectivity and area constraints below remain unchanged.
+        if key not in priorities:
+            south, west, north, east = tile_bbox(key)
+            center = ((south + north) / 2, (west + east) / 2)
+            distances = [distance(center, p) for p in points]
+            priorities[key] = max(distances), sum(distances), key
+        return priorities[key]
+
+    while frontier:
+        key = min(frontier, key=priority)
+        frontier.remove(key)
+        remaining.remove(key)
+        extra = bbox_area(tile_bbox(key))
+        if area + extra > budget + 1e-8:
+            continue
+        kept.add(key)
+        area += extra
+        frontier.update(side.neighbor for side in cell_sides(key) if side.neighbor in remaining)
+    return kept
+
+
+def query_for(b):
+    return osm_query_for(b, QUERY_TIMEOUT)
+
+
+def parse_map(payload):
+    """Validate the response without building a graph twice per download."""
+    _LOGGER.debug('OSM parse: decoding JSON (%d bytes)', len(payload))
+    try:
+        raw = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise OSMResponseError('Invalid Overpass JSON') from None
+    if isinstance(raw, dict) and 'remark' in raw:
+        raise OSMResponseError('Incomplete Overpass response (server remark)')
+    try:
+        validate_raw(raw)
+    except ValueError as exc:
+        raise OSMResponseError(str(exc)) from None
+    # The query explicitly requests every referenced node. Refuse a partial
+    # response before it can overwrite a complete cached tile.
+    nodes={el['id'] for el in raw['elements'] if el['type']=='node'}
+    if any(ref not in nodes for el in raw['elements'] if el['type']=='way' for ref in el['nodes']):
+        raise OSMResponseError('Overpass response missing referenced way nodes')
+    _LOGGER.debug('OSM parse: %d elements', len(raw['elements']))
+    return raw
+
+
+
+def position_quality(accuracy):
+    """Classify the reported radii of the GPS sample used by a plan."""
+    if any(a is not None and a >= ACCURACY_LIMIT_M for a in accuracy):
+        return 'low'
+    return 'unknown' if any(a is None for a in accuracy) else 'good'
+
+
+def plan_inputs(data):
+    """Validate complete physical-person durations and speeds before planning."""
+    values, speeds = data.get('individual_seconds'), data.get('speeds_kmh')
+    if (data.get('route_available') is False
+            or data.get('status') in ('initializing', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted', 'stationary_conflict')
+            or not isinstance(values, (list, tuple)) or len(values) < 2
+            or ('person_count' in data and len(values) != data['person_count'])
+            or not isinstance(speeds, (list, tuple)) or len(speeds) != len(values)
+            or any(type(v) not in (int, float) or not isfinite(v) or v < 0
+                   for v in (*values, *speeds))):
+        return None
+    return tuple(values), tuple(speeds), max(values)
+
+
+def build_departure_plan(data, threshold=IMMEDIATE_THRESHOLD_SECONDS):
+    """Relative advice for an immediate start of the slowest route, not a countdown."""
+    inputs = plan_inputs(data)
+    if inputs is None:
+        count = data.get('person_count', 0)
+        count = count if type(count) is int and 2 <= count <= 4 else 0
+        return {'departure_statuses': [None] * count, 'departure_delays_seconds': [None] * count}
+    values, speeds, upper = inputs
+    immediate = data.get('calculation_mode') == 'co_located' or upper <= threshold
+    statuses, delays = [], []
+    for value, speed in zip(values, speeds):
+        delay = max(0., upper - value)
+        if speed == 0:
+            status, delay = 'stationary', None
+        elif immediate:
+            status, delay = 'already_together', 0
+        elif delay <= threshold:
+            status, delay = 'leave_now', 0
+        else:
+            status, delay = 'wait', round(delay)
+        statuses.append(status)
+        delays.append(delay)
+    return {'departure_statuses': statuses, 'departure_delays_seconds': delays}
+
+
+SCHEDULE_KEYS = ('meeting_timestamp', 'departure_timestamps', 'schedule_reference_timestamp')
+
+
+def add_schedule(data, now, previous=None, *, snapshot=None):
+    """Static departure advice plus optional, throttled UTC forecasts.
+
+    Short trips never have absolute timestamps. Longer forecasts share a
+    reference for at most five minutes, renewing at the first expiry or
+    route change. Every emitted offset exceeds the immediate threshold,
+    so unchanged routes cannot trigger a sub-minute renewal.
+    """
+    out = {k:v for k,v in data.items() if k not in SCHEDULE_KEYS}
+    out.update(build_departure_plan(data))
+    inputs = plan_inputs(data)
+    if inputs is None:
+        return out
+    values, speeds, upper = inputs
+    if data.get('calculation_mode') == 'co_located' or upper <= IMMEDIATE_THRESHOLD_SECONDS:
+        return out
+    reference = now
+    previous = previous or {}
+    if (tuple(previous.get('individual_seconds') or ()) == values
+            and tuple(previous.get('speeds_kmh') or ()) == speeds
+            and previous.get('snapshot') == snapshot):
+        try:
+            candidate = datetime.fromisoformat(previous['schedule_reference_timestamp'])
+            age = (now - candidate).total_seconds()
+            # Renew the whole plan at the earliest expiry, not just the
+            # meeting time. All emitted offsets exceed the 60 s threshold.
+            earliest = min((upper-v for v, status in zip(values, out['departure_statuses'])
+                            if status == 'wait'), default=upper)
+            if (0 <= age < SCHEDULE_INTERVAL_SECONDS
+                    and candidate + timedelta(seconds=earliest) > now):
+                reference = candidate
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    try:
+        meeting = reference + timedelta(seconds=upper)
+        departures = [reference + timedelta(seconds=upper-v) if status == 'wait' else None
+                      for v, status in zip(values, out['departure_statuses'])]
+    except OverflowError:
+        return out
+    out['meeting_timestamp'] = meeting.isoformat()
+    out['departure_timestamps'] = [t.isoformat() if t is not None else None for t in departures]
+    out['schedule_reference_timestamp'] = reference.isoformat()
+    return out
+
+
+def presentation_status(data):
+    """Translate the model classification into the actionable HA enum state.
+
+    Keep reason text and raw model status separately. When several limitations
+    apply, the OSM blocker is the first actionable one, except a traffic
+    configuration/authentication failure (which cannot be fixed by map work).
+    """
+    status = data.get('status')
+    reason = data.get('reason') or ''
+    traffic = data.get('traffic_reason')
+    enabled = any(data.get('traffic_enabled') or ())
+    if data.get('mode_change_pending'):
+        return status
+    # A local proximity result requires no road/traffic queries.
+    traffic_relevant = enabled and status not in ('co_located', 'stationary_conflict', 'waiting_for_gps')
+    if traffic_relevant:
+        if traffic == 'no_api_key': return 'traffic_api_key_missing'
+        if traffic in ('auth_disabled', 'http_401', 'http_403'): return 'traffic_auth_failed'
+    if status not in ('provisional', 'not_available', 'no_common_path'):
+        return status
+    # A completed failure is not merely the cooldown it caused.
+    if reason.startswith(('OSM download failed', 'Cannot read persistent Overpass budget', 'Cannot persist tile')):
+        return 'osm_download_failed'
+    if status != 'provisional' and not data.get('search_pending') and not traffic_relevant:
+        return status
+    if data.get('search_pending') or status == 'provisional':
+        if reason.startswith(('Daily Overpass request', 'Daily Overpass download', 'Overpass cooldown',
+                              'Waiting for mandatory start tiles', 'Waiting for next permitted tile download',
+                              'Waiting for Overpass tile download', 'Waiting for local PBF index',
+                              'Waiting for tile maintenance')):
+            block = data.get('overpass_block_reason')
+            if reason.startswith('Waiting for Overpass tile download') and data.get('overpass_download_pending'):
+                return 'waiting_for_osm_tiles'
+            budget_status = {'request_budget': 'waiting_for_request_budget',
+                             'download_budget': 'waiting_for_download_budget',
+                             'cooldown': 'waiting_for_overpass'}.get(block)
+            if budget_status: return budget_status
+            if reason.startswith('Waiting for tile maintenance'): return 'waiting_for_tile_maintenance'
+            return 'waiting_for_osm_tiles'
+        if reason.startswith('GPS changed during'): return 'gps_changed_recalculating'
+        if reason.startswith('Local search step limit'): return 'osm_search_step_limit'
+    if status == 'provisional':
+        if data.get('tile_conflicts') or data.get('tile_missing_refs') or data.get('tile_car_conflicts') or data.get('tile_car_missing_refs') or reason.startswith('OSM tile versions conflict'):
+            return 'osm_data_conflict'
+        if reason.startswith('Search area limit'):
+            return 'search_area_exhausted'
+        if data.get('map_cache_expired') or reason.startswith('Map cache expired'): return 'osm_cache_expired'
+        if data.get('snap_failed_sources') or reason.startswith('Nearest snap disconnected'): return 'snap_unresolved'
+    if traffic_relevant:
+        if traffic == 'snapshot_expired': return 'waiting_for_traffic_refresh'
+        if traffic == 'osm_first': return 'waiting_for_osm_tiles'
+        if traffic == 'budget_exhausted': return 'waiting_for_traffic_budget'
+        if traffic in ('backoff', 'http_429'): return 'waiting_for_traffic_retry'
+        if traffic in ('refresh_limit', 'time_limit'): return 'waiting_for_traffic_limit'
+        if traffic == 'cache_only': return 'waiting_for_traffic_cache'
+        if traffic == 'cache_not_permitted': return 'traffic_cache_not_permitted'
+        if traffic == 'ledger_error': return 'traffic_budget_error'
+        if traffic == 'traffic_no_route': return 'traffic_route_unavailable'
+        if traffic in ('fetch_error', 'expired') or (isinstance(traffic,str) and traffic.startswith('http_')):
+            return 'traffic_download_failed'
+        if traffic == 'unobserved_or_ambiguous_path': return 'traffic_matching_incomplete'
+        if traffic == 'optimality_unproven': return 'traffic_optimality_unproven'
+        if data.get('traffic_result_hidden'): return 'waiting_for_traffic'
+        if data.get('traffic_path_model_complete') and not data.get('traffic_joint_model_within_tolerance'):
+            return 'traffic_optimality_unproven'
+        if status == 'provisional':
+            if data.get('traffic_joint_model_within_tolerance'): return 'traffic_model_within_tolerance'
+            if data.get('traffic_status') in ('vector_model', 'green_interval_model', 'partial'): return 'traffic_model_estimate'
+    if status == 'provisional':
+        if data.get('search_pending') or reason.startswith('Search region needs expansion'): return 'osm_search_incomplete'
+        return 'optimization_not_certified'
+    return status
+
+
+def hide_static_traffic_result(out):
+    """Never expose an OSM-only ETA as an answer to a traffic-enabled request.
+
+    A fully evaluated unmonitored path is valid model fallback even while
+    alternatives remain unproven. Otherwise partial coverage needs at least
+    one relevant observation. Keep hidden results internal for retry logic.
+    """
+    if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode') == 'co_located' or not out.get('route_available'):
+        return
+    states = out.get('traffic_path_states') or {}
+    if out.get('traffic_status') in ('vector_model','green_interval_model') or (out.get('traffic_status') == 'partial' and (out.get('traffic_path_model_complete') or any(states.get(k,0)>0 for k in ('vector','vector_fallback','partial_vector','raster_green','raster_estimate')))):
+        return
+    out['traffic_result_hidden'] = True
+    out['route_available'] = False
+    for key in ('travel_seconds','minutes','individual_seconds','individual_minutes','individual_m','distance_m',
+                'latitude','longitude','meeting_accuracy_m','optimal_latitude','optimal_longitude','optimal_distance_m',
+                'optimal_travel_seconds','time_uncertainty_seconds','optimal_time_uncertainty_seconds',
+                'sampled_earliest_seconds','sampled_latest_seconds','local_earliest_seconds','local_latest_seconds',
+                'lower_bound_seconds','upper_bound_seconds','lower_bound_minutes','upper_bound_minutes','optimality_gap_seconds',
+                'departure_statuses','departure_delays_seconds',*SCHEDULE_KEYS):
+        out.pop(key,None)
+
+
+def publication_data(data):
+    """Round display-only diagnostics, leaving decisions and schedule raw.
+
+    Bounds are rounded outward to preserve their meaning. Schedule timestamps
+    have already been computed from raw durations. Never publish infinite costs.
+    """
+    out = dict(data)
+    out.pop('traffic_snap_edges',None)
+    out.pop('traffic_snap_positions',None)
+    out.pop('route_paths',None)  # internal path witness, never HA history/diagnostics
+    out['route_available'] = data.get('individual_seconds') is not None
+    hide_static_traffic_result(out)
+    displayed = presentation_status(out)
+    if displayed != out.get('status'):
+        out['model_status'] = out.get('status')
+        out['status'] = displayed
+    for key in ('lower_bound_seconds','upper_bound_seconds','optimality_gap_seconds',
+                'boundary_escape_lower_seconds','boundary_geometric_lower_seconds','boundary_graph_lower_seconds','search_next_lower_seconds','search_next_relevant_lower_seconds','traffic_lower_seconds','traffic_local_lower_seconds','traffic_model_gap_seconds','traffic_joint_lower_seconds','traffic_incumbent_seconds','traffic_local_gap_seconds','traffic_green_upper_seconds','traffic_optimistic_boundary_seconds','traffic_rematch_lower_seconds'):
+        value = out.get(key)
+        if value is None:
+            continue
+        if not isfinite(value):
+            out[key] = None
+        elif key in ('lower_bound_seconds','boundary_escape_lower_seconds','boundary_geometric_lower_seconds','boundary_graph_lower_seconds','search_next_lower_seconds','search_next_relevant_lower_seconds','traffic_lower_seconds','traffic_local_lower_seconds','traffic_joint_lower_seconds','traffic_optimistic_boundary_seconds','traffic_rematch_lower_seconds'):
+            out[key] = max(0., floor((value+1e-9)*1000)/1000)
+        else:
+            # Match the solver's 1e-8 s comparison tolerance for the gap.
+            epsilon = 1e-8 if key == 'optimality_gap_seconds' else 1e-9
+            out[key] = max(0., ceil((value-epsilon)*1000)/1000)
+    # Derive the minute display directly from raw seconds, not from the
+    # already rounded seconds or the nearest-rounded minute fields.
+    # The published minute interval must remain conservative as well.
+    for key, seconds_key, rounding in (
+        ('lower_bound_minutes', 'lower_bound_seconds', floor),
+        ('upper_bound_minutes', 'upper_bound_seconds', ceil),
+    ):
+        if seconds_key in out:
+            seconds = data[seconds_key]
+            if seconds is None or not isfinite(seconds):
+                out[key] = None
+            else:
+                epsilon = 1e-9 if rounding is floor else -1e-9
+                out[key] = max(0., rounding((seconds + epsilon) / 60 * 10000) / 10000)
+    for key in ('travel_seconds', 'optimal_travel_seconds'):
+        if key in out and out[key] is not None:
+            out[key] = round(out[key], 3)
+    for key in ('individual_seconds','traffic_green_nominal_individual_seconds','traffic_green_upper_individual_seconds'):
+        if out.get(key) is not None:
+            # Upper interval endpoints remain conservative after rounding.
+            out[key] = [(max(0.,ceil((t-1e-9)*1000)/1000) if key=='traffic_green_upper_individual_seconds' else round(t,3))
+                        if t is not None and isfinite(t) else None for t in out[key]]
+    if out.get('boundary_graph_source_lower_seconds') is not None:
+        out['boundary_graph_source_lower_seconds'] = [max(0., floor((v+1e-9)*1000)/1000) if isfinite(v) else None
+                                                       for v in out['boundary_graph_source_lower_seconds']]
+    if 'fixed_individual_lower_seconds' in out:
+        out['fixed_individual_lower_seconds'] = [max(0., floor((t+1e-9)*1000)/1000) for t in out['fixed_individual_lower_seconds']]
+    for key in ('distance_m', 'optimal_distance_m', 'max_pair_distance_m'):
+        if out.get(key) is not None:
+            out[key] = round(out[key], 2)
+    for key in ('individual_m', 'snap_m', 'snap_clearance_m', 'snap_original_m'):
+        if out.get(key) is not None:
+            out[key] = [round(v, 2) if v is not None and isfinite(v) else None for v in out[key]]
+    return out
+
+
+class MeetingCoordinator(DataUpdateCoordinator):
+    def __init__(self, hass, entry):
+        self.settings = entry_settings(entry.data, entry.options)
+        self.person_count = person_count(self.settings)
+        self.trackers = configured_trackers(self.settings)
+        self._init_modes()
+        self._profiles_cache = None
+        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=self.settings['interval']), config_entry=entry, always_update=False)
+        self.store = Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.{CACHE_SCHEMA}')
+        self.budget_store = Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.budget')
+        self.cache = None
+        self.graph = None
+        self.loaded = False
+        self._saved_active_index = None
+        self.bookkeeping_loaded = False
+        self.tile_disk = TileDisk(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.tiles"), self.settings["endpoint"], touch_on_read=bool(self.settings["cache_max_mib"]))
+        self.pbf_provider=None
+        # Resolve mount paths and symlinks in an executor on first map use.
+        # Keep the existing index location/hash, including symlink aliases.
+        self._pbf_provider_pending=bool(self.settings.get('pbf_path',''))
+        self._pbf_task=None
+        self._pbf_ready=False
+        self._legacy_pbf_cleaned=False
+        self._http_task=None
+        self._http_generation=0
+        self._http_ready_changed=False
+        self._http_errors={}
+        self._pbf_version=None
+        self._server_retry={}
+        self.tile_progress = {}
+        self._routing_context = None
+        self.active_records = {}
+        self._coverage = None
+        self._open_node_index = None
+        self.tile_stats = {}
+        self.last_points = None
+        self.last_result = None
+        self.last_compute = None
+        self._refresh_input = None
+        self._recheck_cache_only = False
+        self._uncertainty_elapsed = 0.
+        self.boundary_details = None
+        self.last_accuracy = None
+        self.gps_accuracy = None
+        self.gps_updated_at=[]
+        self.uncertainty_key = None
+        self.uncertainty_result = None
+        self.next_fetch = 0.
+        self.fetch_times = []
+        self.downloads = []
+        self.fetch_failures = 0
+        self.conflict_attempts = {}
+        self.session = async_get_clientsession(hass)
+        self.traffic_client = None
+        if self.settings.get('traffic_api_key'):
+            self.traffic_client = shared_client(hass,self.session,self.settings['traffic_api_key'],lambda digest: Store(hass,1,f'{DOMAIN}.traffic.{digest}.budget'),self.settings,entry_id=entry.entry_id)
+        self._traffic_matcher = None
+        self._traffic_expiry = None
+        self._traffic_run = None
+        self._traffic_meta = {}
+        self.data = {'status': 'initializing'}
+        self._maintenance_lock=asyncio.Lock()
+        self._gps_ready_refresh_pending = False
+        self._quiet_gps_read = False
+        self.run_number = 0
+        self.entry_tag = entry.entry_id
+        self.log('INIT coordinator ready version=%s; trackers=%r settings=%r', VERSION, self.trackers, {k:v for k,v in self.settings.items() if k not in ('endpoint','traffic_api_key','pbf_path','pbf_index_dir','overpass_fallbacks')})
+
+    def _init_modes(self):
+        """Initialize controls before the platforms restore their HA states."""
+        self.car_modes = [False] * self.person_count
+        self.traffic_modes = [False] * self.person_count
+        self._traffic_explicit = set()
+        self._traffic_snapshot = None
+        # Old zero-speed settings become a stationary default; restored switch
+        # state takes precedence. Walking itself always has a positive speed.
+        self.stationary_modes = [v == 0 for v in configured_speeds(self.settings)]
+        for i, stationary in enumerate(self.stationary_modes, 1):
+            if stationary:
+                self.settings[f'speed_{i}'] = DEFAULT_SPEED
+        self._mode_defaults = tuple(self.stationary_modes)
+        self._restored_modes = {}
+        self._explicit_modes = set()
+        self._mode_listeners = set()
+        self._mode_snapshot = None
+        self._mode_refresh_task = None
+        self._mode_started = False
+        self._mode_generation = 0
+        self._mode_generation_snapshot = None
+
+    def log(self, message, *args):
+        _LOGGER.debug('[%s run=%04d] ' + message, self.entry_tag, self.run_number, *args)
+
+    def detail(self, message, *args):
+        if _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
+            _DETAIL_LOGGER.debug('[%s run=%04d] ' + message, self.entry_tag, self.run_number, *args)
+
+    @callback
+    def start(self):
+        self._mode_started = True
+        self.log('EVENT registering state listeners: %r', self.trackers)
+        return async_track_state_change_event(self.hass, self.trackers, self._changed)
+
+    @staticmethod
+    def read_position(state):
+        """Validate a single state without mutating coordinator fields."""
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            raise ValueError('No location')
+        attrs = state.attributes
+        if any(isinstance(attrs[k], bool) for k in ('latitude', 'longitude')):
+            raise ValueError('Boolean coordinate')
+        point = (float(attrs['latitude']), float(attrs['longitude']))
+        if not all(map(isfinite, point)) or not (-90 <= point[0] <= 90 and -180 <= point[1] <= 180):
+            raise ValueError('Coordinates not finite or outside valid range')
+        return point, accuracy_value(attrs.get('gps_accuracy'))
+
+    def previous_groups(self):
+        """Recover the previous effective membership (published indices are 1-based)."""
+        return tuple(tuple(i - 1 for i in group)
+                     for group in (self.last_result or {}).get('routing_groups', ()))
+
+    @callback
+    def _changed(self, event):
+        old = event.data.get('old_state')
+        new = event.data.get('new_state')
+
+        def signature(state):
+            if state is None:
+                return None
+            attrs = state.attributes
+            return (state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE),
+                    attrs.get('latitude'), attrs.get('longitude'),
+                    accuracy_value(attrs.get('gps_accuracy')),
+                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool))
+
+        before, after = signature(old), signature(new)
+        waiting = (getattr(self, 'data', None) or {}).get('status') == 'waiting_for_gps'
+        if before == after and not waiting:
+            return
+        previous = self.last_result or {}
+        stable = previous.get('calculation_mode') == 'co_located' or (
+            (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('search_exhausted')) and not previous.get('search_pending'))
+        stable = (stable and not previous.get('gps_snapshot_superseded')
+                  and previous.get('uncertainty_status') != 'deferred_gps_change')
+        if (before and after and not before[0] and not after[0]
+                and before[3] == after[3] and self.last_points and stable):
+            try:
+                # Read ALL current states, not stale positions of other trackers.
+                # Do not mutate gps_accuracy while a routing task awaits I/O.
+                states = [new if entity == event.data['entity_id'] else self.hass.states.get(entity)
+                          for entity in self.trackers]
+                samples = [self.read_position(state) for state in states]
+                points, accuracies = map(list, zip(*samples))
+                speeds = self.model_speeds()
+                _, groups = self.make_groups(points, accuracies, speeds)
+                if (groups is not None and groups.members == self.previous_groups()
+                        and previous.get('speeds_kmh') == list(speeds)
+                        and accuracies == self.last_accuracy
+                        and all(distance(a, b) <= self.settings['movement']
+                                for a, b in zip(points, self.last_points))):
+                    self.log('EVENT small movement; periodic refresh still checks age and maintenance')
+                    return
+            except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                pass
+        # Wait for the last missing tracker instead of debouncing partial fixes.
+        if waiting:
+            if not self.gps_ready(event):
+                self.detail('EVENT GPS still incomplete; waiting for remaining sources')
+                return
+            if getattr(self, '_gps_ready_refresh_pending', False):
+                return
+            if not self._maintenance_lock.locked():
+                self._gps_ready_refresh_pending = True
+                self.log('EVENT all GPS sources ready; immediate refresh')
+                self.config_entry.async_create_background_task(
+                    self.hass, self.refresh_gps_ready(), 'GPS sources ready')
+                return
+        self.log('EVENT %s; requesting refresh', event.data.get('entity_id'))
+        self.detail('EVENT old=%r new=%r', before, after)
+        self.config_entry.async_create_background_task(self.hass, self.async_request_refresh(), 'tracker changed')
+
+    def gps_readiness(self, event=None):
+        """Report physical source readiness without mutating routing inputs."""
+        change = event.data if event is not None else {}
+        limit = self.settings.get('max_gps_age_seconds', 0)
+        now = time.time()
+        missing, stale = [], []
+        states = getattr(self.hass, 'states', {})
+        for i, entity in enumerate(self.trackers, 1):
+            state = (change.get('new_state') if entity == change.get('entity_id')
+                     else states.get(entity))
+            try:
+                self.read_position(state)
+                if limit:
+                    reported = getattr(state, 'last_reported', None) or state.last_updated
+                    if now - reported.timestamp() > limit:
+                        stale.append(i)
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                missing.append(i)
+        return {'gps_ready_count': len(self.trackers) - len(missing) - len(stale),
+                'gps_missing_sources': missing, 'gps_stale_sources': stale}
+
+    def gps_ready(self, event=None):
+        return self.gps_readiness(event)['gps_ready_count'] == len(self.trackers)
+
+    async def refresh_gps_ready(self):
+        try:
+            # Recheck after scheduling: a normal poll may already have run.
+            if (self.data or {}).get('status') == 'waiting_for_gps' and self.gps_ready():
+                if self._maintenance_lock.locked():
+                    await self.async_request_refresh()
+                else:
+                    await self.async_refresh()
+        finally:
+            self._gps_ready_refresh_pending = False
+
+    def positions(self):
+        points, accuracy, updated = [], [], []
+        self.gps_updated_at = []
+        self.gps_accuracy = None
+        for i, entity in enumerate(self.trackers, 1):
+            state = self.hass.states.get(entity)
+            if not getattr(self, '_quiet_gps_read', False) and _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
+                attrs = state.attributes if state is not None else {}
+                self.detail('GPS %d/%d entity=%s state=%r lat=%r lon=%r accuracy=%r last_updated=%s last_reported=%s',
+                         i, len(self.trackers), entity, getattr(state, 'state', None),
+                         attrs.get('latitude'), attrs.get('longitude'), attrs.get('gps_accuracy'),
+                         getattr(state, 'last_updated', None), getattr(state, 'last_reported', None))
+            try:
+                point, radius = self.read_position(state)
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f'No valid GPS coordinates: {entity}') from exc
+            # last_reported also advances when a tracker reports identical data.
+            reported = getattr(state, 'last_reported', None) or state.last_updated
+            points.append(point)
+            updated.append(reported.timestamp())
+            accuracy.append(radius)
+            if not getattr(self, '_quiet_gps_read', False):
+                self.detail('GPS %d accepted: %r accuracy_m=%r reported=%s', i, point, radius, reported)
+        self.gps_accuracy = accuracy
+        self.gps_updated_at = updated
+        limit = self.settings.get('max_gps_age_seconds', 0)
+        if limit and time.time() - min(updated) > limit:
+            raise ValueError('At least one GPS source state is older than the configured limit')
+        return points
+
+    def gps_metadata(self):
+        stamps=getattr(self,'gps_updated_at',[])
+        if not stamps:
+            return {}
+        age=max(0.,time.time()-min(stamps))
+        limit=self.settings.get('max_gps_age_seconds',0) or 300
+        return {'gps_state_updated_at':[datetime.fromtimestamp(t,timezone.utc).isoformat() for t in stamps],
+                'oldest_gps_age_seconds':int(age//60)*60, 'gps_age_status':'stale' if age>limit else 'fresh'}
+
+    async def load_bookkeeping(self):
+        """Load lightweight persistent diagnostics without rebuilding a map."""
+        if getattr(self, 'bookkeeping_loaded', False):
+            return
+        self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
+        raw = await self.budget_store.async_load()
+        budget = sanitize_budget(raw)
+        self.fetch_times = budget['fetch_times']
+        self.downloads = budget['downloads']
+        if budget.get('endpoint') == self.settings['endpoint']:
+            self.next_fetch = min(time.time() + MAX_RETRY_AFTER, budget['next_fetch'])
+            self.fetch_failures = budget['fetch_failures']
+        endpoints=self.osm_endpoints()
+        if len(endpoints)>1:
+            retry={}
+            stored=(raw or {}).get('server_retry',{}) if isinstance(raw,dict) else {}
+            if not isinstance(stored,dict): stored={}
+            for server in endpoints:
+                row=stored.get(server)
+                if isinstance(row,list) and len(row)==2:
+                    at,n=row
+                    if type(at) in (int,float) and isfinite(at) and at>=0 and type(n) is int and n>=0:
+                        retry[server]=(min(at,time.time()+MAX_RETRY_AFTER),n)
+            if budget.get('endpoint') in endpoints and budget['endpoint'] not in retry:
+                retry[budget['endpoint']]=(min(budget['next_fetch'],time.time()+MAX_RETRY_AFTER),budget['fetch_failures'])
+            self._server_retry=retry
+            self.next_fetch=min(retry.get(server,(0.,0))[0] for server in endpoints)
+            self.fetch_failures=min(retry.get(server,(0.,0))[1] for server in endpoints)
+        normalized={**budget, 'next_fetch': self.next_fetch, 'endpoint': self.settings['endpoint'],
+                    'fetch_failures': self.fetch_failures, **({'server_retry':{k:list(v) for k,v in self._server_retry.items()}} if len(endpoints)>1 else {})}
+        if raw is not None and raw != normalized:
+            try:
+                await self.budget_store.async_save(normalized)
+            except OSError:
+                _LOGGER.warning('Could not persist repaired download budget', exc_info=True)
+        self.bookkeeping_loaded = True
+        self.log('CACHE budget loaded: %d request records, %d download records',
+                 len(self.fetch_times), len(self.downloads))
+
+    async def local_working_set(self, keys, points):
+        """Reduce an oversized warm-start footprint, not the durable cache.
+
+        A one-cell halo around the connecting corridor is only a seed set;
+        all excluded cells remain eligible in the ordinary frontier proof.
+        Hysteresis prevents shrinking a search again on the next GPS tick.
+        """
+        provider=getattr(self,'pbf_provider',None)
+        if not provider or not getattr(self,'_pbf_ready',False) or not points:
+            return set(keys)
+        old=getattr(self,'_local_window_anchor',None)
+        car='car' in self.physical_modes()
+        span=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
+        peak=getattr(self,'_local_window_peak_span',None)
+        if peak is None and old is not None:
+            peak=max((distance(a,b) for i,a in enumerate(old) for b in old[i+1:]),default=0.)
+        peak=max(span,peak or 0.) if car and old is not None else span
+        self._local_window_peak_span=peak
+        if old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
+            return set(keys)
+        # Mere translation of the starts is not evidence that a car route
+        # needs fewer tiles. Only a substantial contraction of trip scale
+        # justifies a live trim (half the peak span, at least 3 km shorter).
+        # Cold starts, distant teleports and hard area caps remain separate.
+        if old is not None and car and not (span<=peak/2 and peak-span>=3000.):
+            return set(keys)
+        self._local_window_anchor=tuple(points)
+        seeds={point_tile(p) for p in points}
+        corridor=set(self.local_corridor(points))|seeds
+        window=corridor|{(y+dy,x+dx) for y,x in corridor for dy in (-1,0,1) for dx in (-1,0,1)
+                         if 0<=y+dy<(1<<OSM_ZOOM) and 0<=x+dx<(1<<OSM_ZOOM)}
+        # Keep a broad warm start if its footprint is already proportional
+        # to the current trip. Never shrink an ongoing search merely because
+        # a previous refresh needed additional cells for the certificate.
+        kept=set(keys)&window
+        if len(keys)>=16 and len(kept)*2<=len(keys) and seeds<=kept:
+            # Outside the extract (including border cells), retain the old
+            # online warm start rather than speculate on local data.
+            covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
+            if not all(covered): return set(keys)
+            self._local_window_peak_span=span
+            self.log('TILE LOCAL WINDOW old=%d retained=%d permanent_cache_unchanged=True',len(keys),len(kept))
+            return kept
+        return set(keys)
+
+    async def load_cache(self, points=None):
+        if self.loaded:
+            self.log('CACHE disk load skipped: already attempted; in-memory cache=%s graph=%s', self.cache is not None, self.graph is not None)
+            return
+        self.loaded = True
+        try:
+            await self.load_bookkeeping()
+            self.log('CACHE reading active tile index')
+            cached = await self.store.async_load()
+            if not isinstance(cached, dict):
+                return
+            keys = snapshot_keys(cached)
+            self._saved_active_index = (cached.get('endpoint'), frozenset(keys))
+            if points is not None:
+                seeds = {point_tile(p) for p in points}
+                if not can_reuse_tiles(TileCoverage(frozenset(keys)), seeds):
+                    # Search would discard this distant active footprint.
+                    # Do not decompress its tiles or construct an unused graph.
+                    self.log('CACHE old active region distant from current starts; keep permanent tiles only')
+                    return
+            keys = await self.local_working_set(keys,points)
+            records = await self.read_tiles(keys)
+            if set(records) != keys:
+                self.log('CACHE active snapshot incomplete; rebuild via search')
+                return
+            await self.activate(records)
+            self.tile_progress = {
+                'tiles_required': len(records), 'tiles_cached': len(records),
+                'tiles_missing': 0,
+                'tiles_missing_start': 0,
+                'tiles_expired': sum(time.time() - r['timestamp'] > self.settings['cache_days'] * 86400
+                                     for r in records.values()),
+            }
+            self.log('CACHE graph ready: nodes=%d edges=%d', len(self.graph.nodes), len(self.graph.edges))
+        except (ValueError, KeyError, TypeError, OSError):
+            _LOGGER.warning('Could not load OSM cache; will rebuild it', exc_info=True)
+
+    def make_pbf_provider(self):
+        path=self.settings['pbf_path']
+        source=Path(path) if Path(path).is_absolute() else Path(self.hass.config.path(path))
+        configured=self.settings.get('pbf_index_dir','')
+        if configured:
+            cache_dir=Path(configured)
+        else:
+            try: media=Path('/media').is_dir()
+            except OSError: media=False
+            cache_dir=Path('/media/meetup') if media else Path(self.hass.config.path('meetup_cache'))
+        if not cache_dir.is_absolute(): cache_dir=Path(self.hass.config.path(str(cache_dir)))
+        try: canonical=source.resolve()
+        except (OSError,RuntimeError): canonical=source.absolute()
+        key=sha256(str(canonical).encode()).hexdigest()[:24]
+        return PBFProvider(source,cache_dir/key/'pbf-index-v2.sqlite')
+
+    async def check_pbf_version(self):
+        if getattr(self,'_pbf_provider_pending',False):
+            self.pbf_provider=await self.hass.async_add_executor_job(self.make_pbf_provider)
+            self._pbf_provider_pending=False
+        provider=getattr(self,'pbf_provider',None)
+        if provider is None: return False
+        version=await self.hass.async_add_executor_job(provider.probe)
+        if not version:
+            changed=getattr(self,'_pbf_ready',False)
+            self._pbf_ready=False
+            return changed  # previous complete tiles remain usable
+        changed=version!=getattr(self,'_pbf_version',None)
+        self._pbf_version=version
+        if hasattr(self,'_pbf_task'):
+            if not getattr(self,'_legacy_pbf_cleaned',False):
+                self._legacy_pbf_cleaned=await self.hass.async_add_executor_job(self._remove_legacy_pbf_index)
+            ready=await self.hass.async_add_executor_job(provider.ready)
+            changed=changed or ready!=self._pbf_ready
+            self._pbf_ready=ready
+            if ready and provider.status in ('available','not_checked','building_index','source_changed'):
+                provider.status='ready'
+            task=self._pbf_task
+            if not ready and (task is None or task.done()) and provider.can_prepare():
+                self._pbf_task=self.config_entry.async_create_background_task(
+                    self.hass,self._prepare_pbf_index(),'Build compact OSM index')
+        obsolete={k for k,r in self.active_records.items() if self.obsolete_pbf(r)}
+        if obsolete:
+            self.log('PBF source changed; invalidating %d active tiles',len(obsolete))
+            self.active_records={k:r for k,r in self.active_records.items() if k not in obsolete}
+            self.cache=self.graph=self._coverage=self._profiles_cache=self._open_node_index=None
+            self.last_points=self.last_result=None
+            self.conflict_attempts={}
+        return changed or bool(obsolete)
+
+    def _remove_legacy_pbf_index(self):
+        legacy=self.tile_disk.base/'pbf-index.sqlite'
+        try:
+            legacy.unlink(missing_ok=True);return True
+        except OSError:
+            _LOGGER.warning('Unable to remove obsolete PBF index');return False
+
+    async def _prepare_pbf_index(self):
+        await self.hass.async_add_executor_job(self.pbf_provider.prepare)
+
+    def obsolete_pbf(self,record):
+        version=getattr(self,'_pbf_version',None)
+        return bool(version and record.get('source')=='pbf' and record.get('pbf_version')!=version)
+
+    def osm_endpoints(self):
+        return fallback_endpoints(self.settings['endpoint'],self.settings.get('overpass_fallbacks',''))
+
+    def recent_http_errors(self):
+        """Bounded one-shot notices, independent of the worker's lifetime."""
+        errors=getattr(self,'_http_errors',None)
+        if errors is None:
+            errors=self._http_errors={}
+        now=time.time()
+        for key,notice in tuple(errors.items()):
+            if now>notice[3]:
+                del errors[key]
+        return errors
+
+    def reap_http_task(self):
+        """Release completed tasks without losing tile-specific failures."""
+        task=getattr(self,'_http_task',None)
+        if task is None or not task.done(): return None
+        self._http_task=None
+        if task.cancelled(): return None
+        generation,box,fetched_at,error,deferred,repair=task.result()
+        if generation!=getattr(self,'_http_generation',0): return None
+        key=point_tile(((box[0]+box[2])/2,(box[1]+box[3])/2))
+        errors=self.recent_http_errors()
+        if error:
+            now=time.time()
+            errors.pop(key,None)
+            # Keep a one-shot diagnostic only through the HTTP retry window.
+            # Conflict repair has its own independent per-tile cooldown.
+            errors[key]=(error,deferred,repair,max(now+60,self.next_fetch))
+            while len(errors)>32: errors.pop(next(iter(errors)))
+            if repair and not deferred:
+                self.conflict_attempts[key]=now
+            self.log('TILE background download finished with error: %s',error)
+        else:
+            errors.pop(key,None)
+        return box,fetched_at,error
+
+    def http_in_flight(self):
+        task=getattr(self,'_http_task',None)
+        return task is not None and not task.done()
+
+    async def download_tile(self,b):
+        completed=self.reap_http_task()
+        key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
+        if completed is not None and tuple(b)==completed[0]:
+            _,fetched_at,_=completed
+            if fetched_at is not None:
+                record=await self.hass.async_add_executor_job(self.tile_disk.read,key)
+                if record is not None and record['timestamp']==fetched_at: return record
+        provider=getattr(self,'pbf_provider',None)
+        if provider is not None and not getattr(self,'_prefer_overpass_repair',False):
+            active=getattr(self,'active_records',{})
+            old=active.get(key)
+            if old is None and hasattr(self,'tile_disk'):
+                old=await self.hass.async_add_executor_job(self.tile_disk.read,key)
+            old_stamp=stamp(old['raw'])[0] if old else None
+            timestamp_reader=getattr(provider,'snapshot_timestamp',None)
+            prefer_old=False
+            if old is not None and old.get('source')!='pbf' and old_stamp is not None and timestamp_reader is not None:
+                local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
+                prefer_old=local_stamp is None or local_stamp<old_stamp
+            if not prefer_old:
+                record=await self.hass.async_add_executor_job(provider.tile,b,self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
+                if record is not None:
+                    version=getattr(self,'_pbf_version',None)
+                    if version and record.get('pbf_version')!=version:
+                        raise FetchDeferred('Local PBF changed during refresh; retry next refresh')
+                    new_stamp=stamp(record['raw'])[0]
+                    if old_stamp is None or (new_stamp is not None and new_stamp>=old_stamp):
+                        self.log('TILE generated from local PBF')
+                        self.recent_http_errors().pop(key,None)
+                        return record
+                    prefer_old=True
+            if prefer_old:
+                if key not in active and old is not None and not self.obsolete_pbf(old) and time.time()-old['timestamp']<=self.settings.get('cache_days',DEFAULTS['cache_days'])*86400:
+                    if getattr(self,'_restrict_overpass',False):
+                        raise FetchDeferred('Local tile older than cached Overpass tile; Overpass search area limit reached')
+                    self.recent_http_errors().pop(key,None)
+                    return old
+                self.log('TILE local PBF older than current tile; requesting Overpass')
+        notice=self.recent_http_errors().pop(key,None)
+        if notice is not None:
+            error,deferred,_,_=notice
+            raise (FetchDeferred if deferred else ValueError)(error)
+        if getattr(self,'_recheck_cache_only',False):
+            raise FetchDeferred('GPS changed during refresh; map download deferred to next refresh')
+        if getattr(self,'_restrict_overpass',False):
+            raise FetchDeferred('Local tile unavailable; Overpass search area limit reached')
+        if not getattr(self,'bookkeeping_loaded',True):
+            try: await self.load_bookkeeping()
+            except (OSError,ValueError,TypeError) as exc: raise FetchDeferred('Cannot read persistent Overpass budget') from exc
+        if hasattr(self,'_http_task'):
+            if self._http_task is not None:
+                raise FetchDeferred('Waiting for Overpass tile download')
+            blocked=self.http_blockers(time.time())
+            if blocked:
+                reason=max(blocked,key=blocked.get)
+                raise FetchDeferred({'request_budget':'Daily Overpass request budget reached',
+                                     'download_budget':'Daily Overpass download budget reached',
+                                     'cooldown':'Overpass cooldown active'}[reason])
+            self._http_task=self.config_entry.async_create_background_task(
+                self.hass,self._background_overpass(tuple(b),self._http_generation,
+                    repair=getattr(self,'_repair_request_key',None)==key),'Download OSM tile')
+            raise FetchDeferred('Waiting for Overpass tile download')
+        return await self._download_overpass_pool(b)
+
+    async def _background_overpass(self,b,generation,repair=False):
+        """Network I/O never holds the map maintenance lock; commit a tile only
+        after checking that a clear-cache action has not superseded the request."""
+        fetched_at=None;error=None;deferred=False
+        try:
+            record=await self._download_overpass_pool(b)
+            key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
+            async with self._maintenance_lock:
+                if generation==self._http_generation:
+                    await self.persist_tile(key,record)
+                    fetched_at=record['timestamp']
+                    self._http_persisted=(key,fetched_at,generation)
+                    # Publish the replacement to RAM under the same lock as
+                    # disk commit. The next activate() sees a changed signature
+                    # and rebuilds before routing; never mutate the old graph.
+                    if key in getattr(self,'active_records',{}):
+                        self.active_records[key]=record
+                        if any(key in map(tuple,(self.cache or {}).get(attr,[])) for attr in self.conflict_fields()):
+                            self.conflict_attempts[key]=time.time()
+        except FetchDeferred as exc:
+            error=str(exc);deferred=True
+        except ValueError as exc:
+            error=str(exc)
+        except Exception as exc:
+            _LOGGER.warning('Unexpected background Overpass failure (%s)',type(exc).__name__)
+            error='OSM download failed: unexpected error'
+        finally:
+            if generation==getattr(self,'_http_generation',0):
+                self._http_ready_changed=True
+        # Do not retain potentially megabytes of raw JSON in a finished Task.
+        return generation,b,fetched_at,error,deferred,repair
+
+    async def _download_overpass_pool(self,b):
+        endpoints=self.osm_endpoints()
+        if len(endpoints)==1:
+            return await self._download_overpass(b,endpoints[0])
+        # All providers share the rolling request/byte budget. Each server's
+        # Retry-After and exponential backoff are independent and persistent.
+        retry=getattr(self,'_server_retry',{})
+        self._server_retry=retry
+        now=time.time()
+        if self.http_blockers(now):
+            return await self._download_overpass(b,endpoints[0])  # raises before HTTP
+        last=None
+        attempts=0
+        deadline=time.monotonic()+HTTP_POOL_TIMEOUT
+        for endpoint in endpoints:
+            available,failures=retry.get(endpoint,(0.,0))
+            if available>time.time(): continue
+            remaining_time=deadline-time.monotonic()
+            if attempts>=3 or remaining_time<=1: break
+            attempts+=1
+            self.next_fetch,self.fetch_failures=available,failures
+            previous_times=tuple(self.fetch_times)
+            try:
+                record=await self._download_overpass(b,endpoint,timeout=min(HTTP_FALLBACK_TIMEOUT,remaining_time),persist=False)
+            except FetchDeferred as exc:
+                last=exc
+                break
+            except ValueError as exc:
+                last=exc
+                retry[endpoint]=(self.next_fetch,self.fetch_failures)
+                continue
+            else:
+                retry[endpoint]=(self.next_fetch,self.fetch_failures)
+                # Normal 15 second gap applies to the pool, not just one server.
+                gap=time.time()+15
+                for server in endpoints:
+                    at,n=retry.get(server,(0.,0)); retry[server]=(max(at,gap),n)
+                return record
+            finally:
+                retry[endpoint]=(self.next_fetch,self.fetch_failures)
+                self.next_fetch=min(retry.get(server,(0.,0))[0] for server in endpoints)
+                self.fetch_failures=min(retry.get(server,(0.,0))[1] for server in endpoints)
+                if tuple(self.fetch_times)!=previous_times:
+                    try:
+                        await self.budget_store.async_save({'fetch_times':self.fetch_times,'downloads':self.downloads,
+                            'endpoint':self.settings['endpoint'],'next_fetch':self.next_fetch,'fetch_failures':self.fetch_failures,
+                            'server_retry':{server:list(retry[server]) for server in endpoints if server in retry}})
+                    except OSError:
+                        _LOGGER.warning('Unable to persist Overpass provider retry state',exc_info=True)
+        if last is not None: raise last
+        raise FetchDeferred('All Overpass providers cooling down')
+
+    async def _download_overpass(self, b, endpoint, *, timeout=HTTP_TIMEOUT, persist=True):
+        if not getattr(self, 'bookkeeping_loaded', True):
+            try:
+                await self.load_bookkeeping()
+            except (OSError, ValueError, TypeError) as exc:
+                raise FetchDeferred('Cannot read persistent Overpass budget') from exc
+        now = time.time()
+        area = bbox_area(b)
+        if area > MAX_TILE_AREA_KM2 + .001:
+            raise ValueError(f'Tile area {area:.2f} km² exceeds {MAX_TILE_AREA_KM2:g} km²')
+        self.fetch_times = [t for t in self.fetch_times if now-t < BUDGET_WINDOW_SECONDS]
+        self.downloads = [item for item in self.downloads if now-item[0] < BUDGET_WINDOW_SECONDS]
+        max_requests=self.settings.get('daily_requests',DEFAULTS['daily_requests'])
+        _, remaining = self.budget_remaining(now)
+        max_response=self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB
+        self.log('FETCH budget: requests=%d/%d remaining_bytes=%d cooldown_remaining=%.1fs', len(self.fetch_times), max_requests, remaining, max(0., self.next_fetch-now))
+        blocked = self.http_blockers(now)
+        if blocked:
+            reason = max(blocked, key=blocked.get)
+            raise FetchDeferred({'request_budget': 'Daily Overpass request budget reached',
+                                 'download_budget': 'Daily Overpass download budget reached',
+                                 'cooldown': 'Overpass cooldown active'}[reason])
+        self.log('FETCH prepare: bbox=%r area=%.3f km² limit=%s km²', b, area, self.settings['max_area'])
+        self.fetch_times.append(now)
+        # The worker itself owns the in-flight reservation. next_fetch is
+        # only a real retry/cooldown deadline, never an HTTP timeout marker.
+        retry_after = 0.
+        resp=None
+        body=bytearray()
+        started = time.monotonic()
+        query = osm_query_for(b, timeout=max(1,min(QUERY_TIMEOUT,int(timeout)-5)))
+        try:
+            # Do not dump endpoint query parameters or response headers containing secrets.
+            url = urlsplit(endpoint)
+            self.log('FETCH HTTP POST host=%s timeout=%ss query=%s', url.hostname, timeout, query)
+            async with self.session.post(endpoint, data={'data':query}, headers={'User-Agent':f'HomeAssistant-MeetUp/{VERSION} (personal travel-time routing)'}, timeout=ClientTimeout(total=timeout, connect=min(30 if persist else 15,timeout)), allow_redirects=False) as resp:
+                self.log('FETCH HTTP response: status=%s elapsed=%.3fs', resp.status, time.monotonic()-started)
+                if resp.headers.get('Retry-After'):
+                    retry_after = retry_after_seconds(resp.headers['Retry-After'], time.time())
+                if resp.status != 200:
+                    body.extend(await resp.content.read(2048))
+                    # Server-controlled reason/body may echo credentials or URLs.
+                    raise OSMResponseError(f'Overpass HTTP {resp.status}')
+                chunks = 0
+                async for chunk in resp.content.iter_chunked(65536):
+                    body.extend(chunk)
+                    chunks += 1
+                    if chunks == 1 or chunks % 16 == 0:
+                        self.log('FETCH receiving: chunks=%d bytes=%d elapsed=%.3fs', chunks, len(body), time.monotonic()-started)
+                    if len(body)>max_response:
+                        raise OSMResponseError('Map download exceeds per-response decoded size limit')
+                    if getattr(resp.content,'total_raw_bytes',len(body))>remaining:
+                        raise OSMResponseError('Map download exceeds remaining daily network budget')
+            self.log('FETCH complete: chunks=%d bytes=%d elapsed=%.3fs; parsing in executor', chunks, len(body), time.monotonic()-started)
+            raw = await self.hass.async_add_executor_job(parse_map, body)
+            self.log('FETCH parse complete: elements=%d elapsed=%.3fs', len(raw['elements']), time.monotonic()-started)
+        except asyncio.CancelledError:
+            # Reload/shutdown is not a server failure. Keep a server-supplied
+            # Retry-After if already received, otherwise just the normal gap.
+            self.next_fetch = time.time() + max(15, retry_after)
+            raise
+        except (ClientError, asyncio.TimeoutError, ValueError) as exc:
+            self.log('FETCH failed after %.3fs; type=%s', time.monotonic()-started, type(exc).__name__)
+            self.fetch_failures += 1
+            delay = max(retry_delay(self.fetch_failures), retry_after)
+            self.next_fetch = time.time()+delay
+            self.log('FETCH BACKOFF: failures=%d next_retry_in=%.1fs', self.fetch_failures, delay)
+            # aiohttp exceptions may contain the full request URL including
+            # private endpoint query parameters. Never propagate their text.
+            detail = str(exc) if isinstance(exc, OSMResponseError) else type(exc).__name__
+            raise ValueError(f'OSM download failed: {detail}') from None
+        else:
+            self.fetch_failures = 0
+            self.next_fetch = time.time()+max(15, retry_after)
+        finally:
+            if resp is not None:
+                # aiohttp >=3.13 exposes raw compressed body bytes; older
+                # versions conservatively fall back to decoded body bytes.
+                self.downloads.append([now,getattr(resp.content,'total_raw_bytes',len(body))])
+            if persist:
+                try:
+                    await self.budget_store.async_save({'fetch_times':self.fetch_times, 'downloads':self.downloads, 'endpoint':self.settings['endpoint'], 'next_fetch':self.next_fetch, 'fetch_failures':self.fetch_failures})
+                    self.log('FETCH budget persisted: %d requests, %d bytes', len(self.fetch_times), sum(x[1] for x in self.downloads))
+                except OSError:
+                    _LOGGER.warning('Unable to persist Overpass budget', exc_info=True)
+        return {'bbox':list(b),'timestamp':time.time(),'raw':raw,'source':'overpass'}
+
+    def coverage(self):
+        """Restore exact coverage from the snapshot, not its enclosing bbox."""
+        keys = frozenset(tuple(k) for k in (self.cache or {}).get('tile_keys', []))
+        if not keys:
+            return None
+        if self._coverage is None or self._coverage.keys != keys:
+            self._coverage = TileCoverage(keys)
+        return self._coverage
+
+    def covers(self, points):
+        if not self.cache:
+            return False
+        coverage = self.coverage()
+        return coverage is not None and all(coverage.contains(p) for p in points)
+
+    async def read_tiles(self, keys):
+        """Read active RAM records first, then the permanent tile cache."""
+        records = {k: self.active_records[k] for k in keys if k in self.active_records and not self.obsolete_pbf(self.active_records[k])}
+        missing = set(keys) - records.keys()
+        if missing:
+            records.update(await self.hass.async_add_executor_job(self.tile_disk.read_many, sorted(missing)))
+        return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
+
+    @staticmethod
+    def build_profiles(raw, graph, coverage):
+        profiles={'walking':walking_profile(graph),'car':driving_profile(raw)}
+        nodes={**profiles['walking'].graph.nodes,**profiles['car'].graph.nodes}
+        return profiles,OpenNodeIndex.build(SimpleNamespace(nodes=nodes),coverage)
+
+    async def activate(self, records):
+        """Build an exact sparse-union graph, never a fictitious rectangle."""
+        coverage = TileCoverage(frozenset(records))
+        signature = [[*k, records[k]['timestamp']] for k in sorted(records)]
+        if self.cache and self.cache.get('tile_signature') == signature and self.graph is not None:
+            self.active_records = dict(records)
+            if self._coverage is None or self._coverage.keys != coverage.keys:
+                self._coverage = coverage
+            return
+        merge = partial(merge_records, records, coverage.bbox, self.settings['endpoint'])
+        cache = await self.hass.async_add_executor_job(merge)
+        # Only clean, single-version local records may use append-only
+        # graph construction. from_osm independently checks exact prefixes.
+        versions={r.get('pbf_version') for r in records.values() if r.get('source')=='pbf'}
+        local_clean=(len(versions)==1 and None not in versions and all(r.get('source')=='pbf' for r in records.values())
+                     and not cache.get('tile_conflicts') and not cache.get('tile_missing_refs'))
+        old_versions={r.get('pbf_version') for r in self.active_records.values() if r.get('source')=='pbf'}
+        append=local_clean and versions==old_versions and set(self.active_records)<=set(records)
+        if local_clean:
+            graph=await self.hass.async_add_executor_job(partial(from_osm,cache['raw'],self.graph if append else None,True))
+        else:
+            graph=await self.hass.async_add_executor_job(from_osm,cache['raw'])
+        # In car mode reuse the same merged raw data for both profiles.
+        # A switch from walking to car on an unchanged graph may still need
+        # one lazy build; no raw merged duplicate stays resident afterwards.
+        profiles_cache=None
+        if 'car' in self.physical_modes():
+            profiles,index=await self.hass.async_add_executor_job(self.build_profiles,cache['raw'],graph,coverage)
+            profiles_cache=(graph,profiles,index)
+        # Commit only after all required operations succeeded.
+        # TileDisk owns durable raw data. The active snapshot only needs
+        # source metadata and identifiers after constructing the graph.
+        cache['osm3s']=cache.pop('raw').get('osm3s',{})
+        self.uncertainty_key=None
+        self.uncertainty_result=None
+        self.cache, self.graph = cache, graph
+        self._open_node_index = None
+        self._profiles_cache = profiles_cache
+        self.active_records, self._coverage = dict(records), coverage
+        self.log('TILE MERGE sparse keys=%r area_km2=%.3f nodes=%d edges=%d conflicts=%d',
+                 sorted(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
+        self.log_source_age()
+
+    async def save_active(self):
+        """Persist the index only when its last successful contents change."""
+        if not self.cache or not self.cache.get('tile_keys'):
+            return
+        keys = frozenset(tuple(k) for k in self.cache['tile_keys'])
+        index = (CACHE_SCHEMA, keys)
+        if index == self._saved_active_index:
+            return
+        try:
+            await self.store.async_save({'endpoint': index[0], 'tile_keys': [list(k) for k in sorted(keys)]})
+        except OSError:
+            _LOGGER.warning('Unable to persist active map; individual tiles remain saved', exc_info=True)
+        else:
+            self._saved_active_index = index
+
+    async def search_tiles(self, points, *, members=None):
+        # A single map/traffic scheduler owns the refresh. The traffic loop
+        # yields before each network batch if the map can still improve.
+        self._traffic_map_first=True
+        try:
+            return await self._search_tiles_impl(points,members=members)
+        finally:
+            self._traffic_map_first=False
+            self._map_priority_result=None
+
+    async def local_batch(self, records, keys, limit, count, online_limit=None):
+        """Fill an ordered, bounded set of cells from disk/PBF only.
+
+        Never starts HTTP, never treats a failed extraction as coverage.
+        """
+        provider=self.pbf_provider
+        area=TileCoverage(frozenset(records)).area if records else 0.
+        online_limit=float(self.settings['max_area']) if online_limit is None else online_limit
+        online_area=sum(bbox_area(tile_bbox(k)) for k,r in records.items() if r.get('source')!='pbf')
+        online_only=getattr(self,'_local_online_only',set())
+        choices=list(dict.fromkeys(k for k in keys if k is not None and k not in records))
+        if not choices: return 0
+        # Bound speculative work including disk reads, even for long corridors.
+        choices=choices[:max(32,count*4)]
+        found=await self.read_tiles(choices)
+        mask=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in choices])
+        # Read the source timestamp once, not one PBF extraction per cached
+        # Overpass tile. Unknown local timestamps cannot displace known newer
+        # data. Providers without metadata support retain the post-read check.
+        timestamp_reader=getattr(provider,'snapshot_timestamp',None)
+        timestamp_known=timestamp_reader is not None
+        local_stamp=await self.hass.async_add_executor_job(timestamp_reader) if timestamp_known and any(r.get('source')!='pbf' for r in found.values()) else None
+        added=0
+        started=time.monotonic()
+        for key,covered in zip(choices,mask):
+            extra=bbox_area(tile_bbox(key))
+            if area+extra>limit+1e-8: continue
+            existing=found.get(key)
+            record=existing
+            if existing is None or existing.get('source')!='pbf':
+                old_stamp=stamp(existing['raw'])[0] if existing is not None else None
+                prefer_online=existing is not None and (not covered or key in online_only or
+                    (timestamp_known and old_stamp is not None and (local_stamp is None or local_stamp<old_stamp)))
+                if prefer_online:
+                    online_only.add(key)
+                elif covered:
+                    local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
+                    if local is not None and not self.obsolete_pbf(local):
+                        new_stamp=stamp(local['raw'])[0]
+                        if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
+                            online_only.add(key)
+                        else:
+                            try: await self.persist_tile(key,local)
+                            except ValueError: pass
+                            else: record=local
+                if record is None: continue
+            if record.get('source')!='pbf':
+                if online_area+extra>online_limit+1e-8: continue
+                online_area+=extra
+            records[key]=record
+            area+=extra;added+=1
+            if added>=count: break
+        if added:
+            self.log('TILE LOCAL BATCH added=%d area_km2=%.3f elapsed=%.3fs',added,area,time.monotonic()-started)
+        return added
+
+    @staticmethod
+    def local_corridor(points):
+        """Speculative connecting cells, never used as an exclusion proof."""
+        connected={0};remaining=set(range(1,len(points)));keys=[]
+        while remaining:
+            _,i,j=min((distance(points[i],points[j]),i,j) for i in connected for j in remaining)
+            connected.add(j);remaining.remove(j)
+            try:
+                cells=segment_xyz_tiles(points[i],points[j],OSM_ZOOM)
+            except ValueError: continue
+            a,b=point_tile(points[i]),point_tile(points[j])
+            cells=sorted(((y,x) for _,x,y in cells),key=lambda k:(abs(2*k[0]-a[0]-b[0])+abs(2*k[1]-a[1]-b[1]),k))
+            keys.extend(cells)
+        return list(dict.fromkeys(keys))
+
+    def publish_local_progress(self, result, points, records, limit, online_limit):
+        """Publish one useful static route while local certification continues.
+
+        Only a real refresh has a GPS/mode snapshot and HA listeners. Never
+        commit intermediate data to last_result or the departure reference.
+        """
+        context=getattr(self,'_routing_context',None)
+        notify=getattr(self,'async_update_listeners',None)
+        if ((getattr(self,'data',None) or {}).get('route_available')
+                or not context or not notify or not getattr(self,'_refresh_input',None)
+                or getattr(self,'_mode_snapshot',None) is None
+                or self._mode_snapshot!=self.requested_modes()
+                or getattr(self,'_mode_generation_snapshot',None)!=getattr(self,'_mode_generation',0)
+                or self._traffic_snapshot!=self.requested_traffic()
+                or any(self.physical_traffic()) or any(m!='walking' for m in self.physical_modes())
+                or self.map_conflicting() or not self.gps_ready()):
+            return False
+        groups,speeds=context
+        try:
+            samples=[self.read_position(self.hass.states.get(entity)) for entity in self.trackers]
+            current,accuracy=map(list,zip(*samples))
+        except (ValueError,TypeError,AttributeError,KeyError): return False
+        if self.snapshot_changed(groups.metadata(),current,accuracy):
+            # snapshot_changed expects network data to be marked as such;
+            # group metadata suffices, no stale/unrouted coordinates publish.
+            return False
+        data=self.format_result(result,points,'provisional','Local search continuing')
+        data.update(groups.metadata(),effective_speeds_kmh=[v*3.6 for v in speeds],
+                    stationary_persons=[],fixed_target=False,input_gps_accuracy_m=list(self.gps_accuracy),
+                    search_pending=True,search_exhausted=False,search_area_km2=round(self.coverage().area,3),
+                    search_area_limit_km2=limit,search_online_area_limit_km2=online_limit,
+                    tiles_cached=len(records),tiles_required=len(records)+1,tiles_missing=1,
+                    tiles_missing_start=0,search_strategy='local_batch_corridor',
+                    within_tolerance=False,boundary_checked=False,position_quality=position_quality(self.gps_accuracy),
+                    gps_snapshot_superseded=False)
+        data.update(empty_estimate(groups.accuracy))
+        data['input_gps_accuracy_m']=list(self.gps_accuracy)
+        if result.get('snap_strategy')=='alternative_local': data['bound_scope']+='_selected_snaps'
+        if groups.mode=='grouped_network': data['bound_scope']+='_grouped'
+        for key in ('individual_m','snap_m','snap_clearance_m'):
+            if key in data: data[key]=groups.expand(data[key])
+        data['individual_seconds']=[d/(v/3.6) for d,v in zip(data['individual_m'],self.model_speeds())]
+        data['individual_minutes']=[round(v/60,2) for v in data['individual_seconds']]
+        # Keep all route entities consistent; absolute timestamps still
+        # belong to the final revalidated schedule only.
+        data.update(build_departure_plan(data))
+        self.data=publication_data(data)
+        if hasattr(self,'last_update_success'): self.last_update_success=True
+        notify()
+        self.log('TILE LOCAL provisional route published while search continues')
+        return True
+
+    async def _search_tiles_impl(self, points, *, members=None):
+        """Best-first expansion; at most one successful HTTP tile per refresh.
+
+        Mandatory start cells are loaded first. After each feasible solution,
+        only open sides capable of improving it (or changing GPS snapping)
+        are eligible. Cache hits in that set precede a network request.
+        No-route results expand by the same geometric priorities. A failed
+        download never deletes an active graph or any permanent tile.
+        """
+        members = tuple((i,) for i in range(len(points))) if members is None else members
+        seeds = {point_tile(p) for p in points}
+        previous = self.coverage()
+        # A distant teleport should not spend the active area budget on old
+        # disconnected regions; the permanent disk cache remains intact.
+        reuse=previous and can_reuse_tiles(previous,seeds)
+        keys=set(previous.keys)|seeds if reuse else set(seeds)
+        if previous and not reuse:
+            self._local_window_anchor=self._local_window_peak_span=None
+        # Allow mandatory whole start cells even under a small configured limit;
+        # expansion uses actual area, including all loaded cells.
+        online_limit = max(float(self.settings['max_area']), TileCoverage(frozenset(seeds)).area)
+        provider=getattr(self,'pbf_provider',None)
+        local_ready=bool(provider and getattr(self,'_pbf_ready',False))
+        limit=max(online_limit,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if local_ready else online_limit
+        if local_ready:
+            keys=await self.local_working_set(keys,points)
+        if TileCoverage(frozenset(keys)).area > limit + 1e-8:
+            keys = trim_active_tiles(keys, seeds, points, limit)
+        records = await self.read_tiles(keys)
+        self.log('TILE SEARCH seeds=%r initial=%r cached=%r area_limit=%.3f local_ready=%s modes=%r', sorted(seeds), sorted(keys), sorted(records), limit,local_ready,self.active_modes())
+        attempted = False
+        map_downloaded = False
+        reason = None
+        repair_reason = None
+        result = None
+        checked = False
+        candidates = []
+        eligible = []
+        next_missing = None
+        self._fixed_progress = {}
+        self._snap_recovery = None
+        self.boundary_details = None
+        search_started=time.monotonic()
+        evaluations=0
+        local_batches=0
+        local_tiles_added=0
+        self._local_online_only=set()
+        progress_published=False
+        side_cache={} if local_ready else None
+        failed_index = None
+        snap_failure_reason = None
+        exhausted = False
+        used_graph_priority=False
+        pending = set(seeds) - records.keys()
+        corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
+        for step in range(MAX_SEARCH_STEPS+1):
+            if pending:
+                if local_ready and step<MAX_SEARCH_STEPS:
+                    added=await self.local_batch(records,sorted(pending),limit,LOCAL_BATCH_MAX,online_limit)
+                    if added:
+                        pending-=records.keys();map_downloaded=True
+                        local_batches+=1;local_tiles_added+=added
+                        continue
+                key = min(pending)
+                if attempted or step==MAX_SEARCH_STEPS:
+                    reason = reason or 'Waiting for mandatory start tiles'
+                    break
+                attempted = True
+                try:
+                    record = await self.download_tile(tile_bbox(key))
+                    await self.persist_tile(key, record)
+                    attempted = record.get('source') != 'pbf'
+                    records[key] = record
+                    map_downloaded = True
+                    pending.remove(key)
+                except ValueError as exc:
+                    reason = str(exc)
+                    self.log('TILE SEED deferred key=%r reason=%s', key, exc)
+                    break
+                continue
+            if corridor_pending:
+                corridor_pending=False
+                # A long cold start can skip an expensive solve of two
+                # disconnected seed islands. Never fetch this via HTTP.
+                corridor=self.local_corridor(points)
+                if len(corridor)>=4:
+                    added=await self.local_batch(records,corridor,limit,LOCAL_BATCH_MAX,online_limit)
+                    map_downloaded=map_downloaded or bool(added)
+                    if added: local_batches+=1;local_tiles_added+=added
+            await self.activate(records)
+            evaluations+=1
+            coverage = self.coverage()
+            candidates = await self.hass.async_add_executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self.hass.async_add_executor_job(coverage.candidates, points, self.routing_speeds(points))
+            result, checked = None, False
+            eligible = []
+            self.boundary_details = None
+            self._frontier_scores={}
+            self._map_priority_result=None
+            failed_index = None
+            snap_failure_reason = None
+            self._fixed_progress = {}
+            self._snap_recovery = None
+            # The prior iteration may have failed to snap before expansion.
+            # Re-evaluate its reason with the newly activated graph.
+            reason = repair_reason
+            try:
+                result, checked = await self.run_solver(points, candidates)
+            except SnapError as exc:
+                self.boundary_details = {'graph_skip_reason': 'snap_failed'}
+                failed_index = exc.index
+                snap_failure_reason = str(exc)
+                reason = repair_reason or str(exc)
+                self.log('TILE SNAP failed index=%s; checking nearby missing cells: %s', failed_index, exc)
+            if result is not None and result.get('traffic_snapshot_expired'):
+                reason='Traffic snapshot expired during calculation; continuing next refresh'
+                break
+            # Repair contradictory route data before pursuing detours; older
+            # snapshots can be responsible for a missing connection.
+            now = time.time()
+            repairs = self.recent_conflict_attempts(now)
+            conflict_keys={tuple(k) for attr in self.conflict_fields() for k in self.cache.get(attr,[])}
+            # A finished repair may have been reaped before this calculation,
+            # or during an earlier solver await. Its cooldown is already set;
+            # report the error once even if the repair is no longer eligible.
+            self.reap_http_task()
+            notices=self.recent_http_errors()
+            for key in sorted(conflict_keys & records.keys() & notices.keys()):
+                error,deferred,repair,_=notices[key]
+                if repair and not deferred:
+                    notices.pop(key)
+                    repair_reason=reason=error
+                    attempted=True
+            repairable=[k for k in conflict_keys if k in records and now - repairs.get(k, 0) > CONFLICT_RETRY_SECONDS]
+            if repairable and not attempted and step<MAX_SEARCH_STEPS:
+                def source_priority(k):
+                    t,_=stamp(records[k]['raw'])
+                    return (t if t is not None else float('-inf'),records[k]['timestamp'],k)
+                key=min(repairable,key=source_priority)
+                attempted=True
+                self._prefer_overpass_repair=records[key].get('source')=='pbf'
+                self._repair_request_key=key
+                try:
+                    record=await self.download_tile(tile_bbox(key))
+                    await self.persist_tile(key,record)
+                    attempted = record.get('source') != 'pbf'
+                    records[key]=record
+                    map_downloaded = True
+                    repairs[key]=time.time()
+                    continue
+                except FetchDeferred as exc:
+                    reason=str(exc)
+                except ValueError as exc:
+                    repairs[key]=time.time()
+                    reason=str(exc)
+                finally:
+                    self._prefer_overpass_repair=False
+                    self._repair_request_key=None
+                repair_reason = reason
+                self.log('TILE REPAIR deferred key=%r reason=%s',key,reason)
+            if result and result['within_tolerance']:
+                # Refresh a usable old tile only after boundary search has
+                # finished. No speculative expansion to refresh source age.
+                expired = [k for k,r in records.items() if time.time()-r['timestamp'] > self.settings['cache_days']*86400]
+                if expired and not attempted and step < MAX_SEARCH_STEPS:
+                    key = min(expired, key=lambda k: records[k]['timestamp'])
+                    attempted = True
+                    try:
+                        record = await self.download_tile(tile_bbox(key))
+                        await self.persist_tile(key,record)
+                        attempted = record.get('source') != 'pbf'
+                        records[key] = record
+                        map_downloaded = True
+                    except ValueError as exc:
+                        reason = str(exc)
+                        break
+                    continue
+                reason = reason or ('Waiting for tile maintenance' if expired else None)
+                break
+            recovery = self._snap_recovery
+            sealed = result is None and recovery is not None and recovery.exhausted
+            graph_sealed = result is None and (self.boundary_details or {}).get('graph_no_route', False)
+            priority_result=getattr(self,'_map_priority_result',None) or result
+            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, self.settings['max_snap'], failed_index,
+                                  fixed_progress=self._fixed_progress)
+            # If there is an upper bound, never fetch a cell that cannot
+            # improve it by the requested tolerance, except to certify snaps.
+            if result:
+                ordered = relevant_candidates(ordered, priority_result, self.routing_speeds(points), self.tolerance_seconds())
+            if failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
+                ranked=rank_graph_frontier(ordered,self._frontier_scores,priority_result,self.routing_speeds(points),self.tolerance_seconds(),self._fixed_progress)
+                used_graph_priority=used_graph_priority or bool(ranked)
+                if ranked and _LOGGER.isEnabledFor(logging.DEBUG):
+                    self.log('TILE graph priority (heuristic, not certificate): %r',[(c.key, self._frontier_scores.get(c.key)) for c in ranked[:8]])
+                ordered=ranked
+            online_area=sum(bbox_area(tile_bbox(k)) for k,r in records.items() if r.get('source')!='pbf')
+            potential=[c for c in ordered if c.key is not None and c.key not in records
+                       and coverage.area+bbox_area(tile_bbox(c.key))<=limit+1e-8]
+            if local_ready and potential:
+                boxes=[tile_bbox(c.key) for c in potential]
+                local_coverage=await self.hass.async_add_executor_job(provider.coverage_mask,boxes)
+                eligible=[c for c,box,is_local in zip(potential,boxes,local_coverage)
+                          if (is_local and c.key not in self._local_online_only) or online_area+bbox_area(box)<=online_limit+1e-8]
+            else: eligible=potential
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                self.log('TILE FRONTIER step=%d area=%.3f candidates=%r', step, coverage.area,
+                     [(c.key,round(c.lower_cost,2),tuple(round(x,2) for x in c.clearance_m)) for c in ordered])
+            if not eligible:
+                expired_keys = [k for k,r in records.items() if time.time()-r['timestamp'] > self.settings['cache_days']*86400]
+                if expired_keys and not attempted and step < MAX_SEARCH_STEPS:
+                    key = min(expired_keys, key=lambda k: records[k]['timestamp'])
+                    attempted = True
+                    try:
+                        record = await self.download_tile(tile_bbox(key))
+                        await self.persist_tile(key,record)
+                        attempted = record.get('source') != 'pbf'
+                        records[key] = record
+                        map_downloaded = True
+                    except ValueError as exc:
+                        reason = str(exc)
+                        break
+                    continue
+                if expired_keys or self.repair_pending():
+                    reason = reason or 'Waiting for tile maintenance'
+                    break
+                if provider is not None and getattr(provider,'status','')=='building_index' and not sealed and not graph_sealed and ordered:
+                    reason='Waiting for local PBF index; continuing next refresh'
+                    break
+                exhausted = True
+                reason = repair_reason or ('No common reachable path: closed local snap components; no connecting alternative within snap radius' if sealed else
+                    ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else
+                    (reason if failed_index is not None and not ordered else 'Search area limit or unsupported geographic boundary reached')))
+                break
+            # With no feasible route, obey the best-first order strictly
+            # (equal priorities can use cache first). With an upper bound,
+            # all eligible cached cells can help and cost no API request.
+            first = eligible[0]
+            next_missing = first.key
+            if result:
+                pool = eligible
+            elif failed_index is None:
+                # In a partial fixed-target solve, snap priority still wins
+                # over the route bound when batching equal-ranked cache hits.
+                def snap_needed(c):
+                    return partial_snap_needed(c, self._fixed_progress)
+                pool = [c for c in eligible if snap_needed(c) == snap_needed(first)
+                        and c.lower_cost <= first.lower_cost + 1e-8]
+            else:
+                pool = [first]
+            # Do not let a cache hit override a higher-priority snap repair.
+            if result and not (self.boundary_details or {}).get('snap_covered'):
+                pool = [c for c in eligible if any(d <= o + SAFETY_M for d,o in zip(c.clearance_m,priority_result['snap_m']))] or [first]
+            if step == MAX_SEARCH_STEPS:
+                reason = "Local search step limit reached; continuing next refresh"
+                break
+            if local_ready:
+                if result and not progress_published and not result.get('within_tolerance'):
+                    progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
+                batch_keys=[c.key for c in eligible]
+                if result is None and failed_index is None and not any(partial_snap_needed(c,self._fixed_progress) for c in eligible):
+                    batch_keys=self.local_corridor(points)+batch_keys
+                if failed_index is not None:
+                    batch_count=LOCAL_BATCH_NEAR
+                elif result is None:
+                    batch_count=LOCAL_BATCH_MAX
+                else:
+                    gap=(priority_result or result).get('optimality_gap_seconds',inf)
+                    # The traffic scheduler may request map work using a
+                    # lower witness different from the published ETA. Batch
+                    # according to that witness, not the nominal map gap.
+                    batch_count=LOCAL_BATCH_NEAR if gap<=max(30.,3*self.tolerance_seconds()) else LOCAL_BATCH_MAX
+                added=await self.local_batch(records,batch_keys,limit,batch_count,online_limit)
+                if added:
+                    map_downloaded=True;next_missing=None
+                    local_batches+=1;local_tiles_added+=added
+                    continue
+                # Newly discovered fresher online-only tiles may not fit the
+                # online area cap. Do not re-extract them via the normal path.
+                allowed=[c for c in eligible if c.key not in self._local_online_only
+                         or online_area+bbox_area(tile_bbox(c.key))<=online_limit+1e-8]
+                if not allowed:
+                    exhausted=True;next_missing=None
+                    reason='Search area limit reached for cached Overpass tiles'
+                    break
+                if allowed[0]!=first:
+                    first=allowed[0];next_missing=first.key
+                    pool=[first]
+                else:
+                    pool=[c for c in pool if c in allowed]
+                eligible=allowed
+            found = await self.read_tiles([c.key for c in pool])
+            hits = list(cached_expansions(pool, found, coverage.area, limit))
+            if local_ready:
+                accepted=[];used_online=online_area
+                for candidate in hits:
+                    if found[candidate.key].get('source')!='pbf':
+                        extra=bbox_area(tile_bbox(candidate.key))
+                        if used_online+extra>online_limit+1e-8: continue
+                        used_online+=extra
+                    accepted.append(candidate)
+                hits=accepted
+            if hits:
+                for candidate in hits:
+                    records[candidate.key] = found[candidate.key]
+                    self.log('TILE EXPAND cache hit key=%r priority_bound_s=%.3f', candidate.key, candidate.lower_cost)
+                next_missing = None
+                continue
+            if attempted:
+                reason = reason or 'Waiting for next permitted tile download'
+                break
+            attempted = True
+            key = first.key
+            self.log('TILE EXPAND download key=%r priority_bound_s=%.3f', key, first.lower_cost)
+            self._restrict_overpass=local_ready and online_area+bbox_area(tile_bbox(key))>online_limit+1e-8
+            try:
+                record = await self.download_tile(tile_bbox(key))
+                await self.persist_tile(key,record)
+                attempted = record.get('source') != 'pbf'
+                records[key] = record
+                map_downloaded = True
+                next_missing = None
+            except ValueError as exc:
+                reason = str(exc)
+                self.log('TILE EXPAND deferred key=%r reason=%s', key, exc)
+                break
+            finally:
+                self._restrict_overpass=False
+        # A blocked/area-limited map must not starve traffic indefinitely.
+        # Do not spend traffic quota between ordinary one-tile map steps.
+        if (result is not None and result.get('traffic_reason')=='osm_first'
+                and not result.get('traffic_snapshot_expired')
+                and (exhausted or (not map_downloaded and self.http_blocked(time.time())))):
+            self.log('TRAFFIC scheduler: map blocked, improving provisional route')
+            self._traffic_map_first=False
+            self._map_priority_result=None
+            result,checked=await self.run_solver(points,candidates)
+        # The final iteration is evaluation-only. The graph and tile metadata
+        # describe the same downloaded snapshot; partial seeds remain on disk.
+        active = self.coverage()
+        requested = set(records) | seeds
+        if next_missing is not None and not (result and result.get('within_tolerance')):
+            requested.add(next_missing)
+        # Reuse the actual area-filtered, ranked candidates from the final
+        # evaluated snapshot. Maintenance after certification is not expansion.
+        next_candidate = (eligible[0] if eligible and not exhausted
+                          and not (result and result['within_tolerance']) else None)
+        self.tile_progress = {
+            'tiles_required': len(requested), 'tiles_cached': len(records),
+            'tiles_missing': len(requested - records.keys()),
+            'tiles_missing_start': len(seeds - records.keys()),
+            'tiles_expired': sum(time.time()-r['timestamp'] > self.settings['cache_days']*86400 for r in records.values()),
+            'search_frontier_tiles': len(candidates),
+            'search_area_km2': round(active.area, 3) if active else None,
+            'search_area_limit_km2': round(limit, 3),
+            'search_online_area_limit_km2':round(online_limit,3),
+            'search_next_lower_seconds': min((c.lower_cost for c in candidates), default=None),
+            'search_next_relevant_lower_seconds': next_candidate.lower_cost if next_candidate else None,
+            'fixed_unreachable_sources': physical_unreachable(self._fixed_progress.get('unreachable', ()), members),
+            'snap_failed_sources': physical_unreachable((failed_index,), members) if failed_index is not None else [],
+            'snap_failure_reason': snap_failure_reason,
+            'search_pending': not exhausted and bool(result is None or not result.get('within_tolerance') or any(time.time()-r['timestamp']>self.settings['cache_days']*86400 for r in records.values()) or self.repair_pending()),
+            'search_exhausted': exhausted,
+            'search_strategy': 'local_batch_corridor' if local_batches else ('graph_ranked_frontier' if used_graph_priority else 'ellipse_frontier_best_first'),
+            'local_search_batches':local_batches,'local_search_tiles_added':local_tiles_added,
+            'search_evaluations':evaluations,
+        }
+        recovery = self._snap_recovery
+        if recovery is not None and recovery.isolated:
+            # Metadata is in physical tracker order, including failed routes.
+            original_offsets = sorted((p, recovery.original[i][2])
+                                      for i,group in enumerate(members) for p in group)
+            self.tile_progress.update(snap_isolated_sources=physical_unreachable(recovery.isolated, members),
+                                      snap_recovery_exhausted=recovery.exhausted,
+                                      snap_original_m=[offset for _,offset in original_offsets],
+                                      snap_strategy="alternative_local_unresolved")
+            if recovery.choices is not None and result is not None:
+                changed = tuple(i for i,(a,b) in enumerate(zip(recovery.original,recovery.choices)) if a != b)
+                self.tile_progress.update(snap_strategy="alternative_local",
+                    snap_recovery_sources=physical_unreachable(changed, members))
+        self._snap_recovery = None
+        cache_limit=self.settings.get('cache_max_mib',0)*MIB
+        if cache_limit:
+            protected=set(records)|seeds|(set(active.keys) if active else set())
+            removed=await self.hass.async_add_executor_job(self.tile_disk.prune,cache_limit,protected)
+            self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
+        self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
+        await self.save_active()
+        self.log('TILE SEARCH performance: evaluations=%d batches=%d local_tiles=%d elapsed=%.3fs local=%s',evaluations,local_batches,local_tiles_added,time.monotonic()-search_started,local_ready)
+        self.log('TILE SEARCH complete progress=%r reason=%r', self.tile_progress, reason)
+        return result, checked, reason
+
+    async def persist_tile(self,key,record):
+        if getattr(self,'_http_persisted',None)==(key,record['timestamp'],getattr(self,'_http_generation',0)):
+            return  # already committed by the background HTTP worker
+        try:
+            await self.hass.async_add_executor_job(self.tile_disk.write,key,record)
+            self.log('TILE SAVE key=%r permanent compressed cache',key)
+            if record.get('source')=='pbf':
+                self.recent_http_errors().pop(key,None)
+        except OSError as exc:
+            _LOGGER.warning('Unable to persist tile %r (%s)',key,type(exc).__name__)
+            raise ValueError(f'Cannot persist tile {key}') from None
+
+    async def local_retry_possible(self,points,provider):
+        """Local coverage is a property of cells, not the provider status.
+
+        Include warm-start frontier and existing cells (maintenance), not
+        just seeds: border searches must still be allowed to expand locally.
+        A provider without coverage inspection retains conservative behavior.
+        """
+        covers=getattr(provider,'covers',None)
+        if covers is None: return True
+        seeds={point_tile(p) for p in points}
+        coverage=self.coverage()
+        keys=set(seeds)
+        if coverage and can_reuse_tiles(coverage,seeds):
+            keys.update(coverage.keys)
+            keys.update(side.neighbor for side in coverage.frontier if side.neighbor is not None)
+        boxes=[tile_bbox(k) for k in sorted(keys)]
+        return await self.hass.async_add_executor_job(lambda: any(covers(b) for b in boxes))
+
+    def recent_conflict_attempts(self, now):
+        """Retain cooldowns across regions, but discard expired entries."""
+        attempts = self.conflict_attempts
+        for key in tuple(attempts):
+            if now - attempts[key] > CONFLICT_RETRY_SECONDS:
+                del attempts[key]
+        return attempts
+
+    def repair_pending(self, now=None):
+        """A known conflict is work only when its repair cooldown has elapsed."""
+        now = time.time() if now is None else now
+        attempts = self.recent_conflict_attempts(now)
+        return bool(self.cache and any(
+            now - attempts.get(tuple(k), 0) > CONFLICT_RETRY_SECONDS
+            for attr in self.conflict_fields()
+            for k in self.cache.get(attr, [])))
+
+    def budget_remaining(self, now):
+        """Same rolling limits for HTTP, diagnostics and calculation reuse."""
+        requests = self.settings.get('daily_requests', DEFAULTS['daily_requests'])
+        used = sum(now - t < BUDGET_WINDOW_SECONDS for t in getattr(self, 'fetch_times', []))
+        capacity = self.settings.get('daily_mib', DEFAULTS['daily_mib']) * MIB
+        downloaded = sum(size for t, size in getattr(self, 'downloads', []) if now - t < BUDGET_WINDOW_SECONDS)
+        return max(0, requests - used), max(0, capacity - downloaded)
+
+    def http_blockers(self, now):
+        """Absolute release times for all active rolling-budget constraints.
+
+        All constraints must clear. Byte headroom permits an attempt, but
+        the unknown size of the next tile may still exceed that headroom.
+        """
+        blockers = {}
+        limit = self.settings.get('daily_requests', DEFAULTS['daily_requests'])
+        times = sorted(t for t in getattr(self, 'fetch_times', [])
+                       if now - t < BUDGET_WINDOW_SECONDS)
+        if len(times) >= limit:
+            blockers['request_budget'] = times[len(times) - limit] + BUDGET_WINDOW_SECONDS
+        capacity = self.settings.get('daily_mib', DEFAULTS['daily_mib']) * MIB
+        downloads = sorted((t, size) for t, size in getattr(self, 'downloads', [])
+                           if now - t < BUDGET_WINDOW_SECONDS)
+        used = sum(size for _, size in downloads)
+        if used >= capacity:
+            for t, size in downloads:
+                used -= size
+                if used < capacity:
+                    blockers['download_budget'] = t + BUDGET_WINDOW_SECONDS
+                    break
+        if self.next_fetch > now:
+            blockers['cooldown'] = self.next_fetch
+        return blockers
+
+    def http_blocked(self, now):
+        requests, remaining = self.budget_remaining(now)
+        return now < self.next_fetch or requests <= 0 or remaining <= 0
+
+    def map_metadata(self):
+        now=time.time()
+        requests, remaining = self.budget_remaining(now)
+        blockers = self.http_blockers(now) if requests <= 0 or remaining <= 0 or self.next_fetch > now else {}
+        reason = max(blockers, key=blockers.get) if blockers else None
+        sources=list(getattr(self,'active_records',{}).values())
+        provider=getattr(self,'pbf_provider',None)
+        budget={'osm_pbf_status':getattr(provider,'status','not_checked') if provider is not None or getattr(self,'_pbf_provider_pending',False) else 'disabled',
+                'overpass_download_pending':self.http_in_flight(),
+                'osm_pbf_tiles':sum(r.get('source')=='pbf' for r in sources),
+                'osm_overpass_tiles':sum(r.get('source')!='pbf' for r in sources),
+                'overpass_budget_limit_requests':self.settings.get('daily_requests', DEFAULTS['daily_requests']),
+                'overpass_budget_limit_bytes':self.settings.get('daily_mib', DEFAULTS['daily_mib'])*MIB,
+                'overpass_budget_remaining_requests':requests,
+                'overpass_budget_remaining_bytes':remaining,
+                'fetch_failures':getattr(self,'fetch_failures',0),
+                'overpass_next_fetch_at':datetime.fromtimestamp(blockers[reason],timezone.utc).isoformat() if reason else None,
+                'overpass_block_reason':reason, 'overpass_block_reasons':list(blockers)}
+        if not getattr(self, 'bookkeeping_loaded', True):
+            budget = {key: value if key.startswith('osm_') else None for key,value in budget.items()}
+        if not self.cache:
+            return {**self.tile_progress, **self.tile_stats, **budget, 'map_cache_expired': None}
+        age=round(max(0.,now-self.cache['timestamp'])/3600,0)
+        return {'map_fetched_at':datetime.fromtimestamp(self.cache['timestamp'],timezone.utc).isoformat(),**budget,'cache_age_hours':age,'map_age_hours':age,'map_cache_expired':now-self.cache['timestamp']>self.settings['cache_days']*86400,**source_metadata({'osm3s':self.cache.get('osm3s',{})},now,self.settings['cache_days']),**{k:self.cache[k] for k in ('tile_count','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs','tile_duplicates','tile_snapshot_mixed','osm_data_newest_timestamp') if k in self.cache},**self.tile_progress,**self.tile_stats}
+
+    def log_source_age(self):
+        meta=self.map_metadata()
+        self.log('OSM DATA freshness: %r', {k:v for k,v in meta.items() if not k.startswith('tile_cache_')})
+        if meta.get('osm_data_status') != 'fresh':
+            _LOGGER.warning('OSM database timestamp is %s: %s (age hours=%s); cached routes may be outdated',meta.get('osm_data_status'),meta.get('osm_data_timestamp'),meta.get('osm_data_age_hours'))
+
+    def format_result(self, result, points, status, reason=None):
+        data = {'status':status, 'reason':reason, 'trackers':self.trackers, **self.speed_metadata()}
+        data.update(self.map_metadata())
+        data.update(self.gps_metadata())
+        details = self.boundary_details or {}
+        profiles=getattr(self,'_profiles_cache',None)
+        if 'car' in self.physical_modes():
+            data['car_model']='osm_static_estimate'
+            if profiles and profiles[0] is self.graph:
+                data['car_unsupported_restrictions']=profiles[1]['car'].unsupported
+        if 'graph_skip_reason' in details or 'graph_checked' in details:
+            data.update(boundary_method='geometric_and_graph' if details.get('graph_checked') else 'geometric',
+                        boundary_graph_checked=details.get('graph_checked', False),
+                        boundary_graph_skip_reason=details.get('graph_skip_reason'),
+                        boundary_graph_nodes=details.get('graph_nodes'),
+                        boundary_graph_lower_seconds=details.get('graph_lower_seconds'),
+                        boundary_graph_source_lower_seconds=details.get('graph_source_bounds'),
+                        boundary_graph_snap_radius_covered=details.get('graph_snap_radius_covered'),
+                        boundary_geometric_lower_seconds=details.get('geometric_escape_lower_seconds'),
+                        boundary_graph_infinite=details.get('graph_lower_seconds') == inf,
+                        boundary_graph_decisive=details.get('graph_decisive', False),
+                        boundary_graph_avoids_expansion=details.get('graph_avoids_expansion', False),
+                        boundary_graph_no_route=details.get('graph_no_route', False))
+        if result is not None:
+            data.update(result)
+            # Search progress already carries physical-order diagnostics;
+            # the solver carries effective-source order. Convert only the
+            # solver's own value, never expand progress a second time.
+            if result.get('snap_original_m') is not None:
+                context = getattr(self, '_routing_context', None)
+                data['snap_original_m'] = (context[0].expand(result['snap_original_m'])
+                                           if context else list(result['snap_original_m']))
+            data['minutes'] = round(result['travel_seconds']/60, 2)
+            data['individual_minutes'] = [round(t/60, 2) for t in result['individual_seconds']]
+            data['bbox'] = self.cache['bbox']
+            details=self.boundary_details or {}
+            checked=details.get('checked',False)
+            data['boundary_checked'] = checked
+            data['boundary_escape_lower_seconds'] = details.get('escape_lower_seconds')
+            data['snap_covered'] = details.get('snap_covered', False)
+            if data['snap_covered'] and 'fixed_individual_lower_seconds' in details:
+                # Effective-source order, as in routing_groups. Noncritical
+                # routes need not be individually certified for minimax.
+                data['fixed_individual_lower_seconds'] = list(details['fixed_individual_lower_seconds'])
+            if 'snap_clearance_m' in details:
+                data['snap_clearance_m'] = details['snap_clearance_m']
+            upper=result['travel_seconds']
+            lower=result['lower_bound_seconds']
+            data['upper_bound_seconds']=upper
+            data['optimization_tolerance_seconds']=self.settings['optimization_tolerance']
+            data['bound_scope']='osm_merged_tile_model' if self.cache.get('tile_snapshot_mixed') else 'osm_snapshot_model'
+            self.log('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
+        return data
+
+    async def force_recalculate(self):
+        """Ignore movement reuse, but never bypass network cooldown/budget."""
+        async with self._maintenance_lock:
+            self.last_points=None
+            self.last_accuracy=None
+            self._schedule_snapshot=None
+        await self.async_request_refresh()
+
+    async def clear_cached_maps(self):
+        """Explicit user action; preserve the request budget across clearing."""
+        async with self._maintenance_lock:
+            self._http_generation=getattr(self,'_http_generation',0)+1
+            await self.hass.async_add_executor_job(self.tile_disk.clear)
+            try:
+                await self.store.async_remove()
+            finally:
+                self.cache=self.graph=self._coverage=None
+                self._open_node_index=None
+                self._profiles_cache=None
+                self._traffic_matcher=None
+                self._traffic_expiry=None
+                self.active_records={}
+                self._saved_active_index=None
+                self.conflict_attempts={}
+                self._http_errors={}
+                self.uncertainty_key=self.uncertainty_result=None
+                self.last_points=self.last_accuracy=self.last_result=None
+                self._schedule_snapshot=None
+                self.tile_progress={}
+                self._routing_context=None
+                self._local_window_anchor=self._local_window_peak_span=None
+                self._fixed_progress={}
+                self._snap_recovery=None
+                self.boundary_details=None
+                self.tile_stats=await self.hass.async_add_executor_job(self.tile_disk.stats)
+        await self.async_request_refresh()
+
+    async def _async_update_data(self):
+        async with self._maintenance_lock:
+            # Freeze the modes for every awaited step of this calculation.
+            self._mode_snapshot = self.requested_modes()
+            self._mode_generation_snapshot = getattr(self, "_mode_generation", 0)
+            self._traffic_snapshot = self.requested_traffic()
+            self._traffic_run = None
+            if getattr(self,"traffic_client",None):
+                if any(self._traffic_snapshot):
+                    self._traffic_run=Run.for_refresh(self.traffic_client,self.settings)
+                else: self.traffic_client.purge()
+            if ((getattr(self, 'data', None) or {}).get('mode_change_pending') or
+                    tuple((self.last_result or {}).get('travel_modes', ())) != self._mode_snapshot or
+                    tuple((self.last_result or {}).get('traffic_enabled', (False,)*len(self._mode_snapshot))) != self._traffic_snapshot):
+                self.last_points = self.last_accuracy = None
+                self._schedule_snapshot = None
+                self.uncertainty_key = self.uncertainty_result = None
+            try:
+                return await self._refresh_locked()
+            finally:
+                self._mode_snapshot = None
+                self._mode_generation_snapshot = None
+                self._traffic_snapshot = None
+                self._traffic_run = None
+
+    async def _refresh_locked(self):
+        self.run_number += 1
+        start = time.monotonic()
+        self.log('BEGIN refresh')
+        try:
+            raw = await self._calculate_checked()
+            if (getattr(self, '_mode_snapshot', None) is not None and
+                    (self._mode_snapshot != self.requested_modes() or self._traffic_snapshot != self.requested_traffic()
+                     or getattr(self, "_mode_generation_snapshot", None) != getattr(self, "_mode_generation", 0))):
+                # The pending mode change will run another refresh. Never
+                # publish a route calculated using a superseded mode.
+                self._mode_snapshot = None
+                self._traffic_snapshot = None
+                self.invalidate_snapshot('initializing', 'Travel mode changed; recalculating')
+                self._schedule_snapshot = None
+                return self.pending_mode_data()
+            if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=time.monotonic() and raw.get('car_model')=='osm_traffic_estimate':
+                # Finish and publish the pinned snapshot. The next calculation
+                # starts with fresh entries only; never invalidate a good route.
+                run=getattr(self,'_traffic_run',None)
+                count=max(1,sum(t<=time.monotonic() for t in getattr(run,'used_expiries',())))
+                meta=dict(traffic_snapshot_expired=True,traffic_pending=True,traffic_reason='snapshot_expired',traffic_verified=False,traffic_expired_tiles=count)
+                raw={**raw,**meta}
+                if self.last_result is not None: self.last_result.update(meta)
+                self.log('TRAFFIC snapshot expired before publication; keeping result and scheduling next refresh')
+            # Use the last calculated (not jittering live) source positions.
+            snapshot = (tuple(map(tuple, self.last_points or ())), raw.get('latitude'),
+                        raw.get('longitude'), tuple(tuple(g) for g in raw.get('routing_groups', ())), tuple(raw.get('travel_modes',())))
+            data = add_schedule(raw, datetime.now(timezone.utc),
+                                getattr(self, '_schedule_snapshot', None), snapshot=snapshot)
+            self._schedule_snapshot = ({'individual_seconds': tuple(data['individual_seconds']),
+                'speeds_kmh': tuple(data['speeds_kmh']), 'snapshot': snapshot,
+                'schedule_reference_timestamp': data['schedule_reference_timestamp']}
+                if 'schedule_reference_timestamp' in data else None)
+            data = publication_data(data)
+            self.log('END refresh: elapsed=%.3fs status=%s mode=%s sources=%s travel_s=%s gps_age=%s quality=%s pending=%s reason=%r', time.monotonic()-start, data.get('status'), data.get('calculation_mode'), data.get('effective_person_count'), data.get('travel_seconds'), data.get('gps_age_status'), data.get('position_quality'), data.get('search_pending'), data.get('reason'))
+            self.detail('RESULT data=%r', data)
+            return data
+        except asyncio.CancelledError:
+            self.log('END refresh cancelled after %.3fs', time.monotonic()-start)
+            raise
+        except Exception:
+            _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs', self.entry_tag, self.run_number, time.monotonic()-start)
+            raise
+
+    def invalidate_snapshot(self, status, reason):
+        """Discard a superseded plan, retaining durable maps and HTTP budget."""
+        self.last_points = self.last_accuracy = self.last_result = None
+        self.uncertainty_key = self.uncertainty_result = None
+        self.reset_search_progress()
+        return {**self.format_result(None, None, status, reason),
+                'osm_data_status': 'not_required'}
+
+    def snapshot_changed(self, data, points, accuracy):
+        original, original_accuracy = self._refresh_input
+        if (len(points) != len(original) or tuple(accuracy) != original_accuracy):
+            return True
+        if tuple(points) == original:
+            return False  # the first calculation already checked this exact snapshot
+        # Include the actual last calculated positions when reusing a result.
+        for baseline in (original, self.last_points):
+            if baseline is not None and (len(points) != len(baseline) or any(
+                    distance(a, b) > self.settings['movement'] for a, b in zip(points, baseline))):
+                return True
+        speeds = self.model_speeds()
+        _, groups = self.make_groups(points, accuracy, speeds)
+        if groups is None:
+            return data.get('status') != 'stationary_conflict'
+        if data.get('status') == 'stationary_conflict':
+            return True
+        members = data.get('routing_groups')
+        if members is not None and groups.metadata()['routing_groups'] != members:
+            return True
+        if groups.mode != 'co_located':
+            try:
+                validate_points(groups.points)
+            except ValueError:
+                return data.get('osm_data_status') != 'not_required'
+            return data.get('osm_data_status') == 'not_required'
+        return False
+
+    async def _calculate_checked(self):
+        """Revalidate GPS after awaited work; at most one cache-only retry."""
+        self._uncertainty_elapsed = 0.
+        published_previous = self.last_result
+        try:
+            for attempt in range(2):
+                self._refresh_input = None
+                self._recheck_cache_only = bool(attempt)
+                data = await self._calculate()
+                if self._refresh_input is None:
+                    return {**data, 'position_quality': 'unknown'}
+                # Save metadata before positions() replaces the GPS sample.
+                calculated_gps = self.gps_metadata()
+                calculated_accuracy = tuple(self.last_accuracy if self.last_accuracy is not None
+                                            else self._refresh_input[1])
+                try:
+                    self._quiet_gps_read = True
+                    points = self.positions()
+                except ValueError as exc:
+                    self.log('GPS invalid at publication: %s', exc)
+                    return {**self.invalidate_snapshot('waiting_for_gps', str(exc)),
+                            **self.gps_readiness(), 'position_quality': 'unknown'}
+                finally:
+                    self._quiet_gps_read = False
+                # For a large graph or an alternate snap the sensitivity
+                # calculation is intentionally unavailable. An accuracy-only
+                # update with unchanged grouping does not change nominal
+                # routing; check the same movement/group guards, then update
+                # the accuracy metadata without another whole map search.
+                original,old_accuracy=self._refresh_input
+                if (getattr(self,'_pbf_ready',False) and tuple(self.gps_accuracy)!=old_accuracy
+                        and data.get('uncertainty_status') in ('graph_too_large','alternative_snap')
+                        and data.get('calculation_mode') in ('network','grouped_network')
+                        and not any(self.physical_traffic()) and all(m=='walking' for m in self.physical_modes())
+                        and data.get('individual_seconds') is not None):
+                    self._refresh_input=(original,tuple(self.gps_accuracy))
+                    _,new_groups=self.make_groups(points,self.gps_accuracy,self.model_speeds())
+                    if (new_groups is not None and new_groups.mode==data['calculation_mode']
+                            and new_groups.metadata()['routing_groups']==data.get('routing_groups')
+                            and not self.snapshot_changed(data,points,self.gps_accuracy)):
+                        data.update(input_gps_accuracy_m=list(self.gps_accuracy),effective_gps_accuracy_m=list(new_groups.accuracy))
+                        self.last_accuracy=list(self.gps_accuracy)
+                        self.log('GPS accuracy updated without nominal routing retry')
+                    else:
+                        self._refresh_input=(original,old_accuracy)
+                if not self.snapshot_changed(data, points, self.gps_accuracy):
+                    quality = position_quality(self.gps_accuracy)
+                    meta = {**self.gps_metadata(), 'position_quality': quality, 'gps_snapshot_superseded': False}
+                    # Do not lose the fresh timestamps on the next reuse.
+                    if self.last_result is data:
+                        self.last_result.update(meta)
+                    return {**data, **meta}
+                self.detail('GPS recheck changed: points=%r accuracy=%r', points, self.gps_accuracy)
+                if attempt and plan_inputs(data) is not None:
+                    # A bounded retry is still useful while trackers move.
+                    # Preserve its actual baseline, grouping and certificate;
+                    # never claim that the latest (unrouted) GPS fix was used.
+                    quality = position_quality(calculated_accuracy)
+                    meta = {**calculated_gps, 'position_quality': quality, 'gps_snapshot_superseded': True}
+                    self.last_result = {**data, **meta}
+                    self.log('GPS snapshot changed again; publishing last valid route and retrying next refresh')
+                    return self.last_result
+                self.log('GPS snapshot changed during calculation; %s', 'cache-only retry' if not attempt else 'no valid retry route')
+                self.last_points = self.last_accuracy = None
+                # An unpublished, superseded plan must not become the next
+                # preferred point or the source of grouping hysteresis.
+                self.last_result = published_previous
+            return {**self.invalidate_snapshot('not_available', 'GPS changed during both calculation attempts; retrying next refresh'),
+                    'position_quality': 'unknown'}
+        finally:
+            self._refresh_input = None
+            self._recheck_cache_only = False
+            self._uncertainty_elapsed = 0.
+
+    async def check_boundary(self, points, result, candidates=None, *, graph_bounds=None):
+        self.boundary_details = None
+        coverage = self.coverage()
+        if coverage is None:
+            raise ValueError('No active tile coverage')
+        speeds = self.routing_speeds(points)
+        if candidates is None:
+            candidates = await self.hass.async_add_executor_job(coverage.candidates, points, speeds)
+        graph_bounds = graph_bounds or {'skip_reason': 'not_evaluated'}
+        self._frontier_scores=graph_bounds.get('frontier_scores',{})
+        graph_checked = 'source_bounds' in graph_bounds
+        diagnostics = dict(graph_checked=graph_checked,
+                           graph_skip_reason=graph_bounds.get('skip_reason'),
+                           graph_nodes=graph_bounds.get('nodes'),
+                           graph_lower_seconds=graph_bounds.get('lower_seconds'),
+                           graph_source_bounds=graph_bounds.get('source_bounds'),
+                           graph_snap_radius_covered=(all(d > self.settings['max_snap'] + SAFETY_M
+                                                         for d in graph_bounds['snap_clearance_m']) if graph_checked else None),
+                           geometric_escape_lower_seconds=min((c.lower_cost for c in candidates), default=inf))
+        if result is None:
+            # Nearest-snap proof alone is insufficient for abandoning the
+            # radius-based recovery policy. Require the entire snap domain.
+            no_route = (graph_checked and diagnostics['graph_snap_radius_covered']
+                        and (graph_bounds['lower_seconds'] == inf or graph_bounds.get('fixed_unreachable_sealed',False)))
+            recovery = getattr(self, '_snap_recovery', None)
+            decisive = no_route and not (recovery and recovery.exhausted)
+            self.boundary_details = dict(diagnostics, graph_no_route=no_route,
+                                         graph_decisive=decisive, graph_avoids_expansion=decisive)
+            self.log('BOUNDARY no feasible result: %r', self.boundary_details)
+            return False
+        geometric = await self.hass.async_add_executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds))
+        detail = geometric
+        if graph_checked:
+            detail = await self.hass.async_add_executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds, graph_bounds=graph_bounds))
+        # Detect both exact certification and tolerance-based early stopping.
+        old = select_time_result(result, points, geometric, self.tolerance_seconds(), speeds)
+        new = select_time_result(result, points, detail, self.tolerance_seconds(), speeds)
+        avoids_expansion = graph_checked and new['within_tolerance'] and not old['within_tolerance']
+        decisive = graph_checked and ((detail['checked'] and not geometric['checked']) or avoids_expansion)
+        self.boundary_details = dict(detail, **diagnostics, graph_decisive=decisive,
+                                     graph_avoids_expansion=avoids_expansion)
+        self.log('BOUNDARY %s: upper_s=%.3f details=%r', 'geometric_and_graph' if graph_checked else 'ellipse', result['travel_seconds'], self.boundary_details)
+        return detail['checked']
+
+    def requested_modes(self):
+        count = person_count(self.settings)
+        return tuple('car' if car else 'stationary' if stationary else 'walking'
+                     for car, stationary in zip(getattr(self, 'car_modes', [False]*count),
+                                                getattr(self, 'stationary_modes', [False]*count)))
+
+    def physical_modes(self):
+        return getattr(self, '_mode_snapshot', None) or self.requested_modes()
+
+    def model_speeds(self):
+        # Car cap is a GLOBAL model bound, never the actual driving speed.
+        return tuple(CAR_CAP_KMH if mode=='car' else 0. if mode=='stationary' else speed
+                     for mode,speed in zip(self.physical_modes(),configured_speeds(self.settings)))
+
+    def make_groups(self, points, accuracy, speeds):
+        prior=self.previous_groups()
+        proximity=group_positions(points,accuracy,prior,identities=self.trackers)
+        groups=anchor_groups(points,accuracy,proximity,speeds,prior,identities=self.trackers)
+        # Different profiles cannot share a single effective routed start.
+        # Retain the map-free all-together case and a common stationary anchor.
+        if groups is not None and groups.mode!='co_located' and 'car' in self.physical_modes():
+            members=[]; ps=[]; radii=[]
+            for p,a,g in zip(groups.points,groups.accuracy,groups.members):
+                if all(speeds[i]==0 for i in g):
+                    members.append(g); ps.append(p); radii.append(a)
+                else:
+                    for i in g:
+                        members.append((i,)); ps.append(tuple(points[i])); radii.append(accuracy[i])
+            order=sorted(range(len(members)),key=lambda i:members[i][0])
+            groups=Groups(tuple(ps[i] for i in order),tuple(radii[i] for i in order),tuple(members[i] for i in order),groups.diameter_m)
+        return proximity,groups
+
+    def active_modes(self):
+        physical=self.physical_modes()
+        context=getattr(self,'_routing_context',None)
+        return tuple(physical[g[0]] for g in context[0].members) if context else physical
+
+    def requested_traffic(self):
+        modes=self.requested_modes()
+        return tuple(m=='car' and t for m,t in zip(modes,getattr(self,'traffic_modes',[False]*len(modes))))
+
+    def physical_traffic(self):
+        snapshot=getattr(self,'_traffic_snapshot',None)
+        return self.requested_traffic() if snapshot is None else snapshot
+
+    def active_traffic(self):
+        physical=self.physical_traffic()
+        context=getattr(self,'_routing_context',None)
+        active=tuple(physical[g[0]] for g in context[0].members) if context else physical
+        return frozenset(i for i,v in enumerate(active) if v)
+
+    def pending_mode_data(self):
+        """A presentation-only payload, independent of an in-flight snapshot."""
+        modes = self.requested_modes()
+        return {'status': 'initializing', 'reason': 'Travel mode changed; recalculating',
+                'mode_change_pending': True, 'route_available': False,
+                'person_count': len(modes), 'travel_modes': list(modes),
+                'traffic_enabled': list(self.requested_traffic()),
+                'traffic_status': 'pending' if any(self.requested_traffic()) else 'disabled',
+                'stationary_persons': [i+1 for i,m in enumerate(modes) if m == 'stationary'],
+                'speeds_kmh': [0 if m == 'stationary' else CAR_CAP_KMH if m == 'car' else v
+                               for m,v in zip(modes,configured_speeds(self.settings))]}
+
+    @callback
+    def _mode_changed(self):
+        self._mode_generation += 1
+        if self._mode_started:
+            # Publish synchronously on the event loop, without resetting the
+            # HA refresh interval or touching worker-thread solver inputs.
+            self.data = self.pending_mode_data()
+            notify = getattr(self, 'async_update_listeners', None)
+            if notify is not None:
+                notify()
+        for listener in tuple(self._mode_listeners):
+            listener()
+        if self._mode_started:
+            self._queue_mode_refresh()
+
+    @callback
+    def set_traffic(self,index,enabled,*,restore=False):
+        if not hasattr(self,'traffic_modes'): self.traffic_modes=[False]*len(self.requested_modes());self._traffic_explicit=set()
+        if restore and index in self._traffic_explicit: return
+        if not restore:
+            self._traffic_explicit.add(index)
+            if enabled and self.requested_modes()[index]!='car': return
+        if self.traffic_modes[index]==bool(enabled): return
+        self.traffic_modes[index]=bool(enabled)
+        self._mode_changed()
+
+    def conflict_fields(self):
+        fields=('tile_conflict_keys','tile_missing_ref_keys')
+        return fields+('tile_car_conflict_keys','tile_car_missing_ref_keys') if 'car' in self.physical_modes() else fields
+
+    def map_conflicting(self, data=None):
+        data=(self.cache or {}) if data is None else data
+        return bool(data.get('tile_conflicts') or data.get('tile_missing_refs') or
+                    ('car' in self.physical_modes() and (data.get('tile_car_conflicts') or data.get('tile_car_missing_refs'))))
+
+    @callback
+    def add_mode_listener(self, listener):
+        self._mode_listeners.add(listener)
+        return lambda: self._mode_listeners.discard(listener)
+
+    @callback
+    def _select_mode(self, index, mode):
+        if self.requested_modes()[index] == mode:
+            return
+        self.car_modes[index] = mode == 'car'
+        self.stationary_modes[index] = mode == 'stationary'
+        self._mode_changed()
+
+    @callback
+    def restore_mode(self, index, mode, state):
+        # Restore the pair independent of entity registration order. In the
+        # event of inconsistent restored states, Stationary wins over Car.
+        if index in self._explicit_modes:
+            return
+        values = self._restored_modes.setdefault(index, {})
+        values[mode] = state
+        stationary = values.get('stationary')
+        car = values.get('car')
+        selected = ('stationary' if stationary is True else 'car' if car is True
+                    else 'stationary' if stationary is None and self._mode_defaults[index] else 'walking')
+        self._select_mode(index, selected)
+
+    @callback
+    def set_mode(self, index, mode, enabled):
+        if mode not in ('car', 'stationary'):
+            raise ValueError('Invalid travel mode')
+        self._explicit_modes.add(index)
+        current = self.requested_modes()[index]
+        self._select_mode(index, mode if enabled else 'walking' if current == mode else current)
+
+    @callback
+    def _queue_mode_refresh(self):
+        if self._mode_refresh_task is None or self._mode_refresh_task.done():
+            self._mode_refresh_task = self.config_entry.async_create_background_task(
+                self.hass, self._refresh_modes(), 'travel mode changed')
+
+    async def _refresh_modes(self):
+        # Coalesce rapid changes without mutating the in-flight solver inputs.
+        # A change during a refresh requires another pass, even if no GPS moved.
+        while True:
+            generation = self._mode_generation
+            await self.async_refresh()
+            if generation == self._mode_generation:
+                return
+
+    def speed_metadata(self):
+        speeds = self.model_speeds()
+        out={'person_count': len(speeds), 'speeds_kmh': list(speeds)}
+        if hasattr(self,'car_modes'):
+            out.update(travel_modes=list(self.physical_modes()), walking_speeds_kmh=list(configured_speeds(self.settings)),
+                       car_speed_cap_kmh=CAR_CAP_KMH, osm_tile_zoom=OSM_ZOOM, speed_semantics='walking_constant_or_car_upper_bound',
+                       traffic_status='disabled', snap_connector_model='mapped_obstacle_filter')
+            if any(self.physical_traffic()):
+                out.update(traffic_enabled=list(self.physical_traffic()),traffic_status='pending')
+            elif hasattr(self,'traffic_modes'):
+                out['traffic_enabled']=list(self.physical_traffic())
+        return out
+
+    async def run_mixed_solver(self, points, candidates=None):
+        self._traffic_meta={};self._traffic_expiry=None
+        speeds=self.routing_speeds(points); modes=self.active_modes(); coverage=self.coverage()
+        cached=getattr(self,'_profiles_cache',None)
+        if cached is None or cached[0] is not self.graph:
+            def build():
+                raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
+                return self.build_profiles(raw,self.graph,coverage)
+            profiles,index=await self.hass.async_add_executor_job(build)
+            self._profiles_cache=(self.graph,profiles,index)
+        else:
+            _,profiles,index=cached
+        if candidates is None:
+            candidates=await self.hass.async_add_executor_job(coverage.candidates,points,speeds)
+        self._fixed_progress={}; self._snap_recovery=None
+        clean=not self.map_conflicting()
+        previous=self.last_result or {}
+        preferred=None
+        if (self.tolerance_seconds()>0 and previous.get('calculation_mode')!='co_located'
+                and previous.get('latitude') is not None and previous.get('longitude') is not None):
+            preferred=(previous['latitude'],previous['longitude'])
+        sources=self.active_traffic()
+        lower_result=None;lower_bounds={}
+        # Do not hold an unverified old meeting point in the traffic model.
+        if sources: preferred=None
+        solve_kwargs=dict(profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=self.settings['max_snap'],index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds())
+        exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+        if not clean: bounds={'skip_reason':'incomplete_or_conflicting_osm'}
+        full_snap_coverage=all(coverage.contains(p) and min((c.clearance_m[i] for c in candidates),default=inf)>self.settings['max_snap']+SAFETY_M for i,p in enumerate(points))
+        if exact is None and clean and full_snap_coverage:
+            # All possible local alternative snaps are inside the downloaded
+            # area. Try them before expanding a disconnected component.
+            exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,profiles,points,modes,speeds,self.settings['max_snap'],index=index,coverage=coverage,candidates=candidates,alternative=True,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds()))
+            if exact is not None:
+                bounds={'skip_reason':'alternative_snap'}
+                solve_kwargs['alternative']=True
+        if sources and exact is not None:
+            client=getattr(self,'traffic_client',None)
+            if client is None:
+                self._traffic_meta={'traffic_status':'unavailable','traffic_reason':'no_api_key','traffic_verified':False}
+            else:
+                if getattr(self,'_traffic_run',None) is None: self._traffic_run=Run.for_refresh(client,self.settings)
+                self._traffic_run.pin(client,self.settings)
+                static_exact,static_bounds=exact,bounds
+                static_selected=None
+                if getattr(self,'_traffic_map_first',False):
+                    static_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
+                    static_selected=select_time_result(static_exact,points,static_detail,self.tolerance_seconds(),speeds)
+                static_ready=static_selected is None or (clean and static_selected['within_tolerance'])
+                if not static_ready and not self._traffic_run.snapshot:
+                    # A cold cache cannot improve the map-first decision. Do not
+                    # even construct a matcher while the graph is incomplete.
+                    self._map_priority_result=static_selected
+                    self._traffic_meta=dict(traffic_status='pending',traffic_reason='osm_first',traffic_verified=False,
+                                            traffic_pending=True,traffic_model_complete=False)
+                    self.log('TRAFFIC scheduler static_map_ok=False action=osm_first (cold cache)')
+                else:
+                    cached_matcher=getattr(self,'_traffic_matcher',None)
+                    graph_changed=cached_matcher is None or cached_matcher.profile is not profiles['car'] or cached_matcher.zoom!=self.settings.get('traffic_zoom',13)
+                    if graph_changed:
+                        cached_matcher=await self.hass.async_add_executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13))
+                        self._traffic_matcher=cached_matcher
+                    async def before_fetch(candidate,candidate_bounds,observations,rasters):
+                        if static_selected is None: return True
+                        # First establish static coverage, then recheck the map
+                        # against the current traffic candidate before EACH batch.
+                        # Raster estimates and changed snaps are not graph proofs.
+                        static_ok=static_ready
+                        if not static_ok: self._map_priority_result=static_selected
+                        stable_snaps=(candidate.get('traffic_snap_edges')==static_exact.get('traffic_snap_edges') and candidate.get('traffic_snap_positions')==static_exact.get('traffic_snap_positions') and candidate.get('snap_strategy')=='nearest' and not any(o.estimate==inf for o in observations.values()))
+                        verified_lower=candidate_bounds.get('traffic_optimistic_model') and full_snap_coverage
+                        usable_bounds=candidate_bounds if verified_lower or (stable_snaps and not rasters) else None
+                        if candidate_bounds.get('traffic_relaxed_snap_domain') and not full_snap_coverage:
+                            # A lower search over the known snaps is not a
+                            # proof over the full recovery radius. Expand map
+                            # coverage before treating the candidate as sealed.
+                            candidate={**candidate,'snap_m':[self.settings['max_snap']]*len(points)}
+                            usable_bounds=None
+                        detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,candidate,candidates,speeds=speeds,graph_bounds=usable_bounds))
+                        current_selected=select_time_result(candidate,points,detail,self.tolerance_seconds(),speeds)
+                        current_ok=current_selected['within_tolerance']
+                        if static_ok and not current_ok: self._map_priority_result=current_selected
+                        self.log('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
+                        return static_ok and current_ok
+                    exact,bounds,self._traffic_meta,self._traffic_expiry=await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or (getattr(self,'_traffic_pause',False) and not graph_changed),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
+                    lower_result=bounds.get('traffic_lower_result')
+                    lower_bounds=bounds.get('traffic_lower_bounds',{})
+                    if exact is None: bounds={'skip_reason':'traffic_no_route'}
+                    elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy')!='nearest') and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
+                        # Nominal raster estimates or dynamic snap changes cannot
+                        # justify an exact attachment certificate. Keep OSM geometric
+                        # expansion active using the updated arrival estimate.
+                        bounds={'skip_reason':'traffic_snap_domain_changed'}
+                    if clean and exact is not None and lower_result is not None and self._traffic_meta.get('traffic_snap_relaxed') and not full_snap_coverage:
+                        radius_candidate={**lower_result,'snap_m':[self.settings['max_snap']]*len(points)}
+                        radius_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,radius_candidate,candidates,speeds=speeds))
+                        self._map_priority_result=select_time_result(radius_candidate,points,radius_detail,self.tolerance_seconds(),speeds)
+                        self._traffic_meta['traffic_static_map_pending']=True
+                    if not static_ready and exact is not None and not self._traffic_meta.get('traffic_snapshot_expired'):
+                        # Even if cached traffic needs no more requests, the
+                        # static map phase must finish before we leave the map loop.
+                        if self._map_priority_result is None: self._map_priority_result=static_selected
+                        self._traffic_meta['traffic_static_map_pending']=True
+        if exact is not None:
+            exact['car_unsupported_restrictions']=profiles['car'].unsupported
+            exact['car_model']='osm_traffic_estimate' if sources and self._traffic_meta.get('traffic_status') in ('vector_model','green_interval_model','partial') else 'osm_static_estimate'
+            if sources: exact.update(self._traffic_meta)
+        checked=await self.check_boundary(points,exact,candidates,graph_bounds=bounds)
+        selected=select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds)
+        if selected and sources:
+            if self._traffic_meta.get('traffic_reason')=='osm_first' or self._traffic_meta.get('traffic_static_map_pending'):
+                selected['within_tolerance']=False
+                checked=False
+            self.log('TRAFFIC OSM boundary updated: map_model_within_tolerance=%s arrival_s=%.3f local_gap_s=%.3f',selected['within_tolerance'],selected['travel_seconds'],selected['optimality_gap_seconds'])
+            # Separate joint conditional proof from nominal map search. The
+            # upper witness may be different from the optimistic minimizer.
+            upper=self._traffic_meta.get('traffic_incumbent_seconds')
+            if lower_result is not None and clean and full_snap_coverage:
+                low_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,lower_result,candidates,speeds=speeds,graph_bounds=lower_bounds))
+                joint=select_time_result(lower_result,points,low_detail,0.,speeds)['lower_bound_seconds']
+                selected.update(traffic_lower_seconds=joint,traffic_joint_lower_seconds=joint,traffic_joint_model_within_tolerance=False,
+                                traffic_optimistic_boundary_seconds=lower_bounds.get('lower_seconds'),
+                                traffic_optimistic_boundary_scope='frozen_matched_costs' if 'source_bounds' in lower_bounds else 'geometric',
+                                traffic_optimistic_boundary_relaxed=bool(self._traffic_meta.get('traffic_snap_relaxed')),
+                                traffic_optimistic_boundary_reason=lower_bounds.get('skip_reason'),
+                                traffic_rematch_lower_seconds=max(geometric_lower_seconds(points,speeds),joint/lower_bounds.get('rematch_static_scale',inf)))
+                self.log('TRAFFIC optimistic boundary lower=%.3f escape=%.3f relaxed=%s scope=%s',joint,low_detail['escape_lower_seconds'],selected['traffic_optimistic_boundary_relaxed'],selected['traffic_optimistic_boundary_scope'])
+                if upper is not None and not self._traffic_meta.get('traffic_snap_relaxed') and joint<=upper+1e-8:
+                    gap=max(0.,upper-joint)
+                    selected.update(traffic_lower_seconds=joint,traffic_joint_lower_seconds=joint,traffic_model_gap_seconds=gap,traffic_joint_model_within_tolerance=gap<=self.tolerance_seconds()+1e-8)
+                    self.log('TRAFFIC joint bounds upper=%.3f lower=%.3f gap=%.3f',upper,joint,gap)
+                    # A cached, jointly proven witness needs neither map nor
+                    # traffic downloads, even if static-only proof is looser.
+                    if selected['traffic_joint_model_within_tolerance'] and self._traffic_meta.get('traffic_reason')!='osm_first':
+                        selected.update(within_tolerance=True,lower_bound_seconds=joint,optimality_gap_seconds=gap)
+                        selected['traffic_static_map_pending']=False
+                        self._map_priority_result=None
+        return selected,checked
+
+    def routing_speeds(self, points):
+        """Effective speeds in m/s for the current grouping snapshot."""
+        context = getattr(self, '_routing_context', None)
+        if context is None:
+            # Ungrouped callers may use the complete physical speed list.
+            values = tuple(v/3.6 for v in self.model_speeds())
+        else:
+            groups, values = context
+            if tuple(points) != groups.points:
+                raise ValueError('Routing positions do not match grouping snapshot')
+        if len(values) != len(points):
+            raise ValueError('Routing source/speed count mismatch')
+        return values
+
+    def tolerance_seconds(self):
+        return self.settings['optimization_tolerance']
+
+    async def run_solver(self, points, candidates=None):
+        if 'car' in self.active_modes():
+            return await self.run_mixed_solver(points,candidates)
+        self.log('ROUTING dispatch: nodes=%d edges=%d points=%r max_snap=%s', len(self.graph.nodes), len(self.graph.edges), points, self.settings['max_snap'])
+        start = time.monotonic()
+        previous=self.last_result or {}
+        preferred=None
+        if self.tolerance_seconds()>0 and previous.get('calculation_mode') != 'co_located' and previous.get('latitude') is not None and previous.get('longitude') is not None:
+            preferred=(previous['latitude'],previous['longitude'])
+        speeds = self.routing_speeds(points)
+        self._fixed_progress = {}
+        graph_bounds = {'skip_reason': 'incomplete_or_conflicting_osm'}
+        probe = None
+        coverage = self.coverage()
+        if coverage is not None and not (self.cache or {}).get('tile_conflicts') and not (self.cache or {}).get('tile_missing_refs'):
+            if candidates is None:
+                candidates = await self.hass.async_add_executor_job(coverage.candidates, points, speeds)
+            cached = getattr(self, '_open_node_index', None)
+            if cached is None or cached[0] is not self.graph or cached[1] != coverage.keys:
+                index = await self.hass.async_add_executor_job(OpenNodeIndex.build, self.graph, coverage)
+                cached = self._open_node_index = (self.graph, coverage.keys, index)
+                self.log('BOUNDARY open-node index: %d/%d nodes', len(index.nodes), len(self.graph.nodes))
+            def probe(offsets, settled, cutoff):
+                graph_bounds.clear()
+                graph_bounds.update(evaluate_graph_bounds(cached[2], coverage, candidates, points, speeds, offsets, settled, cutoff))
+        elif coverage is None:
+            graph_bounds = {'skip_reason': 'no_coverage'}
+        exact=None
+        recovery=None
+        self._snap_recovery=None
+        # Use the earlier isolated-component finding as a hint only. On a
+        # changed graph recompute the candidates unless we proved that the
+        # selected alternative cannot change under any future attachment.
+        local_clean=bool(coverage and getattr(self.graph,'_osm_token',None) is not None
+                         and not self.map_conflicting() and 0 not in speeds)
+        memo=getattr(self,'_local_recovery_memo',None) if local_clean else None
+        key=(tuple(map(tuple,points)),tuple(speeds),self.settings['max_snap'])
+        token=getattr(self.graph,'_osm_token',None)
+        async def find_recovery():
+            if local_clean:
+                return await self.hass.async_add_executor_job(partial(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'],prove_stable=True))
+            return await self.hass.async_add_executor_job(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'])
+        if memo and memo[3].isolated:
+            old_token,old_key,old_coverage,old_recovery=memo
+            if key==old_key and (token is old_token or
+                    (old_recovery.stable and getattr(self.graph,'_osm_parent_token',None) is old_token and old_coverage<=coverage.keys)):
+                recovery=old_recovery
+                self.log('SNAP RECOVERY reusing verified alternatives stable=%s',recovery.stable)
+            else:
+                recovery=await find_recovery()
+        if recovery is None or recovery.choices is None:
+            exact = await self.hass.async_add_executor_job(partial(solve, self.graph, points,
+                self.settings['max_snap'], preferred, speeds=speeds,
+                preference_extra_seconds=self.tolerance_seconds(),
+                fixed_progress=self._fixed_progress, boundary_probe=probe))
+        else:
+            # Distinct weak components already prove that the ordinary
+            # assignment cannot reach a common point. No failed Dijkstra.
+            self.log('SNAP RECOVERY skipping disconnected nearest-snap solve')
+        if exact is None and coverage is not None and not (self.cache or {}).get('tile_conflicts') and not (self.cache or {}).get('tile_missing_refs'):
+            if recovery is None: recovery=await find_recovery()
+            self._snap_recovery=recovery
+            if local_clean:
+                self._local_recovery_memo=(token,key,coverage.keys,recovery)
+            if recovery.isolated:
+                self.log('SNAP RECOVERY isolated effective sources=%r sealed=%s stable=%s',
+                         tuple(i+1 for i in recovery.isolated),recovery.exhausted,recovery.stable)
+            if recovery.choices is not None:
+                graph_bounds.clear();graph_bounds['skip_reason']='alternative_snap'
+                self._fixed_progress={}
+                # For a provably stable recovery selection, the attachment
+                # proof applies to exactly the same selected connectors.
+                # Other recoveries retain the conservative geometric proof.
+                alt_probe=probe if local_clean and recovery.stable else None
+                exact=await self.hass.async_add_executor_job(partial(solve,self.graph,points,
+                    self.settings['max_snap'],preferred,speeds=speeds,
+                    preference_extra_seconds=self.tolerance_seconds(),
+                    fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe))
+                if exact is not None:
+                    exact['snap_strategy']='alternative_local'
+                    exact['snap_original_m']=[c[2] for c in recovery.original]
+                    self.log('SNAP RECOVERY selected offsets_m=%r original_m=%r',exact['snap_m'],exact['snap_original_m'])
+        elif local_clean:
+            self._local_recovery_memo=None
+        checked=await self.check_boundary(points,exact,candidates, graph_bounds=graph_bounds)
+        selected=select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds)
+        self.log('ROUTING returned after %.3fs: %r', time.monotonic()-start, selected)
+        if selected:
+            self.log('TOLERANCE gap_s=%.3f allowed_s=%.3f within=%s held_previous=%s exact_boundary=%s',selected['optimality_gap_seconds'],self.tolerance_seconds(),selected['within_tolerance'],selected['held_previous_point'],checked)
+        return selected,checked
+
+    async def uncertainty(self,points,result,accuracy=None):
+        accuracy = self.gps_accuracy if accuracy is None else accuracy
+        if 'car' in self.active_modes():
+            data=empty_estimate(accuracy, fixed=0 in self.routing_speeds(points))
+            data['uncertainty_status']='car_profile_not_supported'
+            data['uncertainty_method']='not_evaluated'
+            return data
+        if result.get('snap_strategy') == 'alternative_local':
+            # Ordinary GPS scenarios use nearest-only snapping; mixing the
+            # two models would produce a misleading uncertainty estimate.
+            data = empty_estimate(accuracy, fixed=0 in self.routing_speeds(points))
+            data['uncertainty_status'] = 'alternative_snap'
+            return data
+        # Keep graph identity in the memo, not just id(graph), which can be reused.
+        speeds = self.routing_speeds(points)
+        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'])
+        if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
+            self.log('UNCERTAINTY reusing estimate')
+            return self.uncertainty_result
+        fixed = 0 in speeds
+        work = len(self.graph.edges) * (9 if fixed else len(points) * scenario_count(len(points)))
+        # A new GPS snapshot may arrive before a large sensitivity run ends.
+        # Do not spend that work twice in one refresh; do not cache a skipped
+        # estimate, and explicitly retry it on the next normal refresh.
+        if (getattr(self, '_recheck_cache_only', False)
+                and (work > RETRY_SCENARIO_WORK or getattr(self, '_uncertainty_elapsed', 0.) > 1.)
+                and len(self.graph.edges) <= scenario_edge_limit(len(points), fixed)
+                and all(a is not None and a < 100000 for a in accuracy)):
+            data = empty_estimate(accuracy, fixed=fixed)
+            data['uncertainty_status'] = 'deferred_gps_change'
+            if fixed:
+                data['meeting_accuracy_m'] = ceil(accuracy[speeds.index(0)])
+            self.log('UNCERTAINTY deferred after changed GPS snapshot; keeping nominal route')
+            return data
+        started=time.monotonic()
+        self.log('UNCERTAINTY begin: accuracy_m=%r',accuracy)
+        try:
+            data=await self.hass.async_add_executor_job(estimate,self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
+        except Exception:
+            _LOGGER.exception('GPS uncertainty calculation failed; keeping valid nominal result')
+            data=empty_estimate(accuracy, fixed=0 in speeds)
+            data['uncertainty_status']='error'
+        self._uncertainty_elapsed = time.monotonic()-started
+        self.log('UNCERTAINTY complete: elapsed=%.3fs result=%r',self._uncertainty_elapsed,data)
+        self.uncertainty_key=(self.graph,key)
+        self.uncertainty_result=data
+        return data
+
+    def reset_search_progress(self):
+        """Clear per-search state, not the reusable map/cache diagnostics."""
+        self.tile_progress = {'search_pending': False, 'search_exhausted': False,
+                              'search_strategy': 'not_required',
+                              'search_next_lower_seconds': None,
+                              'search_next_relevant_lower_seconds': None}
+        self.boundary_details = None
+        self._fixed_progress = {}
+        self._snap_recovery = None
+
+    async def _calculate(self):
+        # The routing context belongs to one calculation, not to the cache.
+        self._routing_context = None
+        self._traffic_meta={}
+        self._traffic_pause=False
+        try:
+            return await self._calculate_snapshot()
+        finally:
+            self._routing_context = None
+            self._snap_recovery = None
+            self.reap_http_task()
+
+    async def _calculate_snapshot(self):
+        # Reap on every path; any failure survives as bounded tile metadata.
+        # The worker has already committed any valid tile.
+        self.reap_http_task()
+        try:
+            points = self.positions()
+        except ValueError as exc:
+            self.reset_search_progress()
+            self.last_points = None
+            self.last_result = None
+            self.last_accuracy=None
+            ready = self.gps_readiness()
+            self.log('GPS waiting: %d/%d ready; %s', ready['gps_ready_count'], len(self.trackers), exc)
+            return {**self.format_result(None, None, 'waiting_for_gps', str(exc)),
+                    **ready, 'osm_data_status': 'not_required'}
+        # Classify proximity before map loading or movement reuse: entry at
+        # 10 m and exit beyond 15 m must not be hidden by the jitter filter.
+        original_points = list(points)
+        self._refresh_input = (tuple(original_points), tuple(self.gps_accuracy))
+        original_speeds = self.model_speeds()
+        if len(original_points) != len(original_speeds) or len(self.gps_accuracy) != len(original_points):
+            raise ValueError('Physical source count mismatch')
+        proximity, groups = self.make_groups(original_points,self.gps_accuracy,original_speeds)
+        if groups is None:
+            self.reset_search_progress()
+            # Incompatible stationary locations cannot be solved by loading
+            # more streets. Keep proximity membership for hysteresis only.
+            self.last_points = original_points
+            self.last_accuracy = list(self.gps_accuracy)
+            self.boundary_details = None
+            self.uncertainty_key = self.uncertainty_result = None
+            try:
+                await self.load_bookkeeping()
+            except (OSError, ValueError, TypeError):
+                _LOGGER.warning('Could not read cache diagnostics for stationary conflict', exc_info=True)
+            data = {'trackers': self.trackers, **self.speed_metadata(), **proximity.metadata(),
+                    **self.map_metadata(), **self.gps_metadata(),
+                    'status': 'stationary_conflict', 'reason': 'Stationary persons are in different locations/groups',
+                    'stationary_persons': [i+1 for i,v in enumerate(original_speeds) if not v],
+                    'search_pending': False, 'search_exhausted': False, 'search_strategy': 'not_required',
+                    'osm_data_status': 'not_required', 'input_gps_accuracy_m': list(self.gps_accuracy)}
+            self.last_result = data
+            return data
+        # All members of an approximate shared start use the same route.
+        # The slowest dominates the maximum arrival time; the faster members
+        # still get their individual durations when the result is expanded.
+        effective_speeds = tuple(min(original_speeds[i] for i in group) for group in groups.members)
+        group_meta = {**groups.metadata(), 'effective_speeds_kmh':list(effective_speeds),
+                      'stationary_persons': [i+1 for i,v in enumerate(original_speeds) if not v],
+                      'fixed_target': 0 in effective_speeds}
+        self.detail('PROXIMITY mode=%s physical_groups=%r max_pair_m=%.3f effective_accuracy=%r',
+                 groups.mode, group_meta['routing_groups'], groups.diameter_m, groups.accuracy)
+        movement = [distance(a, b) for a, b in zip(original_points, self.last_points)] if self.last_points is not None else None
+        unchanged = movement is not None and all(d <= self.settings['movement'] for d in movement)
+        accuracy_changed = self.gps_accuracy != self.last_accuracy
+        same_groups = groups.members == self.previous_groups()
+        same_speeds = ((self.last_result or {}).get('speeds_kmh') == list(original_speeds) and
+                       (not hasattr(self,'car_modes') or (self.last_result or {}).get('travel_modes') == list(self.physical_modes())))
+        unchanged = unchanged and not (self.last_result or {}).get('gps_snapshot_superseded')
+        prev=self.last_result or {}
+        same_traffic=tuple(prev.get('traffic_enabled',(False,)*len(original_speeds)))==self.physical_traffic()
+        same_speeds=same_speeds and same_traffic
+        if any(self.physical_traffic()):
+            expiry=getattr(self,'_traffic_expiry',None)
+            self._traffic_pause=bool(unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending',None))
+            if expiry is not None and expiry<=time.monotonic():
+                unchanged=False
+            elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
+                unchanged=False
+        if groups.mode == 'co_located':
+            self._traffic_expiry=None
+            self.reset_search_progress()
+            try:
+                await self.load_bookkeeping()
+            except (OSError, ValueError, TypeError):
+                # Local GPS estimates remain available even if storage fails.
+                _LOGGER.warning('Could not read cache diagnostics for local estimate', exc_info=True)
+            if unchanged and not accuracy_changed and same_groups and same_speeds and (self.last_result or {}).get('status') != 'stationary_conflict':
+                self.log('PROXIMITY reusing local result (movement threshold)')
+                data = {**self.last_result, **self.map_metadata(), **self.gps_metadata(),
+                        'osm_data_status': 'not_required', 'search_pending': False,
+                        'search_exhausted': False, 'search_strategy': 'not_required'}
+                self.last_result = data
+                return data
+            data = {'trackers': self.trackers, **self.speed_metadata(), **group_meta,
+                    **self.map_metadata(), **self.gps_metadata(), **local_result(original_points, self.gps_accuracy, groups,
+                                                          tuple(CONNECTOR_KMH if mode=='car' else v for mode,v in zip(self.physical_modes(),original_speeds))),
+                    'snap_connector_model':'not_required_local_estimate','traffic_status':'not_required' if any(self.physical_traffic()) else 'disabled'}
+            self.last_points = original_points
+            self.last_accuracy = list(self.gps_accuracy)
+            self.last_compute = time.monotonic()
+            self.last_result = data
+            self.boundary_details = None
+            self.uncertainty_key = self.uncertainty_result = None
+            return data
+        points = list(groups.points)
+        try:
+            validate_points(points)
+        except ValueError as exc:
+            self.reset_search_progress()
+            self.last_points = self.last_accuracy = self.last_result = None
+            return {**self.format_result(None,points,'not_available',str(exc)), **group_meta,
+                    'input_gps_accuracy_m':list(self.gps_accuracy), 'osm_data_status': 'not_required'}
+        self._routing_context = (groups, tuple(v/3.6 for v in effective_speeds))
+        pbf_changed=await self.check_pbf_version()
+        http_completed=getattr(self,'_http_ready_changed',False)
+        self._http_ready_changed=False
+        unchanged = unchanged and self.last_result is not None and not pbf_changed and not http_completed
+        await self.load_cache(points)
+        now = time.time()
+        expired = not self.cache or now-self.cache['timestamp'] > self.settings['cache_days']*86400
+        self.detail('DECISION accuracy_changed=%s current=%r previous=%r',accuracy_changed,self.gps_accuracy,self.last_accuracy)
+        self.detail('DECISION movement_m=%r threshold=%s unchanged=%s cache_expired=%s prior_status=%s last_compute_age=%s', movement, self.settings['movement'], unchanged, expired, self.last_result.get('status') if self.last_result else None, 'not_calculated' if self.last_compute is None or self.last_compute == 0 else f'{max(0., time.monotonic()-self.last_compute):.1f}s')
+        if unchanged and not accuracy_changed and same_groups and same_speeds and (self.last_result or {}).get('status') != 'stationary_conflict':
+            # A successful request needs only the actual cooldown (15 s),
+            # not an additional 30 s retry delay. Local step-limit work can
+            # proceed even while HTTP is throttled.
+            local_work = str(self.last_result.get('reason', '')).startswith('Local search step limit')
+            provider=getattr(self,'pbf_provider',None)
+            local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
+            http_blocked=self.http_blocked(now)
+            if http_blocked and not local_work and local_possible:
+                local_possible=await self.local_retry_possible(points,provider)
+            waiting_for_http = http_blocked and not local_work and not local_possible
+            repair_pending = self.repair_pending(now)
+            # A pending local search may still expand from disk without HTTP.
+            stable = (not expired and not repair_pending and not local_work
+                      and not self.last_result.get('search_pending')
+                      and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('search_exhausted')))
+            if (stable or waiting_for_http) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
+                self.log('DECISION reusing previous result (movement/retry threshold)')
+                data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
+                if data.get('within_tolerance') and self.map_conflicting(data):
+                    data['status']='provisional'
+                    data['reason']=data.get('reason') or 'OSM tile versions conflict or references missing'
+                if expired and self.cache:
+                    data['search_pending'] = True
+                    if data.get('within_tolerance') and not data.get('reason'):
+                        data['reason'] = 'Map cache expired; using stored snapshot'
+                # Retry a failed index write even when the route is reused.
+                await self.save_active()
+                self.last_result=data
+                return data
+        self.last_points = original_points
+        self.last_accuracy=list(self.gps_accuracy)
+        self.last_compute = time.monotonic()
+        self.tile_progress = {}
+        result = None
+        reason = None
+        self.boundary_details=None
+        try:
+            result, checked, reason = await self.search_tiles(points, members=groups.members)
+            if not self.cache or not self.covers(points):
+                raise FetchDeferred(reason or 'Waiting for mandatory start tiles')
+            fresh = time.time()-self.cache['timestamp'] <= self.settings['cache_days']*86400
+            if result is None:
+                status = ('search_area_exhausted' if self.tile_progress.get('search_exhausted') and str(reason or '').startswith('Search area limit') else 'no_common_path')
+                reason = reason or 'No common reachable point in loaded network (search limited)'
+            elif result['within_tolerance'] and self.map_conflicting():
+                status = 'provisional'
+                reason = reason or 'OSM tile versions conflict or references missing'
+            elif result['within_tolerance']:
+                status = 'optimal_model' if checked and result['optimality_gap_seconds']<=1e-8 else 'within_tolerance'
+                # Optimality concerns the loaded snapshot, not its age.
+                # Keep maintenance information independent of mathematical status.
+                if not fresh:
+                    reason = reason or 'Map cache expired; using stored snapshot'
+                elif not self.tile_progress.get('search_pending'):
+                    reason = None
+            else:
+                status = 'provisional'
+                reason = reason or ('Map cache expired' if not fresh else 'Search region needs expansion')
+            self.log('RESULT classification: has_result=%s boundary_checked=%s fresh=%s status=%s reason=%r', result is not None, checked, fresh, status, reason)
+            data = self.format_result(result,points,status,reason)
+            if any(self.physical_traffic()):
+                if result is None: data.update(getattr(self,'_traffic_meta',{}))
+                if result is not None:
+                    # Model uses heuristic matching and asynchronous observations;
+                    # never present map-model certification as live certainty.
+                    data['traffic_map_model_within_tolerance']=data.get('within_tolerance',False)
+                    data['traffic_model_within_tolerance']=bool(data.get('traffic_joint_model_within_tolerance') and not self.map_conflicting())
+                    data['status']='provisional'
+                    data['within_tolerance']=False
+                    data['boundary_checked']=False
+                    data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,self.routing_speeds(points)))
+                    data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+                    data['reason']=reason or 'Traffic estimates; live optimality not certified'
+                    data['held_previous_point']=False
+            if result is not None:
+                if 'traffic_green_nominal_individual_seconds' in result:
+                    nominal=list(result['traffic_green_nominal_individual_seconds'])
+                    data.update(individual_seconds=nominal,travel_seconds=max(nominal),
+                                minutes=round(max(nominal)/60,2),optimal_travel_seconds=max(nominal))
+                    # Retain the pessimistic witness and separate joint gap.
+                    # The displayed ETA uses OSM speeds on the chosen path.
+                    data['optimality_gap_seconds']=max(0.,data['upper_bound_seconds']-data['lower_bound_seconds'])
+                    data['traffic_green_nominal_individual_seconds']=groups.expand(nominal)
+                    data['traffic_green_upper_individual_seconds']=groups.expand(result['traffic_green_upper_individual_seconds'])
+                if result.get('snap_strategy') == 'alternative_local':
+                    data['bound_scope'] += '_selected_snaps'
+                    data['reason'] = data.get('reason') or 'Nearest snap disconnected; alternative within configured snap radius selected'
+                data.update(await self.uncertainty(points,result,groups.accuracy))
+                # The solver works with effective sources; HA exposes all physical
+                # individuals. Members of a group share the route length.
+                for key in ('individual_m', 'snap_m', 'snap_clearance_m'):
+                    if key in data:
+                        data[key] = groups.expand(data[key])
+                if 'car' in self.physical_modes():
+                    data['individual_seconds']=groups.expand(data['individual_seconds'])
+                    data['bound_scope'] += '_car_traffic_estimate' if any(self.physical_traffic()) else '_car_static_shared_road_model'
+                else:
+                    data['individual_seconds'] = [d/(v/3.6) if v else 0. for d,v in zip(data['individual_m'],original_speeds)]
+                data['individual_minutes'] = [round(t/60,2) for t in data['individual_seconds']]
+                if groups.mode == 'grouped_network':
+                    data['bound_scope'] += '_grouped'
+                if 0 in effective_speeds:
+                    data['bound_scope'] += '_fixed_target'
+        except ValueError as exc:
+            _LOGGER.debug('Calculation unavailable: %s', exc, exc_info=not isinstance(exc, FetchDeferred))
+            data = self.format_result(None,points,'not_available',str(exc))
+        if 0 in effective_speeds:
+            anchor = effective_speeds.index(0)
+            data.update(latitude=points[anchor][0], longitude=points[anchor][1],
+                        meeting_accuracy_m=ceil(groups.accuracy[anchor]) if groups.accuracy[anchor] is not None else None)
+        data.update(group_meta)
+        data['input_gps_accuracy_m'] = list(self.gps_accuracy)
+        self.last_result = data
+        return data

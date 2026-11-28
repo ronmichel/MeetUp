@@ -1,0 +1,420 @@
+"""Bounded path-directed traffic loading; no provider calls inside the solver."""
+from dataclasses import dataclass, field
+from math import inf,cos,radians
+from collections import defaultdict
+import logging,time
+from functools import partial
+from ..driving import solve_profiles
+from ..routing import SnapError
+from ..bounds import geometric_lower_seconds
+from ..tile_grid import xyz_bbox
+from .optimization import bounds_and_incumbent, stop_support, witness, known_arc
+
+_LOG=logging.getLogger(__name__)
+
+@dataclass
+class Run:
+    deadline: float
+    requests: int=0
+    iterations: int=0
+    max_requests: int=20
+    max_iterations: int=6
+    snapshot: dict=field(default_factory=dict)
+    initialized: bool=False
+    used_expiries: tuple=()
+    remaining: float | None=None
+    attempted_tiles: set=field(default_factory=set)
+    # Frozen once the first network batch is authorized, not per graph generation.
+    hybrid_primary_tiles: frozenset | None=None
+
+    @classmethod
+    def start(cls,clock=None): return cls(inf if clock is None else clock()+15.)
+
+    def pin(self,client,settings):
+        if self.initialized: return
+        client.purge()
+        now=client.clock()
+        self.snapshot={k:v.limited(settings.get('traffic_ttl',300)) for k,v in client.cache.items()}
+        self.snapshot={k:v for k,v in self.snapshot.items() if v.expires>now}
+        self.initialized=True
+
+    @classmethod
+    def for_refresh(cls,client,settings):
+        # Snapshot traffic before the first awaited map operation. The traffic
+        # work budget itself starts only once the traffic solver is invoked.
+        run=cls(inf);run.pin(client,settings);return run
+
+
+def needed(profile,matcher,result,sources,obs=None):
+    """Both used road portions and full snap edges (closure eligibility)."""
+    tiles=set(); keys=set()
+    if result:
+        for i in sources:
+            for j,forward,start,end in result['route_paths'][i]:
+                if start!=end:
+                    keys.add((j,forward));tiles.update(matcher.edge_tiles(j))
+            for j in result.get('traffic_snap_edges',[[]]*len(result['route_paths']))[i]:
+                tiles.update(matcher.edge_tiles(j))
+                keys.update((a.edge,a.forward) for a in profile.by_edge[j])
+        if obs is not None and result.get('meeting_candidate_model')=='shared_local_road_segments':
+            stop=stop_support(profile,result,obs)
+            if stop is not None:
+                tiles.update(matcher.edge_tiles(stop))
+                keys.update((a.edge,a.forward) for a in profile.by_edge[stop])
+    return tiles,keys
+
+
+async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None):
+    """Return nominal snapshot and separate model-coverage diagnostics.
+
+    No live-world certificate: geometric map matching, absent probe coverage,
+    raster ambiguity and asynchronous tile snapshots cannot justify one.
+    Unmonitored roads and absent fractions of fully fetched vector edges
+    use OSM fallback in both nominal and bounded models.
+    """
+    profile=matcher.profile;result=initial;bounds=initial_bounds
+    strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
+    obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
+    graph_points=profile.graph.nodes.values()
+    # Bounds of the actual graph (including OSM ways overhanging map tiles).
+    if graph_points:
+        south=min(p[0] for p in graph_points);north=max(p[0] for p in graph_points)
+        west=min(p[1] for p in graph_points);east=max(p[1] for p in graph_points)
+        margin=max(.0005,4*360/((1<<matcher.zoom)*256),35/(111195*max(.01,cos(radians(max(abs(south),abs(north))))))) if green_intervals else .0005
+        def relevant(tile):
+            if tile[0]!=matcher.zoom or not (0<=tile[1]<(1<<tile[0]) and 0<=tile[2]<(1<<tile[0])): return False
+            s,w,n,e=xyz_bbox(*tile)
+            return s<=north+margin and n>=south-margin and w<=east+margin and e>=west-margin
+    else:
+        def relevant(tile): return False
+    vector_tiles={};raster_tiles={}; last_signature=None
+    attempted=run.attempted_tiles; snap_changed=False; lower=None
+    incumbent=optimistic=None; optimistic_bounds={}; relaxed=True; local_gap=None
+    tolerance=settings.get('optimization_tolerance',10)
+    initial_progress=dict(solve_kwargs.get('fixed_progress') or {})
+    def restore_progress():
+        if solve_kwargs.get('fixed_progress') is not None:
+            solve_kwargs['fixed_progress'].clear();solve_kwargs['fixed_progress'].update(initial_progress)
+    # Record per-tile route relevance for the optional raster allocation.
+    # Never treat raster estimates as certified speed/closure observations.
+    # Pin a consistent set of tile versions for this HA refresh. An expired
+    # version is never replaced mid-calculation, even across OSM expansions.
+    # A new Run starts with only fresh tiles; the shared cache can purge normally.
+    run.pin(client,settings)
+    if run.remaining is not None: run.deadline=client.clock()+run.remaining
+    elif run.deadline==inf: run.deadline=client.clock()+15.
+    while True:
+        fresh=run.snapshot
+        vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
+        raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
+        signature=tuple(sorted((k,t,v.expires,v.token) for k,ts in [('vector',vector_tiles),('raster',raster_tiles)] for t,v in ts.items()))
+        if signature!=last_signature:
+            obs,pieces,counts,features=await execute(partial(matcher.observations,green_only=True) if green_intervals else matcher.observations,vector_tiles,raster_tiles)
+            last_signature=signature
+            costs,pieces=await execute(matcher.cost_overlay,obs,pieces)
+            solve_started=time.monotonic()
+            if costs:
+                try:
+                    if solve_kwargs.get('fixed_progress') is not None: solve_kwargs['fixed_progress'].clear()
+                    result,bounds=await execute(partial(solve_profiles,**solve_kwargs,car_times=costs,car_pieces=pieces,traffic_sources=sources))
+                    if result is None and full_snap_coverage:
+                        result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},car_times=costs,car_pieces=pieces,traffic_sources=sources))
+                except SnapError:
+                    result=None;bounds={'skip_reason':'traffic_snap_failed'}
+            else: result,bounds=initial,initial_bounds;restore_progress()
+            if obs and result is not None:
+                incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
+                if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+                        and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
+                        and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
+                        and incumbent['travel_seconds']<=initial['travel_seconds']+tolerance
+                        and incumbent['travel_seconds']>=initial['travel_seconds']-1e-8
+                        and not relaxed and not raster_tiles):
+                    optimistic,optimistic_bounds,relaxed=initial,initial_bounds,False
+                    _LOG.debug('TRAFFIC static shortcut: verified incumbent reaches static lower bound within tolerance')
+                local_gap=(max(0.,incumbent['travel_seconds']-optimistic['travel_seconds']) if incumbent is not None and optimistic is not None and optimistic['travel_seconds']<=incumbent['travel_seconds']+1e-8 else None)
+            else:
+                incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
+            _LOG.debug("TRAFFIC solver elapsed=%.3fs costs=%d pieces=%d",time.monotonic()-solve_started,len(costs),len(pieces))
+        if any(e.expires<=client.clock() for e in (*vector_tiles.values(),*raster_tiles.values())):
+            blocked='snapshot_expired';break
+        if result is None:
+            blocked='traffic_no_route';break
+        if local_gap is not None and local_gap<=tolerance+1e-8:
+            _LOG.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
+            break
+        # The lower witness directs further information acquisition. Keep
+        # the independently verified upper witness for publication.
+        query_result=optimistic if incumbent is not None and optimistic is not None else result
+        tiles,keys=await execute(needed,profile,matcher,query_result,sources,obs)
+        used_tiles=tiles
+        available=set(vector_tiles)|set(raster_tiles)
+        # Both interval modes batch mandatory unknowns and refine green
+        # uncertainty one tile at a time. Hybrid gives primary tiles priority.
+        importance=defaultdict(float);raster_width=defaultdict(float)
+        for i in sources:
+            for j,forward,start,end in query_result['route_paths'][i]:
+                o=obs.get((j,forward));relative=o.relative_interval if o else None
+                for tile in matcher.edge_tiles(j):
+                    importance[tile]=max(importance[tile],query_result['individual_seconds'][i])
+                    # Legacy raster spread is scheduling-only; green_intervals
+                    # supplies conditional finite upper costs separately.
+                    if relative and start!=end: raster_width[tile]+=(relative[1]-relative[0])*abs(end-start)
+        missing=sorted(tiles-available,key=lambda t:(-importance[t],t))
+        halo_fetch=set()
+        if green_intervals and not missing:
+            # Mandatory unknowns may be batched. Green-only refinement is
+            # incremental; a noncritical green arc need not be refined at all.
+            candidates_to_refine=tiles&set(raster_tiles)-set(vector_tiles)
+            if incumbent is not None:
+                upper_tiles,_=await execute(needed,profile,matcher,incumbent,sources,obs)
+                candidates_to_refine|=upper_tiles&set(raster_tiles)-set(vector_tiles)
+                # Prioritize interval uncertainty on the upper witness too.
+                for i in sources:
+                    for j,f,a,b in incumbent['route_paths'][i]:
+                        o=obs.get((j,f))
+                        if o is None or o.state!='raster_green' or a==b: continue
+                        for t in matcher.edge_tiles(j)&set(raster_tiles):
+                            importance[t]=max(importance[t],incumbent['individual_seconds'][i])
+                            raster_width[t]+=(o.hi-o.lo)*abs(b-a)
+            # Unknown/non-green raster along a candidate may prevent an upper
+            # witness; do not use its colour as a penalty or closure.
+            unknown_tiles=set();halo_tiles=set()
+            for j,f in keys:
+                o=obs.get((j,f))
+                if o is None or o.state in ('raster_needs_vector','raster_unknown','ambiguous','partial_vector'):
+                    # A green corridor truncated solely by absent neighbour
+                    # pixels can be completed with raster evidence first.
+                    halo=set(o.raster_halo) if o else set()
+                    pending={t for t in halo if ('raster',t) not in attempted and relevant(t)}
+                    if halo and pending==halo:
+                        halo_tiles.update(pending)
+                        for t in pending: importance[t]=max(importance[t],max((importance[v] for v in matcher.edge_tiles(j)),default=0.))
+                    else:
+                        unknown_tiles.update(matcher.edge_tiles(j)&candidates_to_refine)
+            order=lambda t:(-importance[t],-raster_width[t],t)
+            mandatory=sorted((t for t in unknown_tiles if ('vector',t) not in attempted),key=order)
+            if mandatory:
+                # All unknown/non-green candidate tiles are obligatory for a
+                # finite witness on this path. Respect the usual global caps.
+                missing=mandatory
+            elif halo_tiles:
+                halo_fetch=halo_tiles
+                missing=sorted(halo_fetch,key=order)
+            else:
+                # Green interval uncertainty alone: one tile, then re-solve.
+                missing=sorted((t for t in candidates_to_refine if ('vector',t) not in attempted),key=order)[:1]
+            if missing:
+                _LOG.debug('TRAFFIC green refinement tiles=%s gap=%s unknown=%d halo=%d',missing,local_gap,len(mandatory),len(halo_fetch))
+        if not missing:
+            _LOG.debug('TRAFFIC refinement stopped: no additional usable tiles/formats; local_gap=%s uncertain_states=%s',
+                       local_gap,sorted({obs[k].state if k in obs else 'unknown' for k in keys if k not in obs or not known_arc(obs[k])}))
+            break
+        # An earlier graph generation may already have attempted these tiles.
+        missing=[t for t in missing if any((k,t) not in attempted for k in (('raster',) if t in halo_fetch else ('vector',) if strategy=='vector' or t in raster_tiles else ('raster',) if strategy=='raster' else ('vector','raster')))]
+        if not missing: break
+        if cache_only or not allow_network(): blocked='cache_only';break
+        gate_candidate=optimistic if optimistic is not None else query_result
+        gate_bounds=({**optimistic_bounds,'traffic_optimistic_model':not relaxed or optimistic_bounds.get('optimistic_boundary',False),
+                      'traffic_relaxed_snap_domain':relaxed} if gate_candidate is optimistic else bounds)
+        if before_fetch is not None and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
+            blocked='osm_first';break
+        if run.requests>=run.max_requests or run.iterations>=run.max_iterations or client.clock()>=run.deadline:
+            blocked='refresh_limit';break
+        deferred_nonprimary=False
+        if strategy=='hybrid':
+            if run.hybrid_primary_tiles is None:
+                # Use the static minimax solution, not the changing nominal
+                # or lower witness, to define the first-stage vector domain.
+                # Ties (within the configured tolerance) count as critical.
+                critical={i for i in sources if initial is not None and
+                          initial['individual_seconds'][i]>=initial['travel_seconds']-tolerance}
+                primary,_=await execute(needed,profile,matcher,initial,critical) if critical else (set(),set())
+                run.hybrid_primary_tiles=frozenset(primary)
+                _LOG.debug('TRAFFIC hybrid primary sources=%s tiles=%s',sorted(critical),sorted(primary))
+            # Fetch the still relevant primary vector tiles first. If cache
+            # evidence has already made a tile irrelevant, never fetch it
+            # merely because it belonged to the original static route.
+            primary_missing=[t for t in missing if t in run.hybrid_primary_tiles and
+                             t not in raster_tiles and t not in halo_fetch and
+                             ('vector',t) not in attempted]
+            if primary_missing:
+                deferred_nonprimary=len(primary_missing)<len(missing)
+                missing=primary_missing
+        run.iterations+=1
+        fetched=0
+        for tile in missing:
+            if run.requests>=run.max_requests or client.clock()>=run.deadline or not allow_network(): break
+            vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
+            vector_fraction=client.used.get('vector',0)/max(1,vector_limit)
+            raster_fraction=client.used.get('raster',0)/max(1,raster_limit)
+            slack=query_result['travel_seconds']-importance[tile]
+            lifetimes=getattr(client,'lifetimes',{})
+            vt=lifetimes.get('vector',300.);rt=lifetimes.get('raster',vt)
+            # Raster is an interval prefilter, never a directional speed
+            # estimate in hybrid. Reuse existing evidence before downloading.
+            primary=(strategy=='hybrid' and tile in run.hybrid_primary_tiles)
+            kinds=('raster',) if tile in halo_fetch else ('vector',) if tile in raster_tiles else ('raster',) if strategy=='raster' else ('vector',) if strategy=='vector' else ('vector','raster') if primary else ('raster','vector')
+            _LOG.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
+            for kind in kinds:
+                if (kind,tile) in attempted: continue
+                attempted.add((kind,tile))
+                if run.requests>=run.max_requests or not allow_network(): break
+                entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                # Count attempts, even on failures; a period reset is not a negative request.
+                if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
+                    run.requests+=1
+                if entry is not None:
+                    run.snapshot.setdefault((kind,tile),entry);fetched+=1;break
+                blocked=status
+                if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit'): break
+            if client.disabled: break
+        _LOG.debug('TRAFFIC lazy iteration=%d missing=%d fetched=%d total_requests=%d status=%s',run.iterations,len(missing),fetched,run.requests,blocked)
+        if not fetched:
+            if (halo_fetch or deferred_nonprimary) and not client.disabled: continue  # try other formats/paths after failure
+            break
+        # Even if auth failed after some successful requests, evaluate the
+        # new pinned tiles before publishing; no further HTTP if disabled.
+    # Expiry is a scheduling event, NOT a reason to discard this calculation.
+    entries=list(vector_tiles.values())+list(raster_tiles.values())
+    expiry=min((e.expires for e in entries),default=None)
+    run.used_expiries=tuple(e.expires for e in entries)
+    expired=sum(t<=client.clock() for t in run.used_expiries)
+    # Prefer the verified incumbent over an unverified optimistic shortcut.
+    # Its graph bound is that of the lower search, not its restricted graph.
+    if incumbent is not None:
+        result=incumbent
+        bounds=optimistic_bounds
+    if result:
+        tiles,keys=await execute(needed,profile,matcher,result,sources,obs)
+        used_tiles=tiles
+        states={k:obs[k].state if k in obs else 'unknown' for k in keys}
+        path_counts={state:sum(v==state for v in states.values()) for state in set(states.values())}
+        # Coverage of the chosen route is independent of proving nearest
+        # attachment optimality. The incumbent/lower certificate still uses
+        # the strict nearest-snap witness.
+        path_complete=bool(await execute(partial(witness,require_nearest=False),result,solve_kwargs,profile,obs,sources))
+        # Only actual traversals and legal snap/stop support matter, not
+        # unused reverse directions of attachment edges.
+        complete=path_complete
+        snap_changed=(result.get('traffic_snap_edges')!=initial.get('traffic_snap_edges') or result.get('traffic_snap_positions')!=initial.get('traffic_snap_positions')) if initial else True
+        # For a fixed nearest-snap domain, all unknown costs are optimistic.
+        # Do not claim exactness when closure can change snap/stop eligibility,
+        # raster estimates enter costs, or recovery optimizes a different domain.
+        closure=any(o.estimate==inf for o in obs.values())
+        conditional=complete and incumbent is not None and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
+        lower=geometric_lower_seconds(solve_kwargs['points'],solve_kwargs['speeds'])
+        if raster_tiles and not green_intervals and not snap_changed and result.get('snap_strategy')=='nearest':
+            # Static attachment distances are conservative for the monotone
+            # traffic model, whereas raster point estimates are not bounds.
+            bounds=initial_bounds
+        if optimistic is not None:
+            local_lower=optimistic['travel_seconds']
+        elif conditional:
+            # Local optimistic solver value is a lower bound only for this
+            # fixed snap/OSM/heuristic traffic model, not global geographic scope.
+            local_lower=result['travel_seconds']
+        else: local_lower=None
+    else:
+        path_counts={};complete=conditional=path_complete=False;local_lower=None;closure=False
+    if expired: blocked='snapshot_expired'
+    elif conditional and blocked!='osm_first': blocked=None
+    elif blocked is None: blocked='optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path'
+    green_used=bool(result and path_counts.get('raster_green'))
+    status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
+    if cache_only and not obs: status='paused_or_cache_only'
+    meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,
+              traffic_vector_tiles_used=len(used_tiles&set(vector_tiles)),traffic_raster_tiles_used=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and (obs[j,f].state.startswith('raster') or obs[j,f].raster_halo) for t in matcher.edge_tiles(j)&set(raster_tiles)}),
+              traffic_vector_monthly_used=client.used.get('vector',0),traffic_raster_monthly_used=client.used.get('raster',0),
+              traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','snapshot_expired','osm_first'),traffic_snapshot_expired=bool(expired),traffic_expired_tiles=expired,traffic_local_lower_seconds=local_lower,traffic_lower_seconds=lower,
+              traffic_snap_changed=snap_changed,traffic_estimated=True,
+              traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
+              traffic_partial_closure_arcs=sum(bool(o.closed) and sum(b-a for a,b in o.closed)<1.-1e-9 for o in obs.values()),
+              traffic_incumbent_seconds=incumbent['travel_seconds'] if incumbent is not None else None,
+              traffic_local_gap_seconds=local_gap,traffic_snap_relaxed=relaxed if optimistic is not None else None,
+              traffic_model_local_within_tolerance=bool(local_gap is not None and local_gap<=tolerance+1e-8))
+    if green_intervals:
+        meta['traffic_raster_freeflow_model']='osm_assumed_equal'
+        meta['traffic_green_tiles_used']=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and obs[j,f].state=='raster_green' for t in matcher.edge_tiles(j) if t in raster_tiles})
+        if incumbent is not None and green_used:
+            # The solver carries the pessimistic travel times until global
+            # map proof/expansion is done. Publish OSM times on the *same*
+            # feasible route only, not a different optimistic minimizer.
+            nominal_times=list(incumbent['individual_seconds'])
+            for i in sources:
+                for j,f,a,b in incumbent['route_paths'][i]:
+                    o=obs.get((j,f))
+                    if o is not None and o.state=='raster_green':
+                        if o.raster_fill:
+                            base=matcher.base_times[j,f];lo,hi=sorted((a,b))
+                            nominal_times[i]-=base*(1/.75-1)*sum(max(0.,min(hi,h)-max(lo,l)) for l,h in o.raster_fill)
+                        else:
+                            nominal_times[i]-=(o.hi-o.lo)*abs(b-a)
+            meta['traffic_green_nominal_individual_seconds']=[max(0.,t) for t in nominal_times]
+            meta['traffic_green_upper_individual_seconds']=list(incumbent['individual_seconds'])
+            meta['traffic_green_upper_seconds']=incumbent['travel_seconds']
+            _LOG.debug('TRAFFIC green interval nominal=%s upper=%s local_gap=%s',nominal_times,incumbent['individual_seconds'],local_gap)
+    if optimistic is not None:
+        # The lower witness is not the published route. Show why its costs
+        # may be optimistic, without logging positions or raw provider IDs.
+        lower_states=defaultdict(float);issues=[]
+        for i in sorted(sources):
+            for j,f,a,b in optimistic['route_paths'][i]:
+                if a==b: continue
+                arc=next(v for v in profile.by_edge[j] if v.forward==f)
+                o=obs.get((j,f));state=o.state if o else 'unknown';fraction=abs(b-a)
+                lower_states[state]+=arc.length*fraction
+                if o is None or not known_arc(o) or o.state=='raster_green':
+                    issues.append(dict(source=i+1,way=arc.way,edge=j,forward=f,road=arc.road,state=state,
+                                       metres=round(arc.length*fraction,1),fraction=round(fraction,5),
+                                       whole_arc_lower_seconds=round(o.lo if o else arc.base_time_s,3),
+                                       whole_arc_upper_seconds=round(o.hi,3) if o and o.hi<inf else None))
+        meta['traffic_optimistic_path_m_by_state']={k:round(v,1) for k,v in lower_states.items()}
+        meta['traffic_optimistic_uncertain_arcs']=len(issues)
+        meta['traffic_optimistic_effective_individual_seconds']=[round(t,3) for t in optimistic['individual_seconds']]
+        meta['traffic_optimistic_issue_states']=dict((state,sum(row['state']==state for row in issues)) for state in sorted({row['state'] for row in issues}))
+        if issues and local_gap is not None and local_gap>tolerance:
+            _LOG.debug('TRAFFIC optimistic witness uncertainty count=%d states=%s details=%s',len(issues),meta['traffic_optimistic_issue_states'],sorted(issues,key=lambda row:-row['metres'])[:30])
+    if optimistic is not None:
+        bounds={**bounds,'traffic_lower_result':optimistic,'traffic_lower_bounds':optimistic_bounds} 
+    _LOG.debug('TRAFFIC joint local lower=%s incumbent=%s gap=%s relaxed=%s',local_lower,meta['traffic_incumbent_seconds'],local_gap,relaxed)
+    if expired:
+        _LOG.debug('TRAFFIC snapshot expired during solve tiles=%d; publishing pinned result, refresh next cycle',expired)
+    if result:
+        # Measure only actually traversed fractions, not full snap edges.
+        metres=defaultdict(float); seconds=defaultdict(float); observed_m=observed_s=fallback_m=raster_fill_m=0.
+        for i in sources:
+            for j,forward,start,end in result['route_paths'][i]:
+                if start==end: continue
+                arc=next(a for a in profile.by_edge[j] if a.forward==forward)
+                key=(j,forward);state=obs[key].state if key in obs else 'unknown'
+                lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
+                rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
+                seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))
+                for a,b in obs[key].raster_fill if key in obs else ():
+                    raster_fill_m+=arc.length*max(0.,min(hi,b)-max(lo,a))
+                for a,b in obs[key].fallback if key in obs else ():
+                    fallback_m+=arc.length*max(0.,min(hi,b)-max(lo,a))
+                for a,b in obs[key].covered if key in obs else ():
+                    left,right=max(lo,a),min(hi,b)
+                    if left>=right: continue
+                    observed_m+=arc.length*(right-left)
+                    observed_s+=sum((min(right,h)-max(left,l))*rate for l,h,rate in rates if min(right,h)>max(left,l))
+        meta['traffic_path_m_by_state']={k:round(v,1) for k,v in metres.items()}
+        meta['traffic_path_seconds_by_state']={k:round(v,1) for k,v in seconds.items()}
+        meta['traffic_path_vector_observed_m']=round(observed_m,1)
+        meta['traffic_path_osm_gap_fallback_m']=round(fallback_m,1)
+        meta['traffic_path_raster_interval_m']=round(raster_fill_m,1)
+        meta['traffic_vector_raster_mixed_arcs']=sum(bool(obs[k].covered and obs[k].raster_fill) for k in keys if k in obs)
+        meta['traffic_path_vector_observed_seconds']=round(observed_s,1)
+        raster_intervals=[obs[k].relative_interval for k in keys if k in obs and obs[k].relative_interval is not None]
+        if raster_intervals:
+            meta['traffic_raster_relative_interval_arcs']=len(raster_intervals)
+            meta['traffic_raster_relative_unbounded_arcs']=sum(hi==inf for lo,hi in raster_intervals)
+            _LOG.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
+        _LOG.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
+    _LOG.debug('TRAFFIC result status=%s reason=%s coverage=%s matches=%s tiles_vector=%d tiles_raster=%d time_s=%s static_s=%s snap_changed=%s model_complete=%s',status,blocked,path_counts,counts,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],result.get('travel_seconds') if result else None,initial.get('travel_seconds') if initial else None,snap_changed,conditional)
+    _LOG.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
+    run.remaining=max(0.,run.deadline-client.clock())
+    return result,bounds,meta,expiry

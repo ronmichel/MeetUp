@@ -1,0 +1,82 @@
+"""MeetUp integration."""
+import logging
+import shutil
+from pathlib import Path
+from .const import PLATFORMS, DOMAIN
+from .coordinator import MeetingCoordinator
+from .tile_grid import CACHE_SCHEMA
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup(hass, config):
+    """Register manual maintenance actions; require a specific config entry."""
+    import voluptuous as vol
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers.service import async_register_admin_service
+
+    async def dispatch(call):
+        entry=hass.config_entries.async_get_entry(call.data['config_entry_id'])
+        if (entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED
+                or not getattr(entry, 'runtime_data', None)):
+            raise HomeAssistantError('MeetUp entry is not loaded')
+        coordinator=entry.runtime_data
+        if call.service=='clear_cache':
+            await coordinator.clear_cached_maps()
+        else:
+            await coordinator.force_recalculate()
+
+    schema=vol.Schema({vol.Required('config_entry_id'):str})
+    hass.services.async_register(DOMAIN,'recalculate',dispatch,schema=schema)
+    async_register_admin_service(hass,DOMAIN,'clear_cache',dispatch,schema=schema)
+    return True
+
+
+async def async_setup_entry(hass, entry):
+    _LOGGER.debug('SETUP begin: entry=%s title=%r', entry.entry_id, entry.title)
+    coordinator = MeetingCoordinator(hass, entry)
+    entry.runtime_data = coordinator
+    _LOGGER.debug('SETUP forwarding platforms: %r', PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _LOGGER.debug('SETUP platforms forwarded; starting listeners')
+    entry.async_on_unload(coordinator.start())
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    _LOGGER.debug('SETUP scheduling initial refresh')
+    entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
+    _LOGGER.debug('SETUP complete: entry=%s', entry.entry_id)
+    return True
+
+
+async def _reload(hass, entry):
+    _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass, entry):
+    _LOGGER.debug('UNLOAD begin: entry=%s', entry.entry_id)
+    result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if result:
+        from .traffic.client import release_client
+        release_client(hass,getattr(getattr(entry,'runtime_data',None),'traffic_client',None),entry.entry_id)
+    _LOGGER.debug('UNLOAD complete: entry=%s result=%s', entry.entry_id, result)
+    return result
+
+
+async def async_remove_entry(hass, entry):
+    from homeassistant.helpers.storage import Store
+    _LOGGER.debug('REMOVE deleting map and budget: entry=%s', entry.entry_id)
+    await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.{CACHE_SCHEMA}').async_remove()
+    # Removal only: discard obsolete active indices without reading them.
+    for suffix in ('', '.xyz13'):
+        await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}{suffix}').async_remove()
+    await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.budget').async_remove()
+    def remove_tiles():
+        root=Path(hass.config.path('.storage',f'{DOMAIN}.{entry.entry_id}.tiles'))
+        try:
+            if root.exists():
+                shutil.rmtree(root)
+        except OSError:
+            _LOGGER.warning("Unable to remove tile cache %s", root, exc_info=True)
+    await hass.async_add_executor_job(remove_tiles)
+    _LOGGER.debug('REMOVE complete')

@@ -1,0 +1,522 @@
+"""Disk-backed local OSM provider. All methods run outside the HA event loop.
+
+A PBF header bounding box is NOT a coverage polygon. A matching .geojson or .poly sidecar
+is required; ambiguous coverage must fall back to Overpass, not an empty map.
+"""
+import json
+import logging
+import os
+import sqlite3
+import tempfile
+import time
+import zlib
+from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+from threading import Lock
+from weakref import WeakValueDictionary
+
+from .connector import LINE_BARRIERS
+from .tiles import validate_raw, stamp
+from .osm_sources import NODE_TAGS as SOURCE_NODE_TAGS, EXCEPTION_TAGS, RESTRICTIONS, rounded_bbox
+
+_LOGGER = logging.getLogger(__name__)
+INDEX_SCHEMA = 2
+SOURCE_IDENTITY_SCHEMA = 1
+_LOCKS=WeakValueDictionary()
+_LOCKS_GUARD=Lock()
+
+def index_lock(path):
+    with _LOCKS_GUARD:
+        key=str(path.absolute())
+        lock=_LOCKS.get(key)
+        if lock is None:
+            lock=Lock(); _LOCKS[key]=lock
+        return lock
+
+NODE_TAGS=frozenset(SOURCE_NODE_TAGS)
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def compact_json(value):
+    raw=encode(value)
+    data=raw.encode('utf8')
+    if len(data)>=128:
+        packed=zlib.compress(data,3)
+        if len(packed)<len(data)-4:return packed
+    return raw
+
+
+def decode_json(value):
+    return json.loads(zlib.decompress(value) if isinstance(value,bytes) else value)
+
+
+def compact_coord(value):
+    """Losslessly store ordinary OSM 1e-7 degree coordinates as 32-bit ints.
+
+    Nonstandard precision retains the original SQLite REAL (no rounding).
+    """
+    scaled=round(value*10_000_000)
+    return scaled if scaled/10_000_000==value else value
+
+
+def node_row(row):
+    i,lat,lon,tags=row
+    return i,lat/10_000_000 if type(lat) is int else lat,lon/10_000_000 if type(lon) is int else lon,tags
+
+
+def selected_way(tags):
+    return 'highway' in tags or tags.get('barrier') in LINE_BARRIERS
+
+
+def standalone_node(tags):
+    return 'barrier' in tags and (tags['barrier'] not in ('kerb','entrance') or bool(EXCEPTION_TAGS & tags.keys()))
+
+
+def segment_hits(a,b,box):
+    """Closed rectangle/segment intersection (coordinates in lat, lon)."""
+    lo,hi=0.,1.
+    for x,y,mn,mx in zip(a,b,box[:2],box[2:]):
+        delta=y-x
+        if not delta:
+            if not mn<=x<=mx: return False
+            continue
+        u,v=sorted(((mn-x)/delta,(mx-x)/delta))
+        lo,hi=max(lo,u),min(hi,v)
+        if lo>hi: return False
+    return True
+
+
+def parse_poly(text):
+    """Osmosis polygon: multiple outer rings, exclusion rings prefixed '!'."""
+    lines=iter(text.splitlines())
+    next(lines, None)  # title
+    rings=[]
+    for line in lines:
+        name=line.strip()
+        if not name: continue
+        if name=='END':
+            if not rings or not any(not hole for hole,_ in rings): break
+            if any(x.strip() for x in lines): raise ValueError('Trailing polygon data')
+            return rings
+        points=[]
+        for row in lines:
+            if row.strip()=='END': break
+            lon,lat=map(float,row.split())
+            if not (-180<=lon<=180 and -90<=lat<=90): raise ValueError('Invalid polygon coordinate')
+            points.append((lat,lon))
+        if len(set(points))<3: raise ValueError('Invalid polygon ring')
+        if points[-1]!=points[0]: points.append(points[0])
+        if any(abs(a[1]-b[1])>180 for a,b in zip(points,points[1:])):
+            raise ValueError('Antimeridian polygon unsupported')
+        rings.append((name.startswith('!'),points))
+    raise ValueError('Incomplete coverage polygon')
+
+
+def inside(point, ring):
+    lat,lon=point
+    result=False
+    for (a,x),(b,y) in zip(ring,ring[1:]):
+        if (a>lat)!=(b>lat) and lon < x+(y-x)*(lat-a)/(b-a): result=not result
+    return result
+
+
+def covered(box,rings):
+    """Conservative: reject tiles touching any ring, including holes wholly inside."""
+    s,w,n,e=rounded_bbox(box)
+    # Small boundary margin for coordinate rounding, clipping and seam effects.
+    box=(s-1e-5,w-1e-5,n+1e-5,e+1e-5)
+    p=(s,w)
+    return (any(not hole and inside(p,r) for hole,r in rings)
+            and not any(hole and inside(p,r) for hole,r in rings)
+            and not any(segment_hits(a,b,box) for _,r in rings for a,b in zip(r,r[1:])))
+
+
+def parse_geojson(text):
+    """Accept Polygon/MultiPolygon and their Feature wrappers, fail closed."""
+    def geometry(obj):
+        kind=obj['type']
+        if kind=='Feature':
+            yield from geometry(obj['geometry'])
+        elif kind=='FeatureCollection':
+            for feature in obj['features']: yield from geometry(feature)
+        elif kind in ('Polygon','MultiPolygon'):
+            for polygon in ([obj['coordinates']] if kind=='Polygon' else obj['coordinates']):
+                if not polygon: raise ValueError('Empty polygon')
+                for i,ring in enumerate(polygon):
+                    pts=[(float(v[1]),float(v[0])) for v in ring]
+                    if len(set(pts))<3 or pts[0]!=pts[-1] or any(not (-90<=a<=90 and -180<=b<=180) for a,b in pts):
+                        raise ValueError('Invalid GeoJSON ring')
+                    if any(abs(a[1]-b[1])>180 for a,b in zip(pts,pts[1:])): raise ValueError('Antimeridian polygon unsupported')
+                    yield bool(i),pts
+        else: raise ValueError('Unsupported coverage geometry')
+    try: rings=list(geometry(json.loads(text)))
+    except (TypeError,KeyError,IndexError,OverflowError,RecursionError) as exc: raise ValueError('Invalid GeoJSON') from exc
+    if not rings: raise ValueError('Empty coverage')
+    return rings
+
+
+def sidecar(path):
+    # bayern-latest.osm.pbf -> bayern-latest.poly or bayern.poly
+    name=path.name.removesuffix('.osm.pbf').removesuffix('.pbf')
+    candidates=[path.with_name(stem+suffix) for suffix in ('.geojson','.poly') for stem in (name,name.removesuffix('-latest'))]
+    return next((p for p in candidates if p.is_file()),None)
+
+
+def identity(path, poly):
+    st=path.stat()
+    return sha256(encode([SOURCE_IDENTITY_SCHEMA,str(path.resolve()),st.st_dev,st.st_ino,st.st_size,
+                          st.st_mtime_ns,st.st_ctime_ns,sha256(poly).hexdigest()]).encode()).hexdigest()
+
+
+def rows_for(db,table,ids):
+    ids=list(ids)
+    for start in range(0,len(ids),500):
+        part=ids[start:start+500]
+        rows=db.execute(f'SELECT * FROM {table} WHERE id IN ({",".join("?" for _ in part)})',part)
+        yield from (map(node_row,rows) if table=='nodes' else rows)
+
+
+def stream_pbf(path,kinds=None):
+    """Copy ephemeral pyosmium objects into plain Python data as they stream."""
+    try:
+        import osmium
+    except ImportError:
+        from .pbf_binary import stream
+        yield from stream(path,kinds)
+        return
+    if not hasattr(osmium,"FileProcessor"):
+        from .pbf_binary import stream
+        yield from stream(path,kinds)
+        return
+    processor=osmium.FileProcessor(str(path))
+    header=processor.header
+    if header.has_multiple_object_versions:
+        raise ValueError('Historical PBF files are unsupported')
+    timestamp=header.get('osmosis_replication_timestamp') or None
+    yield timestamp
+    types={'n':'node','w':'way','r':'relation'}
+    for obj in processor:
+        typ=types.get(obj.type_str())
+        if typ is None or (kinds is not None and typ not in kinds): continue
+        tags=dict(obj.tags)
+        if typ=='node':
+            yield {'type':typ,'id':obj.id,'lat':obj.location.lat,'lon':obj.location.lon,'tags':tags}
+        elif typ=='way' and selected_way(tags):
+            yield {'type':typ,'id':obj.id,'nodes':[n.ref for n in obj.nodes],'tags':tags}
+        elif typ=='relation' and tags.get('type') in RESTRICTIONS:
+            yield {'type':typ,'id':obj.id,'members':[{'type':types[m.type],'ref':m.ref,'role':m.role} for m in obj.members],'tags':tags}
+
+
+DDL='''
+CREATE TABLE metadata (version TEXT PRIMARY KEY, timestamp TEXT, schema INTEGER NOT NULL);
+CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat INTEGER NOT NULL, lon INTEGER NOT NULL, tags TEXT);
+CREATE TABLE ways (id INTEGER PRIMARY KEY, refs BLOB NOT NULL, tags TEXT NOT NULL);
+CREATE VIRTUAL TABLE way_space USING rtree(id,s,n,w,e);
+CREATE VIRTUAL TABLE incomplete_space USING rtree(id,s,n,w,e);
+CREATE VIRTUAL TABLE barrier_space USING rtree(id,s,n,w,e);
+CREATE TABLE relations (id INTEGER PRIMARY KEY, raw TEXT NOT NULL);
+CREATE TABLE parents (way INTEGER, relation INTEGER, PRIMARY KEY(way,relation)) WITHOUT ROWID;
+'''
+
+
+def pack_refs(refs):
+    out=bytearray();last=0
+    for ref in refs:
+        delta=ref-last;last=ref
+        v=2*delta if delta>=0 else -2*delta-1
+        while v>=128:
+            out.append((v&127)|128);v>>=7
+        out.append(v)
+    return bytes(out)
+
+
+def unpack_refs(data):
+    from .pbf_binary import varint,zigzag
+    pos=last=0;refs=[]
+    while pos<len(data):
+        v,pos=varint(data,pos);last+=zigzag(v);refs.append(last)
+    return refs
+
+
+def build_index(path,target,version):
+    """Two passes: preserve every selected way, store only referenced/safety nodes.
+
+    Membership is disk-backed, so even regional extracts need no huge Python set.
+    The temporary ID table is never part of the published database.
+    """
+    initial_stat=path.stat()
+    target.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.pbf-',suffix='.sqlite',dir=target.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(tmp)) as db:
+            db.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;'+DDL+'CREATE TEMP TABLE needed (id INTEGER PRIMARY KEY);')
+            stream=iter(stream_pbf(path,{'way','relation'}));timestamp=next(stream)
+            if timestamp:
+                date=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
+                if date.tzinfo is None: raise ValueError('PBF timestamp has no timezone')
+                timestamp=date.astimezone(timezone.utc).isoformat().replace('+00:00','Z')
+            ways=[];needed=[];rels=[];parents=[];way_count=0
+            def flush():
+                db.executemany('INSERT INTO ways VALUES (?,?,?)',ways);ways.clear()
+                db.executemany('INSERT OR IGNORE INTO needed VALUES (?)',needed);needed.clear()
+                db.executemany('INSERT INTO relations VALUES (?,?)',rels);rels.clear()
+                db.executemany('INSERT OR IGNORE INTO parents VALUES (?,?)',parents);parents.clear()
+            for el in stream:
+                typ=el['type'];ident=el['id'];tags=el.get('tags',{})
+                if typ=='way' and selected_way(tags):
+                    refs=el['nodes']
+                    if not refs: continue
+                    ways.append((ident,pack_refs(refs),compact_json(tags)))
+                    needed.extend((i,) for i in refs);way_count+=1
+                elif typ=='relation' and tags.get('type') in RESTRICTIONS:
+                    rels.append((ident,compact_json(el)))
+                    parents.extend((m['ref'],ident) for m in el['members'] if m['type']=='way')
+                if len(needed)>=16384 or len(rels)>=4096: flush()
+            flush()
+            _LOGGER.info('PBF pass 1 complete: %d selected ways, %d referenced nodes',way_count,db.execute('SELECT count(*) FROM needed').fetchone()[0])
+            stream=iter(stream_pbf(path,{'node'}));next(stream)
+            batch=[];count=retained=0
+            def flush_nodes():
+                nonlocal retained
+                ids=[el['id'] for el in batch]
+                required=set()
+                for start in range(0,len(ids),500):
+                    part=ids[start:start+500]
+                    required.update(r[0] for r in db.execute(f'SELECT id FROM needed WHERE id IN ({",".join("?" for _ in part)})',part))
+                nodes=[];barriers=[]
+                for el in batch:
+                    ident=el['id'];tags=el.get('tags',{});lat,lon=el['lat'],el['lon']
+                    barrier=standalone_node(tags)
+                    if ident not in required and not barrier: continue
+                    nodes.append((ident,compact_coord(lat),compact_coord(lon),compact_json(tags) if NODE_TAGS & tags.keys() else None))
+                    if barrier: barriers.append((ident,lat,lat,lon,lon))
+                db.executemany('INSERT INTO nodes VALUES (?,?,?,?)',nodes)
+                db.executemany('INSERT INTO barrier_space VALUES (?,?,?,?,?)',barriers)
+                retained+=len(nodes);batch.clear()
+            for el in stream:
+                if el['type']!='node': continue
+                batch.append(el);count+=1
+                if len(batch)>=8192: flush_nodes()
+                if count%1_000_000==0: _LOGGER.info('PBF pass 2: %d nodes read; %d retained',count,retained)
+            flush_nodes()
+            if not count and not way_count: raise ValueError('Empty PBF')
+            db.execute('DROP TABLE needed')
+            good=[];bad=[];incomplete=0
+            for ident,data in db.execute('SELECT id,refs FROM ways'):
+                refs=set(unpack_refs(data));coords=[r[1:3] for r in rows_for(db,'nodes',refs)]
+                if not coords:
+                    # No geographic anchor at all: cannot safely locate this missing way.
+                    bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
+                else:
+                    lats,lons=zip(*coords)
+                    bbox=(ident,min(lats),max(lats),min(lons),max(lons))
+                    if len(coords)!=len(refs) or max(lons)-min(lons)>180:
+                        bad.append(bbox if max(lons)-min(lons)<=180 else (ident,-90.,90.,-180.,180.));incomplete+=1
+                    else: good.append(bbox)
+                if len(good)+len(bad)>=4096:
+                    db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good);good.clear()
+                    db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad);bad.clear()
+            db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good)
+            db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad)
+            db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
+            _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576)
+        final_stat=path.stat()
+        if (initial_stat.st_dev,initial_stat.st_ino,initial_stat.st_size,initial_stat.st_mtime_ns,initial_stat.st_ctime_ns)!=(final_stat.st_dev,final_stat.st_ino,final_stat.st_size,final_stat.st_mtime_ns,final_stat.st_ctime_ns):
+            raise ValueError('PBF changed during index construction')
+        os.replace(tmp,target)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def extract_tile(db,box,version,timestamp,max_bytes):
+    s,w,n,e=rounded_bbox(box)
+    query='SELECT id FROM {} WHERE s<=? AND n>=? AND w<=? AND e>=?'
+    args=(n,s,e,w)
+    if db.execute(query.format('incomplete_space'),args).fetchone():
+        raise ValueError('Tile intersects an incomplete PBF way')
+    ways=[]; nodes={}; relations=set(); size=0
+    def charge(el):
+        nonlocal size
+        size+=len(encode(el).encode('utf8'))+1
+        if size>max_bytes: raise ValueError('Local tile exceeds decoded response size limit')
+    for wid, in db.execute(query.format('way_space'),args):
+        _,refs,tags=db.execute('SELECT * FROM ways WHERE id=?',(wid,)).fetchone()
+        refs=unpack_refs(refs)
+        found={r[0]:r for r in rows_for(db,'nodes',set(refs))}
+        if len(found)!=len(set(refs)): raise ValueError('Incomplete local way')
+        coords=[found[i][1:3] for i in refs]
+        if not any(s<=a<=n and w<=b<=e for a,b in coords) and not any(segment_hits(a,b,(s,w,n,e)) for a,b in zip(coords,coords[1:])): continue
+        el={'type':'way','id':wid,'nodes':refs,'tags':decode_json(tags)}
+        charge(el); ways.append(el)
+        for i,r in found.items():
+            if i not in nodes:
+                el=node_element(r); charge(el); nodes[i]=el
+        relations.update(r[0] for r in db.execute('SELECT relation FROM parents WHERE way=?',(wid,)))
+    for nid, in db.execute(query.format('barrier_space'),args):
+        if nid in nodes: continue
+        r=node_row(db.execute('SELECT * FROM nodes WHERE id=?',(nid,)).fetchone())
+        if s<=r[1]<=n and w<=r[2]<=e:
+            el=node_element(r); charge(el); nodes[nid]=el
+    rels=[]
+    for _,raw in rows_for(db,'relations',relations):
+        el=decode_json(raw); charge(el); rels.append(el)
+    raw={'osm3s':{'timestamp_osm_base':timestamp},'elements':ways+list(nodes.values())+rels}
+    validate_raw(raw)
+    return {'bbox':list(box),'timestamp':time.time(),'raw':raw,'source':'pbf','pbf_version':version}
+
+
+def node_element(row):
+    ident,lat,lon,tags=row
+    el={'type':'node','id':ident,'lat':lat,'lon':lon}
+    if tags: el['tags']=decode_json(tags)
+    return el
+
+
+class PBFProvider:
+    def __init__(self,path,index_path):
+        self.path=Path(path)
+        self.index=Path(index_path)
+        self.lock=index_lock(self.index)
+        self._failed_version=None
+        self._retry_at=0.
+        self.status="not_checked"
+        self._version=None
+        self._rings=None
+        self._coverage_cache={}
+        self._tile_failures={}
+
+    def _forget_source(self):
+        # The coordinator separately retains already extracted old tiles.
+        # A missing/invalid sidecar must not authorize new local coverage.
+        self._version=None
+        self._rings=None
+        self._coverage_cache.clear()
+        self._tile_failures.clear()
+
+    def probe(self):
+        """Cheap version/coverage discovery; never creates the index."""
+        try:
+            poly=sidecar(self.path)
+            if poly is None:
+                self._forget_source()
+                self.status="coverage_unknown"
+                return None
+            data=poly.read_bytes()
+            version=identity(self.path,data)
+            if version!=self._version:
+                self._rings=(parse_geojson if poly.suffix=='.geojson' else parse_poly)(data.decode('utf8'))
+                self._version=version
+                self._coverage_cache.clear();self._tile_failures.clear()
+                self.status="available"
+            return version
+        except (OSError,ValueError,RuntimeError):
+            self._forget_source()
+            self.status="source_unavailable"
+            return None
+
+    def covers(self,box):
+        if not self._rings or not self._version:return False
+        key=tuple(box)
+        if key not in self._coverage_cache:
+            if len(self._coverage_cache)>=8192:self._coverage_cache.clear()
+            self._coverage_cache[key]=covered(box,self._rings)
+        return self._coverage_cache[key]
+
+    def coverage_mask(self,boxes):
+        """Potentially available local tiles, including known incomplete ways."""
+        if not self.ready():return [False]*len(boxes)
+        now=time.monotonic()
+        self._tile_failures={k:v for k,v in self._tile_failures.items() if v>now}
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                def valid(b):
+                    if not self.covers(b) or tuple(b) in self._tile_failures:return False
+                    s,w,n,e=rounded_bbox(b)
+                    return not db.execute('SELECT 1 FROM incomplete_space WHERE s<=? AND n>=? AND w<=? AND e>=? LIMIT 1',(n,s,e,w)).fetchone()
+                return [valid(b) for b in boxes]
+        except (OSError,sqlite3.Error):return [False]*len(boxes)
+
+    def snapshot_timestamp(self):
+        """Actual OSM timestamp of the current ready index, or None."""
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                version,timestamp,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
+            if version==self._version and schema==INDEX_SCHEMA:
+                return stamp({'osm3s':{'timestamp_osm_base':timestamp}})[0]
+        except (OSError,sqlite3.Error,TypeError,ValueError): pass
+        return None
+
+    def can_prepare(self):
+        return not (self._version==self._failed_version and time.monotonic()<self._retry_at)
+
+    def ready(self):
+        if not self._version: return False
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                meta=db.execute('SELECT version,schema FROM metadata').fetchone()
+            return bool(meta and meta==(self._version,INDEX_SCHEMA))
+        except (OSError,sqlite3.Error): return False
+
+    def prepare(self):
+        version=self.probe()
+        if not version: return False
+        if version==self._failed_version and time.monotonic()<self._retry_at: return False
+        if self.ready():
+            self.status='ready';return True
+        if not self.lock.acquire(blocking=False):
+            self.status='building_index';return False
+        try:
+            if self.ready(): self.status='ready';return True
+            self.status='building_index'
+            _LOGGER.info('Building compact local OSM PBF index')
+            build_index(self.path,self.index,version)
+            if self.probe()!=version:
+                self.status='source_changed';return False
+            self.status='ready';_LOGGER.info('Local OSM PBF index ready');return True
+        except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
+            self._failed_version=version;self._retry_at=time.monotonic()+300
+            self.status='index_failed'
+            _LOGGER.warning('Local OSM PBF index unavailable (%s); falling back to Overpass',type(exc).__name__)
+            return False
+        finally: self.lock.release()
+
+    def tile(self,box,max_bytes,build=True):
+        version=self.probe()
+        if not version: return None
+        if not self.covers(box):
+            # Coverage is per tile, not a failure of the entire provider.
+            return None
+        if not self.ready():
+            if not build or not self.prepare(): return None
+        if not build and self._tile_failures.get(tuple(box),0)>time.monotonic():return None
+        index_stat=None
+        try:
+            index_stat=self.index.stat()
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                v,ts,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
+                if v!=version or schema!=INDEX_SCHEMA: return None
+                record=extract_tile(db,box,v,ts,max_bytes)
+            if self.probe()!=version:
+                self.status='source_changed';return None
+            self.status='ready';return record
+        except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
+            self.status='tile_failed'
+            if not build:self._tile_failures[tuple(box)]=time.monotonic()+300
+            # SQLITE_BUSY/LOCKED/IOERR are not corruption. Never delete a
+            # healthy index because of a transient SQLite/FS failure. Even
+            # definite corruption may refer to a replaced index inode.
+            code=getattr(exc,'sqlite_errorcode',0) & 0xff
+            if index_stat is not None and code in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB) and self.lock.acquire(blocking=False):
+                try:
+                    current=self.index.stat()
+                    if (current.st_dev,current.st_ino)==(index_stat.st_dev,index_stat.st_ino):
+                        self.index.unlink(missing_ok=True)
+                except OSError:pass
+                finally:self.lock.release()
+            _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
+            return None

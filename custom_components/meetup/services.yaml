@@ -1,0 +1,18 @@
+recalculate:
+  name: Recalculate meeting point
+  description: Recalculate the selected entry, ignoring the movement threshold but respecting download limits.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: meetup
+clear_cache:
+  name: Clear map cache
+  description: Delete the selected entry's shared OSM tile cache. The request budget is retained.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: meetup

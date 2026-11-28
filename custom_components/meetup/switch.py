@@ -1,0 +1,95 @@
+"""Mutually exclusive per-person travel mode controls."""
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.helpers.restore_state import RestoreEntity
+from .entity import MeetingEntity
+from .sensor import source_name
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    c = entry.runtime_data
+    async_add_entities([cls(c, entry, i) for i in range(len(c.trackers))
+                        for cls in (CarMode, StationaryMode, TrafficMode)])
+
+
+class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
+    def __init__(self, c, entry, i):
+        self.i = i
+        key = self.mode + '_mode'
+        super().__init__(c, entry, f'{key}_{i+1}')
+        self._attr_translation_key = key
+        self._attr_translation_placeholders = {'tracker': source_name(c, i)}
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def is_on(self):
+        return self.coordinator.requested_modes()[self.i] == self.mode
+
+    def coordinator_state(self):
+        return (self.available, self.is_on)
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        previous = await self.async_get_last_state()
+        state = previous.state if previous is not None else None
+        self.coordinator.restore_mode(self.i, self.mode,
+                                      state == 'on' if state in ('on', 'off') else None)
+        self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
+        self.async_write_ha_state()
+        self._last_coordinator_signature = self.coordinator_state()
+
+    async def async_turn_on(self, **kwargs):
+        self.coordinator.set_mode(self.i, self.mode, True)
+
+    async def async_turn_off(self, **kwargs):
+        self.coordinator.set_mode(self.i, self.mode, False)
+
+
+class CarMode(ModeSwitch):
+    mode = 'car'
+    _attr_icon = 'mdi:car'
+
+
+class StationaryMode(ModeSwitch):
+    mode = 'stationary'
+    _attr_icon = 'mdi:map-marker'
+
+
+class TrafficMode(ModeSwitch):
+    mode = 'traffic'
+    _attr_icon = 'mdi:traffic-light'
+
+    @property
+    def available(self):
+        return self.coordinator.requested_modes()[self.i]=='car'
+
+    @property
+    def is_on(self):
+        return self.coordinator.requested_traffic()[self.i]
+
+    @property
+    def extra_state_attributes(self):
+        modes=getattr(self.coordinator,'traffic_modes',())
+        return {'traffic_preference':bool(modes[self.i]) if len(modes)>self.i else False}
+
+    async def async_added_to_hass(self):
+        await MeetingEntity.async_added_to_hass(self)
+        previous=await self.async_get_last_state()
+        state=previous.state if previous is not None else None
+        preference=getattr(previous,'attributes',{}).get('traffic_preference')
+        if type(preference) is bool: self.coordinator.set_traffic(self.i,preference,restore=True)
+        elif state in ('on','off'): self.coordinator.set_traffic(self.i,state=='on',restore=True)
+        self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
+        self.async_write_ha_state()
+        self._last_coordinator_signature=self.coordinator_state()
+
+    def coordinator_state(self):
+        return (self.available,self.is_on,self.extra_state_attributes)
+
+    async def async_turn_on(self,**kwargs):
+        self.coordinator.set_traffic(self.i,True)
+
+    async def async_turn_off(self,**kwargs):
+        self.coordinator.set_traffic(self.i,False)

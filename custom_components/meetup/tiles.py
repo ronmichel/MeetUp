@@ -1,0 +1,357 @@
+"""Permanent bounded geographic tile cache, independent of Home Assistant."""
+import gzip
+import json
+import logging
+import os
+import tempfile
+import time
+import shutil
+from datetime import datetime
+from math import ceil, cos, floor, isfinite, radians
+from pathlib import Path
+import re
+import zlib
+from .routing import R, way_allowed, blocked, foot_directions
+from .connector import obstacle_way, obstacle_signature
+
+_LOGGER = logging.getLogger(__name__)
+from .tile_grid import tile_bbox, MAX_TILE_SIDE_M, OSM_ZOOM, CACHE_SCHEMA
+
+def stamp(raw):
+    try:
+        v=raw['osm3s']['timestamp_osm_base']
+        t=datetime.fromisoformat(v.replace('Z','+00:00'))
+        if t.tzinfo is not None:
+            return t.timestamp(),v
+    except (KeyError,TypeError,AttributeError,ValueError,OverflowError,OSError):
+        pass
+    return None,None
+
+
+def validate_raw(raw):
+    """Reject malformed or partial server replies before replacing a tile.
+
+    Missing node references are diagnosed by merge_records separately:
+    a mixed snapshot can still be useful, but cannot be certified as fresh.
+    """
+    if not isinstance(raw, dict) or 'remark' in raw or not isinstance(raw.get('elements'), list):
+        raise ValueError('Incomplete or invalid OSM response')
+    for element in raw['elements']:
+        if not isinstance(element, dict) or type(element.get('id')) is not int:
+            raise ValueError('OSM element without integer ID')
+        tags = element.get('tags', {})
+        if not isinstance(tags, dict) or not all(isinstance(k, str) and isinstance(v, str) for k,v in tags.items()):
+            raise ValueError('Invalid OSM tags')
+        if element.get('type') == 'node':
+            try:
+                lat, lon = element['lat'], element['lon']
+                valid = type(lat) in (int, float) and type(lon) in (int, float) and isfinite(lat) and isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
+            except (TypeError, KeyError, ValueError, OverflowError):
+                valid = False
+            if not valid:
+                raise ValueError('Invalid OSM node coordinates')
+        elif element.get('type') == 'way':
+            refs = element.get('nodes')
+            if not isinstance(refs, list) or not all(type(n) is int for n in refs):
+                raise ValueError('Invalid OSM way references')
+        elif element.get('type') == 'relation':
+            members=element.get('members')
+            if not isinstance(members,list) or any(not isinstance(m,dict) or m.get('type') not in ('node','way','relation') or type(m.get('ref')) is not int or not isinstance(m.get('role'),str) for m in members):
+                raise ValueError('Invalid OSM relation members')
+        else:
+            raise ValueError('Unexpected OSM element type')
+    return raw
+
+
+def valid_record(record, key):
+    if not isinstance(record, dict) or record.get('bbox') != list(tile_bbox(key)):
+        return False
+    try:
+        if type(record['timestamp']) not in (int,float) or not isfinite(record['timestamp']) or not 0 < record['timestamp'] <= 253402300799:
+            return False
+        validate_raw(record['raw'])
+        return True
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+class TileDisk:
+    """Gzipped JSON, atomic replacement; all methods must run in executor."""
+    def __init__(self, root, endpoint, touch_on_read=False):
+        self.base=Path(root)
+        self.root=self.base/CACHE_SCHEMA
+        self._migrated=False
+        self._stats=None
+        self.touch_on_read=touch_on_read
+
+    def migrate(self):
+        """Import all compatible legacy namespaces once; newest OSM snapshot wins.
+
+        Leave legacy files intact until the atomic completion marker is written.
+        A failed migration can be retried without losing the original records.
+        """
+        if self._migrated:
+            return
+        marker=self.base/f'.{CACHE_SCHEMA}-migration-done'
+        if not marker.exists():
+            imported=0
+            for directory in sorted(self.base.glob(f'{CACHE_SCHEMA}-*')):
+                if not directory.is_dir() or not re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
+                    continue
+                for path in directory.glob('*.json.gz'):
+                    try:
+                        key=tuple(map(int,path.name[:-8].split('_')))
+                        with gzip.open(path,'rt',encoding='utf8') as f:
+                            record=json.load(f)
+                        if not valid_record(record,key):
+                            continue
+                        nodes={el['id'] for el in record['raw']['elements'] if el['type']=='node'}
+                        if any(ref not in nodes for el in record['raw']['elements'] if el['type']=='way' for ref in el['nodes']):
+                            continue
+                    except (EOFError,ValueError,TypeError,IndexError,RecursionError,zlib.error):
+                        continue
+                    except OSError as exc:
+                        if isinstance(exc,gzip.BadGzipFile):
+                            continue
+                        raise
+                    current=self._read(key)
+                    def priority(r):
+                        t,_=stamp(r['raw'])
+                        return (t if t is not None else float('-inf'),r['timestamp'])
+                    if current is None or priority(record)>priority(current):
+                        self._write(key,record)
+                        imported+=1
+            self.base.mkdir(parents=True,exist_ok=True)
+            marker.touch()
+            if imported: _LOGGER.info("Migrated %d compatible OSM tiles into server-independent cache",imported)
+        # Old copies are only removed after all writes succeeded.
+        for directory in self.base.glob(f'{CACHE_SCHEMA}-*'):
+            if directory.is_dir() and re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
+                try: shutil.rmtree(directory)
+                except OSError: _LOGGER.warning("Could not remove migrated legacy OSM tile namespace",exc_info=True)
+        self._migrated=True
+        self._stats=None
+
+    def path(self,key):
+        return self.root/f'{key[0]}_{key[1]}.json.gz'
+
+    def read(self,key):
+        self.migrate()
+        return self._read(key)
+
+    def _read(self,key):
+        try:
+            with gzip.open(self.path(key),'rt',encoding='utf8') as f:
+                record=json.load(f)
+            if not valid_record(record,key):
+                raise ValueError('Invalid tile record')
+            if self.touch_on_read:
+                # Approximate LRU; no per-poll metadata writes. Active tiles
+                # are protected by the coordinator even without a disk read.
+                try:
+                    if time.time()-self.path(key).stat().st_mtime>3600:
+                        os.utime(self.path(key),None)
+                except OSError:
+                    _LOGGER.debug('Could not update tile access time',exc_info=True)
+            return record
+        except FileNotFoundError:
+            return None
+        except (OSError,EOFError,ValueError,TypeError,RecursionError,zlib.error):
+            _LOGGER.warning('TILE corrupt/unreadable %s; will fetch again',key,exc_info=True)
+            return None
+
+    def read_many(self,keys):
+        result={}
+        for k in keys:
+            record=self.read(k)
+            if record is not None:
+                result[k]=record
+        return result
+
+    def stats(self):
+        self.migrate()
+        if self._stats is not None:
+            return dict(self._stats)
+        count=size=0
+        for path in self.root.glob('*.json.gz'):
+            try:
+                size+=path.stat().st_size
+                count+=1
+            except FileNotFoundError:
+                pass
+        self._stats={'tile_cache_total':count,'tile_cache_size_bytes':size}
+        return dict(self._stats)
+
+    def prune(self,max_bytes,protected):
+        """Evict oldest inactive tiles only; active coverage is a soft floor."""
+        if not max_bytes or self.stats()['tile_cache_size_bytes']<=max_bytes:
+            return 0
+        protected={self.path(k) for k in protected}
+        entries=[]
+        for path in self.root.glob('*.json.gz'):
+            if path not in protected:
+                try:
+                    st=path.stat()
+                    entries.append((st.st_mtime,path,st.st_size))
+                except FileNotFoundError:
+                    pass
+        removed=0
+        for _,path,size in sorted(entries):
+            if self._stats['tile_cache_size_bytes']<=max_bytes:
+                break
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                # File was externally removed since stat; reconcile counters
+                # without reporting it as an eviction performed by us.
+                pass
+            except OSError:
+                _LOGGER.warning('Could not evict inactive cache tile',exc_info=True)
+                continue
+            else:
+                removed += 1
+            self._stats['tile_cache_size_bytes']=max(0,self._stats['tile_cache_size_bytes']-size)
+            self._stats['tile_cache_total']=max(0,self._stats['tile_cache_total']-1)
+        return removed
+
+    def clear(self):
+        """Remove shared tiles, not the request budget or PBF index."""
+        if self.root.exists():
+            shutil.rmtree(self.root)
+        for directory in self.base.glob(f'{CACHE_SCHEMA}-*'):
+            if directory.is_dir() and re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
+                shutil.rmtree(directory)
+        self._migrated=True
+        self._stats={'tile_cache_total':0,'tile_cache_size_bytes':0}
+
+    def write(self,key,record):
+        self.migrate()
+        self._write(key,record)
+
+    def _write(self,key,record):
+        if not valid_record(record,key):
+            raise ValueError('Invalid tile record')
+        self.root.mkdir(parents=True,exist_ok=True)
+        old_size=None
+        try:
+            old_size=self.path(key).stat().st_size
+        except FileNotFoundError:
+            pass
+        fd,name=tempfile.mkstemp(prefix='.tile-',dir=self.root)
+        try:
+            with os.fdopen(fd,'wb') as f:
+                with gzip.GzipFile(fileobj=f,mode='wb',compresslevel=3 if record.get('source')=='pbf' else 6) as z:
+                    z.write(json.dumps(record,ensure_ascii=False,separators=(',',':')).encode('utf8'))
+                f.flush()
+                os.fsync(f.fileno())
+                new_size=os.fstat(f.fileno()).st_size
+            os.replace(name,self.path(key))
+            if self._stats is not None:
+                self._stats['tile_cache_total'] += int(old_size is None)
+                self._stats['tile_cache_size_bytes'] = max(0,self._stats['tile_cache_size_bytes'] + new_size-(old_size or 0))
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+
+def routing_signature(element):
+    """Only fields consumed by from_osm affect routing equivalence."""
+    tags=element.get('tags',{})
+    if element['type']=='node':
+        return (element['lat'],element['lon'],blocked(tags))
+    if element['type']=='relation':
+        return (False,)  # walking does not consume motorcar restrictions
+    obstacle=obstacle_signature(element)
+    if not way_allowed(element):
+        return (False,obstacle)
+    return (tuple(element.get('nodes',[])), True, obstacle, *foot_directions(tags))
+
+
+def merge_records(records,bbox,endpoint):
+    """Deduplicate full ways and nodes by (type,id), prefer newest source.
+    Report conflicting versions, use oldest source/download for freshness."""
+    if not records:
+        raise ValueError('No tiles to merge')
+    elements={}
+    conflicts=set()
+    car_conflicts=set()
+    from .driving import car_allowed, car_blocked, directions, speed_kmh, stop_allowed
+    def car_signature(el):
+        tags=el.get('tags',{})
+        if el['type']=='node': return (el['lat'],el['lon'],car_blocked(tags))
+        if el['type']=='relation': return (el.get('members'),tags)
+        if not car_allowed(tags): return (False,obstacle_signature(el))
+        return (tuple(el['nodes']),directions(tags),speed_kmh(tags,'forward'),speed_kmh(tags,'backward'),stop_allowed(tags),obstacle_signature(el))
+    stamps=[]
+    seen=set()
+    duplicates=0
+    owners={}
+    duplicate_owners={}
+    # Include walkable references from *all* source versions, not just the
+    # winning way version: a way may have become inaccessible meanwhile.
+    def routing_nodes():
+        walkable_nodes = {ref for record in records.values()
+                          for el in record['raw']['elements']
+                          if el['type'] == 'way' and (way_allowed(el) or obstacle_way(el.get('tags',{})))
+                          for ref in el['nodes']}
+        car_nodes={ref for record in records.values() for el in record['raw']['elements'] if el['type']=='way' and (car_allowed(el.get('tags',{})) or obstacle_way(el.get('tags',{}))) for ref in el['nodes']}
+        # Standalone mapped barrier nodes are also used by the connector guard.
+        walkable_nodes.update(el['id'] for record in records.values() for el in record['raw']['elements']
+                              if el['type']=='node' and blocked(el.get('tags',{})))
+        car_nodes.update(el['id'] for record in records.values() for el in record['raw']['elements']
+                         if el['type']=='node' and car_blocked(el.get('tags',{})))
+        return walkable_nodes,car_nodes
+    walkable_nodes=car_nodes=None
+    def priority(item):
+        key,record=item
+        t,_=stamp(record['raw'])
+        return (t if t is not None else float('-inf'),record['timestamp'],key)
+    for key,record in sorted(records.items(),key=priority):
+        t,v=stamp(record['raw'])
+        stamps.append((t,v))
+        if v is not None:
+            seen.add(v)
+        for el in record['raw']['elements']:
+            ident=(el['type'],el['id'])
+            if ident in elements:
+                duplicates+=1
+                keys=duplicate_owners.setdefault(ident,{owners[ident]})
+                keys.add(key)
+                if el == elements[ident]:
+                    # Identical PBF/full-way overlap: no profile signatures needed.
+                    elements[ident]=el;owners[ident]=key
+                    continue
+                if walkable_nodes is None: walkable_nodes,car_nodes=routing_nodes()
+                relevant = el['type'] != 'node' or el['id'] in walkable_nodes
+                if relevant and (ident in conflicts or routing_signature(elements[ident]) != routing_signature(el)):
+                    conflicts.add(ident)
+                car_relevant=el['type']!='node' or el['id'] in car_nodes
+                if car_relevant and (ident in car_conflicts or car_signature(elements[ident])!=car_signature(el)):
+                    car_conflicts.add(ident)
+            elements[ident]=el
+            owners[ident]=key
+    conflict_keys = {key for ident in conflicts for key in duplicate_owners[ident]}
+    # Never certify an unknown source as fresh; choose oldest actual timestamp.
+    oldest=min(stamps,key=lambda x:x[0])[1] if all(t is not None for t,v in stamps) else None
+    newest=max((x for x in stamps if x[0] is not None),default=(None,None),key=lambda x:x[0])[1]
+    raw={'elements':list(elements.values()),'osm3s':{'timestamp_osm_base':oldest}}
+    # Missing referenced nodes indicate broken/incompatible source snapshots.
+    nodes={ident[1] for ident in elements if ident[0]=='node'}
+    missing=0
+    car_missing=0
+    car_missing_keys=set()
+    missing_keys=set()
+    for ident,el in elements.items():
+        if el['type']!='way': continue
+        count=sum(i not in nodes for i in el.get('nodes',[]))
+        if not count: continue
+        obstacle=obstacle_way(el.get('tags',{}))
+        if way_allowed(el) or obstacle:
+            missing+=count;missing_keys.add(owners[ident])
+        if car_allowed(el.get('tags',{})) or obstacle:
+            car_missing+=count;car_missing_keys.add(owners[ident])
+    return {'bbox':list(bbox),'timestamp':min(r['timestamp'] for r in records.values()),'endpoint':endpoint,'raw':raw,
+            'tile_signature':[[*k,records[k]['timestamp']] for k in sorted(records)],'tile_count':len(records),'tile_keys':[list(k) for k in sorted(records)],'tile_conflicts':len(conflicts),'tile_conflict_keys':[list(k) for k in sorted(conflict_keys)],'tile_missing_refs':missing,'tile_missing_ref_keys':[list(k) for k in sorted(missing_keys)],'tile_duplicates':duplicates,
+            'tile_car_conflicts':len(car_conflicts),'tile_car_conflict_keys':[list(k) for k in sorted({key for ident in car_conflicts for key in duplicate_owners[ident]})],
+            'tile_car_missing_refs':car_missing,'tile_car_missing_ref_keys':[list(k) for k in sorted(car_missing_keys)],
+            'tile_snapshot_mixed':len(seen)>1 or any(t is None for t,v in stamps),'osm_data_newest_timestamp':newest}

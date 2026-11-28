@@ -110,6 +110,12 @@ class Profile:
         return out
 
     @cached_property
+    def incoming(self):
+        out=defaultdict(list)
+        for a in self.arcs: out[a.v].append(a)
+        return out
+
+    @cached_property
     def by_edge(self):
         out=defaultdict(list)
         for a in self.arcs: out[a.edge].append(a)
@@ -154,7 +160,7 @@ class Profile:
 
 def reuse_profile_indexes(profile, previous, edge_count, arc_count):
     """Share immutable arc lists for unchanged keys; copy changed lists."""
-    for name, key in (('adjacency',lambda a:a.u),('by_edge',lambda a:a.edge)):
+    for name, key in (('adjacency',lambda a:a.u),('incoming',lambda a:a.v),('by_edge',lambda a:a.edge)):
         if name not in previous.__dict__: continue
         index=defaultdict(list,getattr(previous,name))
         changed=defaultdict(list)
@@ -290,7 +296,7 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -656,6 +662,42 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         best_attachment=min(best_attachment,t)
                         for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
                     vals.append(best_attachment)
+                pair_checks=0
+                if astar and fixed_two_sided and result is not None and all(x>max_snap+2 for x in clearance):
+                    from .graph_bounds import fixed_attachment_pair_bound
+                    for i in mobile:
+                        H=horizon(i)
+                        if not isfinite(H) or vals[i]>=H or i not in target_choices: continue
+                        profile=profiles[modes[i]]
+                        # Forward A* settles every potentially improving first
+                        # attachment. Relax turn restrictions for the suffix:
+                        # this can only decrease the remaining cost.
+                        opens={k:p for k,p in index.nodes if k in profile.graph.nodes}
+                        first=[(p,arrivals[i][k][0]) for k,p in opens.items()
+                               if k in arrivals[i] and arrivals[i][k][0]+distance(p,points[anchor])/speeds[i]<H]
+                        if not first:
+                            vals[i]=max(vals[i],H)
+                            continue
+                        reverse={}; done=set(); queue=[]
+                        def backward_offer(node,cost):
+                            f=cost+distance(points[i],profile.graph.nodes[node])/speeds[i]
+                            if f<H and cost<reverse.get(node,inf):
+                                reverse[node]=cost
+                                heappush(queue,(f,cost,node))
+                        for node,choices_at_node in target_choices[i].items():
+                            for a,f,d in choices_at_node:
+                                cost=partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0.
+                                backward_offer(node,cost+connector(i,d))
+                        last=[]
+                        while queue:
+                            _,cost,node=heappop(queue)
+                            if node in done or cost!=reverse[node]: continue
+                            done.add(node)
+                            if node in opens: last.append((opens[node],cost))
+                            for a in profile.incoming.get(node,()):
+                                backward_offer(a.u,cost+weight(i,a))
+                        vals[i]=max(vals[i],fixed_attachment_pair_bound(first,last,speeds[i],H))
+                        pair_checks+=1
                 vals=tuple(vals)
             domains=0
             # Static nearest-snap mixed proof only; no traffic rematching,
@@ -666,7 +708,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 from .graph_bounds import strengthen_mixed_mobile
                 vals,domains=strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,start_choices,cutoff,vals,result['travel_seconds'])
             bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores,
-                    'sealed_walking_domains':domains,'fixed_astar':astar}
+                    'sealed_walking_domains':domains,'fixed_astar':astar,'fixed_pair_checks':pair_checks if anchor is not None else 0}
             if optimistic_boundary:
                 bounds.update(optimistic_boundary=True, snap_domain='full_radius', cost_scope='frozen_matched_costs')
             if anchor is not None and result is None and alternative:

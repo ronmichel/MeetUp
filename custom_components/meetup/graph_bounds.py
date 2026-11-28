@@ -220,3 +220,35 @@ def strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,starts,cutoff,s
             if lower<=improved[i]: break
         improved[i]=max(improved[i],lower)
     return tuple(improved),len(sealed)
+
+
+def fixed_attachment_pair_bound(first,last,speed,horizon,cell_m=500.):
+    """Bound every excursion between first and last open base nodes.
+
+    Entries are (position, known prefix/suffix seconds). Every real path
+    pays both labels plus at least the chord distance between the points
+    divided by the global speed cap. Grouping by a conservative box and
+    minimum cost only relaxes the bound, including multiple excursions.
+    Both sets must contain all attachments capable of a route below H.
+    """
+    def group(entries):
+        cells={}
+        for p,t in entries:
+            if t>=horizon: continue
+            v=unit_vector(p)
+            key=tuple(floor(a*R/cell_m) for a in v)
+            old=cells.get(key)
+            box=(v,v)
+            cells[key]=(t,box) if old is None else (min(t,old[0]),_union_box(old[1],box))
+        return sorted(cells.values(),key=lambda x:x[0])
+    left,right=group(first),group(last)
+    best=horizon
+    for t,(lo,hi) in left:
+        if not right or t+right[0][0]>=best: break
+        for s,(other_lo,other_hi) in right:
+            base=t+s
+            if base>=best: break
+            chord=sqrt(sum(max(a-d,c-b,0.)**2 for a,b,c,d in zip(lo,hi,other_lo,other_hi)))
+            estimate=base+max(0.,R*(chord-1e-12))/speed
+            best=min(best,estimate)
+    return best

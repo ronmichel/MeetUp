@@ -27,6 +27,8 @@ class FixedTargetAstar(unittest.TestCase):
             try:
                 old,b0=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate,fixed_astar=False)
                 new,b1=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate)
+                _,first_only=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate,fixed_two_sided=False)
+                self.assertGreaterEqual(b1['lower_seconds'],first_only['lower_seconds'])
             except ValueError:
                 continue
             self.assertEqual(old is None,new is None,trial)
@@ -69,3 +71,19 @@ class LazyProfiles(unittest.IsolatedAsyncioTestCase):
             await c.activate({key:rec})
             self.assertEqual(c._graph_kind,'walking')
             self.assertIsNone(c._profiles_cache)
+
+
+class AttachmentPairs(unittest.TestCase):
+    def test_box_bound_never_exceeds_exact_pair_and_can_strengthen(self):
+        from tile_test.graph_bounds import fixed_attachment_pair_bound
+        from tile_test.routing import distance
+        rng=random.Random(324002)
+        strict=0
+        for _ in range(300):
+            left=[(east(BASE,rng.uniform(-10000,10000)),rng.uniform(0,500)) for j in range(20)]
+            right=[(east(BASE,rng.uniform(-10000,10000)),rng.uniform(0,500)) for j in range(20)]
+            exact=min(a+b+distance(p,q)/30. for p,a in left for q,b in right)
+            bound=fixed_attachment_pair_bound(left,right,30.,2000.)
+            self.assertLessEqual(bound,exact+1e-7)
+            strict+=int(bound>min(a for _,a in left)+min(b for _,b in right)+1)
+        self.assertGreater(strict,0)

@@ -805,17 +805,18 @@ weights. Only the corresponding Traffic tiles are requested; the complete edge
 extent is included conservatively. Traffic-dependent OSM boundary checks can
 request additional OSM data, within the existing Overpass limits. Each refresh
 has a shared limit of 20 traffic requests, 6 fetch iterations and 15 seconds
-for starting traffic work (not a hard total refresh wall-time deadline). HTTP
-requests have a maximum 8-second timeout and start at most four per second.
+of network fetch time (not a CPU or total refresh deadline). HTTP requests
+have a maximum 8-second timeout and start at most four per second.
 GPS cache-only retries never initiate traffic requests. Each HA refresh pins
 traffic observations that are valid at its beginning, plus new tiles obtained by
-its bounded lazy loader. If a pinned tile expires before publication, the
-calculation still finishes with that snapshot; the result is published with
-`traffic_snapshot_expired: true`, `traffic_reason: snapshot_expired`, and
-`traffic_pending: true`. Its next normal refresh starts with fresh tiles only
-and downloads only currently relevant missing/expired tiles. A snapshot expiry
-in flight also triggers a next-refresh retry when the usual stationary refresh
-option is off. A superseding travel-mode change still discards the calculation.
+its bounded lazy loader. HTTP TTL expiry never invalidates or interrupts that
+frozen search. If the TTL passes before publication, `traffic_refresh_due`
+and `traffic_tiles_past_ttl` report the scheduling event without replacing the
+actual traffic result classification. The next normal refresh starts with
+fresh tiles only and downloads only relevant missing/expired tiles, including
+when stationary refresh is otherwise paused. A superseding travel-mode change
+still discards the calculation. The historical release notes above describe
+the older expiry behavior; the rules in this section apply to v0.3.25.
 
 
 The ledger and RAM cache are shared across entries with the same API key. The

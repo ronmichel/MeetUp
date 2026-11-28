@@ -68,7 +68,15 @@ eliminates cells by heuristic rank. Spatial index append uses a balanced
 immutable forest; large fixed-target expansions may batch up to 16 local cells.
 Two independent certified local PBF mode snapshots can be restored when all
 input coordinates, accuracy, mode and the source version still match, within
-a bounded RAM budget. No cache migration is needed for these changes.
+a bounded RAM budget. Certified static maps with at least 5,000 edges may
+also produce a background compiled graph snapshot in a separate disposable
+`prepared-v1` cache (one file each for walking/car/mixed, at most 32 MiB per
+file). It includes exact directed arcs, restrictions, obstacle geometry and
+already-built spatial trees. The exact raw record SHA-256 and integration
+version select the snapshot; a payload checksum and bounded explicit binary
+reader detect corruption. A miss always rebuilds from ordinary OSM tiles.
+Writes are throttled and do not delay route publication. No migration is
+performed and no PBF re-indexing is required.
 
 ## Retry and sensitivity hardening (0.3.23)
 

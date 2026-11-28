@@ -67,6 +67,10 @@ async def async_unload_entry(hass, entry):
     _LOGGER.debug('UNLOAD begin: entry=%s', entry.entry_id)
     result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if result:
+        coordinator=getattr(entry,'runtime_data',None)
+        disk=getattr(coordinator,'prepared_disk',None)
+        if disk is not None:
+            await hass.async_add_executor_job(disk.invalidate)
         from .traffic.client import release_client
         release_client(hass,getattr(getattr(entry,'runtime_data',None),'traffic_client',None),entry.entry_id)
     _LOGGER.debug('UNLOAD complete: entry=%s result=%s', entry.entry_id, result)

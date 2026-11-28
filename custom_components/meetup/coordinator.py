@@ -25,6 +25,8 @@ from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_coun
 from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
+from .prepared import PreparedDisk
+from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp
 from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
@@ -507,6 +509,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._saved_active_index = None
         self.bookkeeping_loaded = False
         self.tile_disk = TileDisk(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.tiles"), self.settings["endpoint"], touch_on_read=bool(self.settings["cache_max_mib"]))
+        self.prepared_disk=PreparedDisk(self.tile_disk.base/'prepared-v1')
+        self._prepared_task=None
+        self._prepared_last={}
         self.pbf_provider=None
         # Resolve mount paths and symlinks in an executor on first map use.
         # Keep the existing index location/hash, including symlink aliases.
@@ -1360,13 +1365,30 @@ class MeetingCoordinator(DataUpdateCoordinator):
         raw=cache['raw']
         if old_state:
             raw=await self.hass.async_add_executor_job(preserve_way_prefix,raw,old_state[1])
-        graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental))
-        walked=time.monotonic()
+        desired='car' if car_only else 'mixed' if 'car' in self.physical_modes() else 'walking'
+        disk=getattr(self,'prepared_disk',None)
+        restored=None
+        # No disk hashing on ordinary incremental expansion. Try an exact
+        # compiled snapshot only on cold activation or profile transition.
+        if clean and disk is not None and (self.graph is None or (old_kind=='car')!=car_only):
+            restored=await self.hass.async_add_executor_job(disk.load,records,desired)
         profiles_cache=None
-        if 'car' in self.physical_modes():
-            profiles,index=await self.hass.async_add_executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only))
-            if car_only: graph=profiles['car'].graph
-            profiles_cache=(graph,profiles,index)
+        if restored is not None:
+            graph,profiles=restored
+            walked=time.monotonic()
+            if profiles is not None:
+                nodes={}
+                for profile in profiles.values(): nodes.update(profile.graph.nodes)
+                index=await self.hass.async_add_executor_job(OpenNodeIndex.build,SimpleNamespace(nodes=nodes),coverage)
+                profiles_cache=(graph,profiles,index)
+            self.log('GRAPH prepared disk snapshot restored kind=%s',desired)
+        else:
+            graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental))
+            walked=time.monotonic()
+            if 'car' in self.physical_modes():
+                profiles,index=await self.hass.async_add_executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only))
+                if car_only: graph=profiles['car'].graph
+                profiles_cache=(graph,profiles,index)
         perf=getattr(self,'_search_perf',None)
         if perf is not None:
             perf['graph_activations']+=1
@@ -2304,6 +2326,40 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
         return data
 
+    def queue_prepared_snapshot(self,data):
+        """Best-effort background persistence, never blocks route publication."""
+        disk=getattr(self,'prepared_disk',None)
+        if (disk is None or not data.get('within_tolerance') or data.get('search_pending')
+                or data.get('gps_snapshot_superseded') or self.graph is None
+                or any(self.physical_traffic()) or self.map_conflicting() or not self.active_records):
+            return
+        task=getattr(self,'_prepared_task',None)
+        if task is not None and not task.done(): return
+        kind='car' if self.car_only_graph() else 'mixed' if 'car' in self.physical_modes() else 'walking'
+        graph=self.graph
+        cached=getattr(self,'_profiles_cache',None)
+        profiles=cached[1] if cached and cached[0] is self.graph else None
+        if kind!='walking' and not profiles: return
+        if kind=='car': graph=profiles['car'].graph
+        if len(graph.edges)<5000: return
+        now=time.monotonic()
+        previous=getattr(self,'_prepared_last',{}).get(kind)
+        if previous and (previous[0]() is graph or now-previous[1]<300.): return
+        records=dict(self.active_records);generation=disk.generation
+        async def save():
+            ok=await self.hass.async_add_executor_job(disk.save,records,kind,graph,profiles,generation)
+            self.log('GRAPH prepared disk snapshot kind=%s saved=%s',kind,ok)
+        schedule=getattr(self.config_entry,'async_create_background_task',None)
+        if schedule is None: return
+        coroutine=save()
+        try:
+            self._prepared_task=schedule(self.hass,coroutine,'Save prepared routing snapshot')
+        except (RuntimeError,AttributeError):
+            coroutine.close()
+            return
+        if not hasattr(self,'_prepared_last'): self._prepared_last={}
+        self._prepared_last[kind]=(weakref_ref(graph),now)
+
     async def force_recalculate(self):
         """Ignore movement reuse, but never bypass network cooldown/budget."""
         async with self._maintenance_lock:
@@ -2318,6 +2374,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Explicit user action; preserve the request budget across clearing."""
         async with self._maintenance_lock:
             self._http_generation=getattr(self,'_http_generation',0)+1
+            disk=getattr(self,'prepared_disk',None)
+            if disk is not None:
+                await self.hass.async_add_executor_job(disk.clear)
+                self._prepared_last={}
             await self.hass.async_add_executor_job(self.tile_disk.clear)
             try:
                 await self.store.async_remove()
@@ -2409,6 +2469,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 'schedule_reference_timestamp': data['schedule_reference_timestamp']}
                 if 'schedule_reference_timestamp' in data else None)
             data = publication_data(data)
+            self.queue_prepared_snapshot(data)
             self.log('END refresh: elapsed=%.3fs status=%s mode=%s sources=%s travel_s=%s gps_age=%s quality=%s pending=%s reason=%r', time.monotonic()-start, data.get('status'), data.get('calculation_mode'), data.get('effective_person_count'), data.get('travel_seconds'), data.get('gps_age_status'), data.get('position_quality'), data.get('search_pending'), data.get('reason'))
             self.detail('RESULT data=%r', data)
             return data
@@ -2767,6 +2828,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         car_only=self.car_only_graph()
         if cached is None or cached[0] is not self.graph or (not car_only and 'walking' not in cached[1]):
             def build():
+                disk=getattr(self,'prepared_disk',None)
+                if car_only and disk is not None and not self.map_conflicting():
+                    restored=disk.load(self.active_records,'car')
+                    if restored is not None:
+                        graph,profiles=restored
+                        return profiles,OpenNodeIndex.build(graph,coverage)
                 raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
                 state=getattr(self.graph,'_osm_build_state',None)
                 if state: raw=preserve_way_prefix(raw,state[1])

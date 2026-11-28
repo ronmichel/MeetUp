@@ -101,8 +101,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     # version is never replaced mid-calculation, even across OSM expansions.
     # A new Run starts with only fresh tiles; the shared cache can purge normally.
     run.pin(client,settings)
-    if run.remaining is not None: run.deadline=client.clock()+run.remaining
-    elif run.deadline==inf: run.deadline=client.clock()+15.
+    if run.remaining is None:
+        run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
+    run.deadline=client.clock()+run.remaining
     while True:
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
@@ -136,8 +137,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             else:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
             _LOG.debug("TRAFFIC solver elapsed=%.3fs costs=%d pieces=%d",time.monotonic()-solve_started,len(costs),len(pieces))
-        if any(e.expires<=client.clock() for e in (*vector_tiles.values(),*raster_tiles.values())):
-            blocked='snapshot_expired';break
+        # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
+        # The shared HTTP cache still purges it; the next Run cannot pin it.
         if result is None:
             blocked='traffic_no_route';break
         if local_gap is not None and local_gap<=tolerance+1e-8:
@@ -219,7 +220,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                       'traffic_relaxed_snap_domain':relaxed} if gate_candidate is optimistic else bounds)
         if before_fetch is not None and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
             blocked='osm_first';break
-        if run.requests>=run.max_requests or run.iterations>=run.max_iterations or client.clock()>=run.deadline:
+        if run.requests>=run.max_requests or run.iterations>=run.max_iterations or run.remaining<=0.:
             blocked='refresh_limit';break
         deferred_nonprimary=False
         if strategy=='hybrid':
@@ -244,7 +245,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         run.iterations+=1
         fetched=0
         for tile in missing:
-            if run.requests>=run.max_requests or client.clock()>=run.deadline or not allow_network(): break
+            if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
             vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
             vector_fraction=client.used.get('vector',0)/max(1,vector_limit)
             raster_fraction=client.used.get('raster',0)/max(1,raster_limit)
@@ -260,7 +261,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if (kind,tile) in attempted: continue
                 attempted.add((kind,tile))
                 if run.requests>=run.max_requests or not allow_network(): break
-                entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                if run.remaining<=0.: break
+                started=client.clock()
+                run.deadline=started+run.remaining
+                try:
+                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                finally:
+                    run.remaining=max(0.,run.remaining-max(0.,client.clock()-started))
                 # Count attempts, even on failures; a period reset is not a negative request.
                 if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
                     run.requests+=1
@@ -275,7 +282,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             break
         # Even if auth failed after some successful requests, evaluate the
         # new pinned tiles before publishing; no further HTTP if disabled.
-    # Expiry is a scheduling event, NOT a reason to discard this calculation.
+    # TTL schedules the next search; it cannot invalidate this frozen model.
     entries=list(vector_tiles.values())+list(raster_tiles.values())
     expiry=min((e.expires for e in entries),default=None)
     run.used_expiries=tuple(e.expires for e in entries)
@@ -317,8 +324,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         else: local_lower=None
     else:
         path_counts={};complete=conditional=path_complete=False;local_lower=None;closure=False
-    if expired: blocked='snapshot_expired'
-    elif conditional and blocked!='osm_first': blocked=None
+    if conditional and blocked!='osm_first': blocked=None
     elif blocked is None: blocked='optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path'
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
@@ -327,10 +333,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,
               traffic_vector_tiles_used=len(used_tiles&set(vector_tiles)),traffic_raster_tiles_used=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and (obs[j,f].state.startswith('raster') or obs[j,f].raster_halo) for t in matcher.edge_tiles(j)&set(raster_tiles)}),
               traffic_vector_monthly_used=client.used.get('vector',0),traffic_raster_monthly_used=client.used.get('raster',0),
-              traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','snapshot_expired','osm_first'),traffic_snapshot_expired=bool(expired),traffic_expired_tiles=expired,traffic_local_lower_seconds=local_lower,traffic_lower_seconds=lower,
+              traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','osm_first'),traffic_snapshot_expired=False,traffic_expired_tiles=0,
+              traffic_refresh_due=bool(expired),traffic_tiles_past_ttl=expired,traffic_local_lower_seconds=local_lower,traffic_lower_seconds=lower,
               traffic_snap_changed=snap_changed,traffic_estimated=True,
               traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
               traffic_partial_closure_arcs=sum(bool(o.closed) and sum(b-a for a,b in o.closed)<1.-1e-9 for o in obs.values()),
+              traffic_bounded_ambiguity_arcs=sum(o.state=='ambiguous' and o.hi<inf for o in obs.values()),
+              traffic_ambiguity_upper_used=bool(incumbent is not None and path_counts.get('ambiguous')),
               traffic_incumbent_seconds=incumbent['travel_seconds'] if incumbent is not None else None,
               traffic_local_gap_seconds=local_gap,traffic_snap_relaxed=relaxed if optimistic is not None else None,
               traffic_model_local_within_tolerance=bool(local_gap is not None and local_gap<=tolerance+1e-8))
@@ -365,7 +374,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 arc=next(v for v in profile.by_edge[j] if v.forward==f)
                 o=obs.get((j,f));state=o.state if o else 'unknown';fraction=abs(b-a)
                 lower_states[state]+=arc.length*fraction
-                if o is None or not known_arc(o) or o.state=='raster_green':
+                if o is None or not known_arc(o) or o.state in ('raster_green','ambiguous'):
                     issues.append(dict(source=i+1,way=arc.way,edge=j,forward=f,road=arc.road,state=state,
                                        metres=round(arc.length*fraction,1),fraction=round(fraction,5),
                                        whole_arc_lower_seconds=round(o.lo if o else arc.base_time_s,3),
@@ -380,7 +389,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         bounds={**bounds,'traffic_lower_result':optimistic,'traffic_lower_bounds':optimistic_bounds} 
     _LOG.debug('TRAFFIC joint local lower=%s incumbent=%s gap=%s relaxed=%s',local_lower,meta['traffic_incumbent_seconds'],local_gap,relaxed)
     if expired:
-        _LOG.debug('TRAFFIC snapshot expired during solve tiles=%d; publishing pinned result, refresh next cycle',expired)
+        _LOG.debug('TRAFFIC pinned snapshot retained; tiles past TTL=%d; refresh on next search',expired)
     if result:
         # Measure only actually traversed fractions, not full snap edges.
         metres=defaultdict(float); seconds=defaultdict(float); observed_m=observed_s=fallback_m=raster_fill_m=0.
@@ -391,6 +400,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 key=(j,forward);state=obs[key].state if key in obs else 'unknown'
                 lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
                 rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
+                if incumbent is not None and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
+                    rates=((0.,1.,obs[key].hi),)
                 seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))
                 for a,b in obs[key].raster_fill if key in obs else ():
                     raster_fill_m+=arc.length*max(0.,min(hi,b)-max(lo,a))
@@ -416,5 +427,4 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         _LOG.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
     _LOG.debug('TRAFFIC result status=%s reason=%s coverage=%s matches=%s tiles_vector=%d tiles_raster=%d time_s=%s static_s=%s snap_changed=%s model_complete=%s',status,blocked,path_counts,counts,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],result.get('travel_seconds') if result else None,initial.get('travel_seconds') if initial else None,snap_changed,conditional)
     _LOG.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
-    run.remaining=max(0.,run.deadline-client.clock())
     return result,bounds,meta,expiry

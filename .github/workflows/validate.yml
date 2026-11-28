@@ -101,6 +101,21 @@ jobs:
           print('FIXED_CAR_SWITCH_COMPARISON',json.dumps({'baseline_s':base['car_switch_s'],'candidate_s':new['car_switch_s'],'baseline_tiles':base['car_tiles'],'candidate_tiles':new['car_tiles'],'baseline_builds':base['car_graph_builds'],'candidate_builds':new['car_graph_builds'],'baseline_gap':base['car_gap_seconds'],'candidate_gap':new['car_gap_seconds'],'candidate_perf':new['car_performance']}))
           PY
 
+  traffic-performance:
+    name: Compare cold and incremental traffic matching
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - run: python tests/benchmark_traffic_cache.py
+
   hassfest:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -148,7 +163,7 @@ jobs:
           exit "$status"
 
   release:
-    name: Publish validated v0.3.24
+    name: Publish validated v0.3.25
     needs: [tests, hassfest, hacs, secrets]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -159,14 +174,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish tested v0.3.24 once
+      - name: Publish tested v0.3.25 once
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           version="$(python -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
-          if [[ "$version" != "0.3.24" ]]; then
+          if [[ "$version" != "0.3.25" ]]; then
             echo "This one-time release job does not publish later versions."
             exit 0
           fi
@@ -180,4 +195,4 @@ jobs:
             echo "Release already exists."
             exit 0
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.24.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.25.md

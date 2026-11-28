@@ -108,7 +108,7 @@ class GreenLazyTests(unittest.IsolatedAsyncioTestCase):
         c.cache['raster',tile]=Tile(GREEN,time.monotonic()+120);run=Run.for_refresh(c,SETTINGS)
         c.clock=lambda:time.monotonic()+200
         result,_,meta,_=await route(c,SETTINGS,run,m,self.execute,args,initial,bb,{0},cache_only=True)
-        self.assertEqual(c.calls,[]);self.assertTrue(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_reason'],'snapshot_expired')
+        self.assertEqual(c.calls,[]);self.assertFalse(meta['traffic_snapshot_expired']);self.assertTrue(meta['traffic_refresh_due']);self.assertNotEqual(meta['traffic_reason'],'snapshot_expired')
         self.assertGreater(result['travel_seconds'],initial['travel_seconds'])
         _,_,meta,_=await route(c,SETTINGS,Run.for_refresh(c,SETTINGS),m,self.execute,args,initial,bb,{0},cache_only=True)
         self.assertEqual(c.calls,[]);self.assertEqual(meta['traffic_raster_tiles_used'],0)

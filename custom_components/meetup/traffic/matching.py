@@ -220,16 +220,29 @@ def closure_intervals(values):
 
 
 class Matcher:
-    def __init__(self,profile,zoom=13):
+    def __init__(self,profile,zoom=13,previous=None):
         self.profile=profile;self.zoom=zoom
         self.tiles={};self.road={}
         self.base_times={(a.edge,a.forward):a.base_time_s for a in profile.arcs}
         for a in profile.arcs: self.road[a.edge]=a.road
         # Index OSM edges once, with a small margin for ambiguous parallel ways.
         self.edge_grid=defaultdict(list)
-        for j,e in enumerate(profile.graph.edges):
-            a,b=profile.graph.nodes[e.u],profile.graph.nodes[e.v]
-            for cell in self.cells(a,b,margin=.0005): self.edge_grid[cell].append(j)
+        g=profile.graph;start=0
+        if previous is not None and previous.zoom==zoom:
+            old=previous.profile.graph;n=len(old.edges)
+            if (len(g.edges)>=n and g.edges[:n]==old.edges
+                    and all(g.nodes.get(node)==point for node,point in old.nodes.items())):
+                self.edge_grid.update(previous.edge_grid)
+                self.tiles.update(previous.tiles)
+                start=n
+        changed=set()
+        for j in range(start,len(g.edges)):
+            e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v]
+            for cell in self.cells(a,b,margin=.0005):
+                if start and cell not in changed:
+                    self.edge_grid[cell]=list(self.edge_grid.get(cell,()))
+                    changed.add(cell)
+                self.edge_grid[cell].append(j)
     @staticmethod
     def cells(a,b,margin=0.):
         # ~110m grid; long edges fall back to a bounded collection.
@@ -239,6 +252,48 @@ class Matcher:
         xs=range(floor((w-lon_margin)*scale),floor((e+lon_margin)*scale)+1)
         if len(ys)*len(xs)>10000: return ()
         return ((y,x) for y in ys for x in xs)
+    def transfer_vector_cache(self,previous,snapshot):
+        """Reuse only matches whose entire possible candidate domain is unchanged.
+
+        A new parallel road can invalidate an old match even without touching
+        the previously matched edges. Compare every feature search cell, and
+        exact geometry and directed arc data of every candidate in those cells.
+        Do not transfer raster evidence or aggregate overlays.
+        """
+        if previous is None or previous.zoom!=self.zoom: return 0
+        old,new=previous.profile,self.profile
+        verified={}
+        def unchanged(j):
+            if j not in verified:
+                if j>=len(old.graph.edges) or j>=len(new.graph.edges):
+                    verified[j]=False
+                else:
+                    a,b=old.graph.edges[j],new.graph.edges[j]
+                    verified[j]=(a==b and old.graph.nodes[a.u]==new.graph.nodes[b.u]
+                                 and old.graph.nodes[a.v]==new.graph.nodes[b.v]
+                                 and old.by_edge[j]==new.by_edge[j]
+                                 and previous.road[j]==self.road[j])
+            return verified[j]
+        reused=0
+        for (kind,tile),entry in snapshot.items():
+            if kind!='vector': continue
+            cached=entry.derived.get(previous,{})
+            if 'vector_intervals' not in cached: continue
+            cells=cached.get('vector_cells')
+            if cells is None:
+                cells=frozenset(cell for f in entry.data for a,b in zip(f.points,f.points[1:])
+                                for cell in self.cells(a,b,margin=.0005))
+                cached['vector_cells']=cells
+            if not all(previous.edge_grid.get(cell,())==self.edge_grid.get(cell,())
+                       and all(unchanged(j) for j in self.edge_grid.get(cell,())) for cell in cells):
+                continue
+            target=entry.derived.setdefault(self,{})
+            target['vector_intervals']=cached['vector_intervals']
+            target['vector_cells']=cells
+            reused+=1
+        _LOG.debug('TRAFFIC graph generation reused vector matches=%d',reused)
+        return reused
+
     def edge_tiles(self,j):
         if j not in self.tiles:
             e=self.profile.graph.edges[j];self.tiles[j]=segment_xyz_tiles(self.profile.graph.nodes[e.u],self.profile.graph.nodes[e.v],self.zoom)
@@ -250,7 +305,7 @@ class Matcher:
         """Map each feature segment to all plausible OSM edges, refusing ties.
         Geometrically ambiguous matches remain separate from overlapping observations.
         """
-        intervals=defaultdict(list); ambiguous=set(); features=0
+        intervals=defaultdict(list); ambiguous={}; features=0
         g=self.profile.graph
         for tile,entry in tiles.items():
             closure_log_count=0
@@ -283,12 +338,17 @@ class Matcher:
                             if l<=t<=h and hypot(xx-t*vx,yy-t*vy)<25 and err<=error+5:
                                 competing=True;break
                         key=(j,forward)
+                        fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
                         if competing:
-                            ambiguous.add(key)
+                            # No assignment. Retain the worst finite possibility
+                            # only as an upper interval hypothesis.
+                            bound=fac if fac is not None and isfinite(fac) else inf
+                            ambiguous[key]=max(ambiguous.get(key,1.),bound)
                             if trace: rejected.add(key)
                             continue
-                        fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
-                        if fac is None: ambiguous.add(key);continue
+                        if fac is None or (not isfinite(fac) and fac!=inf):
+                            ambiguous[key]=inf
+                            continue
                         intervals[key].append((lo,hi,fac))
                         if trace:
                             accepted.add(key);max_error=max(max_error,error)
@@ -356,7 +416,7 @@ class Matcher:
             _LOG.debug('TRAFFIC matching overlay hit tiles=%d elapsed=%.3fs',len(entries),time.monotonic()-start)
             return shared['overlay']
         hits=0;misses=0
-        intervals=defaultdict(list);ambiguous=set();features=0
+        intervals=defaultdict(list);ambiguous={};features=0
         for tile,entry in vectors.items():
             cached=entry.derived.setdefault(self,{})
             if 'vector_intervals' not in cached:
@@ -364,7 +424,9 @@ class Matcher:
             else: hits+=1
             found,uncertain,count=cached['vector_intervals']
             for key,values in found.items(): intervals[key].extend(values)
-            ambiguous.update(uncertain);features+=count
+            for key,factor in uncertain.items():
+                ambiguous[key]=max(ambiguous.get(key,1.),factor)
+            features+=count
         matched=time.monotonic()
         obs={};pieces={};counts=Counter();g=self.profile.graph;green_edges={}
         overlap_conflicts=0; junction_fallbacks=0; large_fallbacks=0
@@ -386,6 +448,12 @@ class Matcher:
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue
             edge_tiles=self.edge_tiles(arc.edge)
             available=bool(edge_tiles) and edge_tiles.issubset(vectors.keys()|rasters.keys())
+            ambiguity_upper=inf
+            if key in ambiguous and edge_tiles and edge_tiles.issubset(vectors):
+                # Fully evaluated vector domain only. Worst whole-edge rate
+                # bounds every traversed fraction without assigning a match.
+                factor=max(1.,ambiguous[key],max((f for _,_,f in intervals.get(key,())),default=1.))
+                ambiguity_upper=base*factor
             if key in intervals:
                 values=intervals[key];cuts=sorted({0.,1.,*(x for lo,hi,_ in values for x in (lo,hi))});segments=[];covered_ranges=[];gaps=[];conflict=key in ambiguous;covered=0.
                 for lo,hi in zip(cuts,cuts[1:]):
@@ -400,7 +468,7 @@ class Matcher:
                     else: fac=1.;gaps.append((lo,hi))
                     segments.append((lo,hi,base*fac))
                 if conflict and not any(rate==inf for _,_,rate in segments):
-                    obs[key]=Observation(base,base,inf,'ambiguous');counts['ambiguous']+=1;continue
+                    obs[key]=Observation(base,base,ambiguity_upper,'ambiguous');counts['ambiguous']+=1;continue
                 total=sum((hi-lo)*rate for lo,hi,rate in segments)
                 # Absent observations use defined OSM costs only once all
                 # intersecting vector tiles have been evaluated without conflict.
@@ -432,7 +500,7 @@ class Matcher:
                 pieces[key]=tuple(segments)
                 counts[state]+=1;continue
             if key in ambiguous:
-                obs[key]=Observation(base,base,inf,'ambiguous');counts['ambiguous']+=1;continue
+                obs[key]=Observation(base,base,ambiguity_upper,'ambiguous');counts['ambiguous']+=1;continue
             if available and edge_tiles.issubset(vectors):
                 obs[key]=Observation(base,base,base,'unmonitored');counts['unmonitored']+=1;continue
             if rasters and available and edge_tiles.issubset(rasters):

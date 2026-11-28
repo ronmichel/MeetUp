@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.24 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.25 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -805,17 +805,18 @@ weights. Only the corresponding Traffic tiles are requested; the complete edge
 extent is included conservatively. Traffic-dependent OSM boundary checks can
 request additional OSM data, within the existing Overpass limits. Each refresh
 has a shared limit of 20 traffic requests, 6 fetch iterations and 15 seconds
-for starting traffic work (not a hard total refresh wall-time deadline). HTTP
-requests have a maximum 8-second timeout and start at most four per second.
+of network fetch time (not a CPU or total refresh deadline). HTTP requests
+have a maximum 8-second timeout and start at most four per second.
 GPS cache-only retries never initiate traffic requests. Each HA refresh pins
 traffic observations that are valid at its beginning, plus new tiles obtained by
-its bounded lazy loader. If a pinned tile expires before publication, the
-calculation still finishes with that snapshot; the result is published with
-`traffic_snapshot_expired: true`, `traffic_reason: snapshot_expired`, and
-`traffic_pending: true`. Its next normal refresh starts with fresh tiles only
-and downloads only currently relevant missing/expired tiles. A snapshot expiry
-in flight also triggers a next-refresh retry when the usual stationary refresh
-option is off. A superseding travel-mode change still discards the calculation.
+its bounded lazy loader. HTTP TTL expiry never invalidates or interrupts that
+frozen search. If the TTL passes before publication, `traffic_refresh_due`
+and `traffic_tiles_past_ttl` report the scheduling event without replacing the
+actual traffic result classification. The next normal refresh starts with
+fresh tiles only and downloads only relevant missing/expired tiles, including
+when stationary refresh is otherwise paused. A superseding travel-mode change
+still discards the calculation. The historical release notes above describe
+the older expiry behavior; the rules in this section apply to v0.3.25.
 
 
 The ledger and RAM cache are shared across entries with the same API key. The
@@ -1387,3 +1388,14 @@ Map data © OpenStreetMap contributors — https://www.openstreetmap.org/copyrig
 ## Privacy and reporting
 
 Never commit or share raw Home Assistant logs, configuration, `.storage`, local OSM extracts, caches, traffic responses, API keys, or GPS histories. Debug logs and diagnostic scripts may expose coordinates, tile IDs, entity names and local paths. Review and redact any shared output. Test fixtures are synthetic and do not require live credentials.
+
+## Traffic snapshot lifetime (0.3.25)
+A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries, and may fetch missing or expired tiles. No artificial TTL extension or persistent traffic cache is introduced.
+
+Vector matching is reused after a graph change only when every candidate grid cell, candidate geometry, road class and directed arc is exactly unchanged. A newly added competing road invalidates the affected tile. Raster matching and aggregate overlays are rebuilt. Car-only/zone scenarios also avoid building unused walking profiles with traffic enabled.
+
+The traffic network time budget counts time spent in fetches, not CPU matching/route solving; request and iteration limits still apply. A useful intermediate traffic route may be published without absolute schedule timestamps while local or online map expansion continues.
+
+Static all-snap, closure-free attachment bounds are used to distinguish a geographically sealed search from an unresolved local matching gap. Only when the outside lower bound excludes a route improving the verified incumbent by the requested tolerance may map expansion stop on this basis. The local result remains provisional. Fixed-target A* accepts validated frozen traffic costs, including closed and piecewise arcs, and uses the same conservative speed cap.
+
+Finite ambiguous vector hypotheses on fully evaluated edge tiles use a conservative interval from static cost to the worst plausible observed whole-edge rate. No speed is assigned to the ambiguous road. Unknown speeds and possible closures retain an unbounded upper cost. An upper witness may traverse a bounded ambiguous edge at its pessimistic cost, explicitly reported by `traffic_ambiguity_upper_used`. This is conditional on the existing geometric/OSM model, not an OpenLR decode or a guarantee about real traffic. Matcher grid cells are also reused with copy-on-write after an exact geometry-prefix check.

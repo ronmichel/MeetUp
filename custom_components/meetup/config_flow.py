@@ -77,16 +77,20 @@ def flatten(data, *, previous=None):
     expert = values.pop('expert', None)
     if isinstance(expert, dict):
         values.update({k: v for k, v in expert.items() if k in EXPERT})
-        for key in ('pbf_path','pbf_index_dir','traffic_api_key'):
-            values[key]=expert.get(key,'')
-    # An omitted optional field in a collapsed section is not a request to
-    # disable the automatic failover. Preserve the previous choice on edits.
+    # HA may omit optional fields in a collapsed section or after clearing.
+    # Preserve omissions; an explicit empty value or !clear resets a field.
     if isinstance(expert,dict) or previous is not None:
-        values.setdefault('overpass_fallbacks',(previous or {}).get('overpass_fallbacks','auto'))
+        for key in ('pbf_path','pbf_index_dir','traffic_api_key','overpass_fallbacks'):
+            values.setdefault(key,(previous or {}).get(key,DEFAULTS[key]))
     for key in ('name', 'endpoint', 'traffic_api_key', 'pbf_path', 'pbf_index_dir', 'overpass_fallbacks'):
         if isinstance(values.get(key), str):
             values[key] = values[key].strip()
-    if values.get('overpass_fallbacks')=='off': values['overpass_fallbacks']=''
+    for key in ('pbf_path','pbf_index_dir','traffic_api_key'):
+        if values.get(key)=='!clear' and (key in data or isinstance(expert,dict) and key in expert):
+            values[key]=''
+    fallback=values.get('overpass_fallbacks')
+    if isinstance(fallback,str) and fallback.lower() in ('auto','off'):
+        values['overpass_fallbacks']='auto' if fallback.lower()=='auto' else ''
     return values
 
 

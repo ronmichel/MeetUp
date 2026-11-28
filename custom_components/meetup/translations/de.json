@@ -44,7 +44,7 @@
               "daily_mib": "Netzwerkbudget pro 24 h",
               "max_response_mib": "Max. entpackte Antwortgröße",
               "cache_max_mib": "Kachel-Cache-Limit (0 = unbegrenzt)",
-              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr)",
+              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr; !clear = entfernen)",
               "traffic_strategy": "Verkehrsstrategie",
               "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
               "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
@@ -52,9 +52,9 @@
               "traffic_ttl": "Maximales Traffic-Cache-Alter",
               "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
               "traffic_zoom": "TomTom-Traffic-Zoom",
-              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
+              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; !clear = aus)",
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
-              "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
+              "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
             }
           }
@@ -110,7 +110,7 @@
               "daily_mib": "Netzwerkbudget pro 24 h",
               "max_response_mib": "Max. entpackte Antwortgröße",
               "cache_max_mib": "Kachel-Cache-Limit (0 = unbegrenzt)",
-              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr)",
+              "traffic_api_key": "TomTom API-Schlüssel (nur Verkehr; !clear = entfernen)",
               "traffic_strategy": "Verkehrsstrategie",
               "traffic_vector_limit": "Monatliches Vektor-Anfragelimit",
               "traffic_raster_limit": "Monatliches Raster-Anfragelimit",
@@ -118,9 +118,9 @@
               "traffic_ttl": "Maximales Traffic-Cache-Alter",
               "traffic_refresh_stationary": "Traffic ohne GPS-Bewegung aktualisieren",
               "traffic_zoom": "TomTom-Traffic-Zoom",
-              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; leer = aus)",
+              "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; !clear = aus)",
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
-              "pbf_index_dir": "PBF-Indexverzeichnis (leer = automatisch /media/meetup oder /config/meetup_cache)",
+              "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
             }
           }

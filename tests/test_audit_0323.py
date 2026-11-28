@@ -75,6 +75,20 @@ class FallbackSettings(unittest.TestCase):
         self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':''}})['overpass_fallbacks'],'')
         self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{})
 
+    def test_expert_omissions_and_explicit_clears(self):
+        flow,_,_=load_ui()
+        prior={'pbf_path':'maps/test.pbf','pbf_index_dir':'maps/index','traffic_api_key':'example-key','overpass_fallbacks':'https://example.invalid/api'}
+        for payload in ({'interval':30},{'interval':30,'expert':{}},{'expert':{'daily_requests':12}}):
+            values=flow.flatten(payload,previous=prior)
+            self.assertEqual({key:values[key] for key in prior},prior)
+        for clear in ('','!clear'):
+            for key in ('pbf_path','pbf_index_dir','traffic_api_key'):
+                values=flow.flatten({'expert':{key:clear}},previous=prior)
+                self.assertEqual({k:values[k] for k in prior},{**prior,key:''})
+        for value,expected in ((' OFF ',''),('Off',''),('AUTO','auto'),('', '')):
+            values=flow.flatten({'expert':{'overpass_fallbacks':value}},previous=prior)
+            self.assertEqual(values['overpass_fallbacks'],expected)
+
 
 class CoordinatorIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_blocked_index_wait_reuses_then_rechecks_after_build(self):

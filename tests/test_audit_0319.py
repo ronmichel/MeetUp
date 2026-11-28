@@ -178,7 +178,7 @@ class CoordinatorHardening(unittest.IsolatedAsyncioTestCase):
 
 
 class ExpertFields(unittest.TestCase):
-    def test_omitted_optional_fields_clear_and_schema_has_no_default(self):
+    def test_initial_optional_fields_default_and_schema_has_no_default(self):
         from test_second_audit import load_ui
         flow,_,_=load_ui()
         fields={'pbf_path','pbf_index_dir','overpass_fallbacks','traffic_api_key'}

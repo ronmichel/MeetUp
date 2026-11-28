@@ -44,7 +44,7 @@
               "daily_mib": "Network budget per 24h",
               "max_response_mib": "Maximum decoded response size",
               "cache_max_mib": "Tile cache limit (0 = unlimited)",
-              "traffic_api_key": "TomTom API key (traffic only)",
+              "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
               "traffic_strategy": "Traffic strategy",
               "traffic_vector_limit": "Monthly vector request limit",
               "traffic_raster_limit": "Monthly raster request limit",
@@ -52,9 +52,9 @@
               "traffic_ttl": "Maximum traffic cache age",
               "traffic_refresh_stationary": "Refresh traffic without GPS movement",
               "traffic_zoom": "TomTom Traffic zoom",
-              "pbf_path": "Local OSM PBF file (relative to /config or absolute; empty = off)",
+              "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
               "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
-              "pbf_index_dir": "PBF index directory (empty = auto /media/meetup or /config/meetup_cache)",
+              "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)"
             }
           }
@@ -110,7 +110,7 @@
               "daily_mib": "Network budget per 24h",
               "max_response_mib": "Maximum decoded response size",
               "cache_max_mib": "Tile cache limit (0 = unlimited)",
-              "traffic_api_key": "TomTom API key (traffic only)",
+              "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
               "traffic_strategy": "Traffic strategy",
               "traffic_vector_limit": "Monthly vector request limit",
               "traffic_raster_limit": "Monthly raster request limit",
@@ -118,9 +118,9 @@
               "traffic_ttl": "Maximum traffic cache age",
               "traffic_refresh_stationary": "Refresh traffic without GPS movement",
               "traffic_zoom": "TomTom Traffic zoom",
-              "pbf_path": "Local OSM PBF file (relative to /config or absolute; empty = off)",
+              "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
               "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
-              "pbf_index_dir": "PBF index directory (empty = auto /media/meetup or /config/meetup_cache)",
+              "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)"
             }
           }

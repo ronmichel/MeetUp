@@ -2427,7 +2427,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             self.remember_static_mode_result(self.static_mode_key(points,self.gps_accuracy,memo_groups),data)
                     return {**data, **meta}
                 self.detail('GPS recheck changed: points=%r accuracy=%r', points, self.gps_accuracy)
-                if attempt and plan_inputs(data) is not None:
+                fixed_changed=any(self.source_is_zone(i) and tuple(a)!=tuple(b)
+                                  for i,(a,b) in enumerate(zip(points,original)))
+                if attempt and not fixed_changed and plan_inputs(data) is not None:
                     # A bounded retry is still useful while trackers move.
                     # Preserve its actual baseline, grouping and certificate;
                     # never claim that the latest (unrouted) GPS fix was used.
@@ -2651,8 +2653,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def speed_metadata(self):
         speeds = self.model_speeds()
         out={'person_count': len(speeds), 'speeds_kmh': list(speeds)}
+        if any(self.source_is_zone(i) for i in range(len(speeds))):
+            out['zone_sources']=[i+1 for i in range(len(speeds)) if self.source_is_zone(i)]
         if hasattr(self,'car_modes'):
-            out.update(travel_modes=list(self.physical_modes()), walking_speeds_kmh=list(configured_speeds(self.settings)),
+            out.update(travel_modes=list(self.physical_modes()), walking_speeds_kmh=[None if self.source_is_zone(i) else v for i,v in enumerate(configured_speeds(self.settings))],
                        car_speed_cap_kmh=CAR_CAP_KMH, osm_tile_zoom=OSM_ZOOM, speed_semantics='walking_constant_or_car_upper_bound',
                        traffic_status='disabled', snap_connector_model='mapped_obstacle_filter')
             if any(self.physical_traffic()):

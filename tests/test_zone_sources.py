@@ -1,0 +1,168 @@
+"""Fixed HA zone sources: exact targets, lifecycle and UI regression."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+import importlib
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import test_tiles as fixtures
+from test_second_audit import load_ui
+from test_mode_switches import init_modes
+from test_stationary import StationaryCoordinatorTests
+from test_proximity import BASE, east
+from tile_test.const import entry_settings, configured_speeds
+from tile_test.proximity import group_positions, anchor_groups
+from tile_test.uncertainty import offset_point
+
+NOW=datetime.now(timezone.utc)
+
+def state(point, *, zone=False, stale=False, status=None):
+    return types.SimpleNamespace(
+        state=status if status is not None else ('0' if zone else 'home'),
+        attributes={'latitude':point[0],'longitude':point[1],
+                    **({'radius':1000} if zone else {'gps_accuracy':5})},
+        last_updated=NOW-timedelta(days=30 if stale else 0))
+
+class ZoneConfiguration(unittest.IsolatedAsyncioTestCase):
+    async def test_new_and_reconfigured_sources(self):
+        flow,_,_=load_ui()
+        data={'person_count':2,'tracker_1':'zone.example','tracker_2':'person.example','endpoint':'https://example.org/api','speed_1':999}
+        self.assertEqual(flow.validate(data),{})
+        self.assertEqual(data['speed_1'],0.)
+        self.assertEqual(configured_speeds(entry_settings(data,{})),(0.,5.))
+        self.assertEqual(flow.validate({**data,'tracker_2':'zone.example'}),{'base':'duplicate_trackers'})
+        self.assertEqual(flow.validate({**data,'tracker_1':'zone.'}),{'base':'invalid_tracker'})
+        self.assertEqual(flow.validate({**data,'tracker_1':'person.new'}),{'speed_1':'invalid_speed'})
+        opts=flow.MeetUpOptionsFlow()
+        opts.hass=None;opts.config_entry=types.SimpleNamespace(data=data,options={})
+        opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
+        with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'source_schema',return_value='sources'),patch.object(flow,'schema',return_value='settings'):
+            self.assertEqual((await opts.async_step_init())['step_id'],'init')
+            self.assertEqual((await opts.async_step_init({'tracker_1':'person.new','tracker_2':'person.example'}))['step_id'],'settings')
+            result=await opts.async_step_settings({'endpoint':'https://example.org/api','speed_1':5,'speed_2':6})
+            self.assertEqual(result['data']['tracker_1'],'person.new')
+            self.assertEqual(result['data']['speed_1'],5.)
+
+class ZoneGrouping(unittest.TestCase):
+    def test_exact_zone_anchor_never_averaged(self):
+        pts=[BASE,east(4),east(300)]
+        a=[0.,10.,5.]
+        g=group_positions(pts,a,exact={0})
+        x=anchor_groups(pts,a,g,[0.,0.,5.],exact={0})
+        self.assertEqual(x.points[0],BASE);self.assertEqual(x.accuracy[0],0.)
+        close=[BASE,east(4),east(9)]
+        x=anchor_groups(close,a,group_positions(close,a,exact={0}),[0.,5.,5.],exact={0})
+        self.assertEqual(x.points,(BASE,));self.assertEqual(x.accuracy,(0.,))
+        for p in (BASE,east(200)):
+            self.assertEqual(offset_point(p,0.,45),p)
+
+    def test_distinct_zones_conflict_even_if_close(self):
+        pts=[BASE,east(1)]
+        g=group_positions(pts,[0.,0.],exact={0,1})
+        self.assertNotEqual(g.mode,'co_located')
+        self.assertIsNone(anchor_groups(pts,[0.,0.],g,[0.,0.],exact={0,1}))
+        pts=[BASE,BASE]
+        g=group_positions(pts,[0.,0.],exact={0,1})
+        self.assertEqual(anchor_groups(pts,[0.,0.],g,[0.,0.],exact={0,1}).points,(BASE,))
+
+class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
+    def make(self,td,points):
+        road=fixtures.CoordinatorTests.road([BASE,east(1000)],[(1,2)])
+        c=StationaryCoordinatorTests().make(td,points,(5,5,5),[5]*3,road)
+        init_modes(c)
+        c.trackers=['zone.example','person.a','person.b']
+        c.settings.update(tracker_1='zone.example',tracker_2='person.a',tracker_3='person.b',max_gps_age_seconds=300)
+        c.hass.states={t:state(p,zone=i==0,stale=i==0) for i,(t,p) in enumerate(zip(c.trackers,points))}
+        c.positions=type(c).positions.__get__(c)
+        c.run_number=0
+        return c
+
+    async def test_old_zone_no_radius_uncertainty_and_exact_route(self):
+        with tempfile.TemporaryDirectory() as td:
+            pts=[east(100),east(300),east(400)]
+            c=self.make(td,pts)
+            self.assertEqual(c.gps_readiness()['gps_ready_count'],3)
+            self.assertEqual(c.positions(),pts)
+            self.assertEqual(c.gps_accuracy,[0.,5.,5.])
+            self.assertEqual(c.gps_metadata()['gps_age_status'],'fresh')
+            r=await c._refresh_locked()
+            self.assertEqual(r['status'],'optimal_model')
+            self.assertTrue(r['fixed_target'])
+            self.assertEqual((r['latitude'],r['longitude']),pts[0])
+            self.assertEqual(r['individual_seconds'][0],0.)
+            self.assertEqual(r['departure_statuses'][0],'stationary')
+            self.assertEqual(r['zone_sources'],[1])
+            self.assertEqual(r['walking_speeds_kmh'][0],None)
+            self.assertEqual(r['meeting_accuracy_m'],0.)
+            # A centre edit below the mobile movement threshold is not jitter.
+            moved=east(101)
+            c.hass.states[c.trackers[0]]=state(moved,zone=True,stale=True)
+            r=await c._refresh_locked()
+            self.assertEqual((r['latitude'],r['longitude']),moved)
+            self.assertEqual(len(c.calls),1)
+
+    async def test_invalid_zone_and_stale_mobile(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(100),east(200)])
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,status='unavailable')
+            self.assertEqual(c.gps_readiness()['gps_missing_sources'],[1])
+            r=await c._refresh_locked()
+            self.assertEqual(r['status'],'waiting_for_gps');self.assertFalse(r['route_available'])
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,stale=True)
+            c.hass.states[c.trackers[1]]=state(east(100),stale=True)
+            self.assertEqual(c.gps_readiness()['gps_stale_sources'],[2])
+            r=await c._refresh_locked()
+            self.assertEqual(r['status'],'waiting_for_gps')
+
+    async def test_zone_modes_immutable_even_with_restored_car(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(100),east(200)])
+            for mode,on in [('car',True),('stationary',False)]:
+                c.restore_mode(0,mode,on);c.set_mode(0,mode,on)
+            c.set_traffic(0,True,restore=True);c.set_traffic(0,True)
+            self.assertEqual(c.requested_modes(),('stationary','walking','walking'))
+            self.assertEqual(c.requested_traffic(),(False,False,False))
+            self.assertEqual(c.model_speeds()[0],0.)
+            self.assertEqual(c._mode_generation,0)
+            c.set_mode(1,'car',True)
+            self.assertEqual(c.requested_modes(),('stationary','car','walking'))
+
+    async def test_zone_centre_changes_during_both_attempts_no_old_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[east(100),east(300),east(400)])
+            calculate=c._calculate
+            count=0
+            async def move():
+                nonlocal count
+                data=await calculate()
+                count+=1
+                c.hass.states[c.trackers[0]]=state(east(100+count),zone=True)
+                return data
+            c._calculate=move
+            r=await c._refresh_locked()
+            self.assertEqual(count,2)
+            self.assertFalse(r['route_available'])
+            self.assertNotIn('latitude',r)
+
+    async def test_zone_occupancy_does_not_trigger_routing_but_edit_does(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[east(100),east(300),east(400)])
+            c.data=await c._refresh_locked()
+            c.async_request_refresh=AsyncMock()
+            pending=[]
+            def schedule(hass,coro,name):
+                task=asyncio.create_task(coro);pending.append(task);return task
+            c.config_entry.async_create_background_task=schedule
+            key=c.trackers[0];old=c.hass.states[key]
+            occupied=state(east(100),zone=True,status='7')
+            c.hass.states[key]=occupied
+            c._changed(types.SimpleNamespace(data={'entity_id':key,'old_state':old,'new_state':occupied}))
+            self.assertFalse(pending)
+            moved=state(east(101),zone=True,status='7')
+            c.hass.states[key]=moved
+            c._changed(types.SimpleNamespace(data={'entity_id':key,'old_state':occupied,'new_state':moved}))
+            await asyncio.gather(*pending)
+            c.async_request_refresh.assert_awaited_once()

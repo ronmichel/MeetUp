@@ -119,6 +119,8 @@ def group_positions(points, accuracy, previous_members=(), *, identities=None, e
         for group in combinations(indices, size):
             edges = tuple(combinations(group, 2))
             extent = max((pairs[e] for e in edges), default=0.)
+            if any(i in exact and j in exact and tuple(points[i])!=tuple(points[j]) for i,j in edges):
+                continue
             retained = any(set(group) <= old for old in previous)
             if size > 1 and (not all(good[i] for i in group) or extent > (RELEASE_M if retained else NEAR_M)):
                 continue

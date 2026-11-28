@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.21 supports 2, 3 or 4 people.
+The integration domain is `meetup`. Version 0.3.22 supports 2, 3 or 4 people.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -53,7 +53,7 @@ Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 
-## Fixed zone sources (0.3.21)
+## Fixed zone sources (0.3.21–0.3.22)
 
 Choose a Home Assistant `zone.*` alongside `person.*` or `device_tracker.*`.
 The configured centre is a fixed target, regardless of occupancy, radius,
@@ -61,7 +61,8 @@ or time since the last zone update. The setup/options flow selects sources
 first, then shows walking speeds only for mobile sources. Zone mode switches
 are unavailable and cannot change the fixed mode; their IDs are retained
 for compatibility if a mobile source is selected later. Even sub-threshold
-zone-centre edits trigger a new calculation. Distinct configured zone centres
+zone-centre edits trigger a new calculation. If the centre changes again during
+a bounded retry, the superseded fixed target is not published. Distinct configured zone centres
 cannot be merged into one stationary target. All guarantees are for the
 configured coordinates and routing model, not the real-world zone boundary.
 

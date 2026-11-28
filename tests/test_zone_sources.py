@@ -166,3 +166,37 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
             c._changed(types.SimpleNamespace(data={'entity_id':key,'old_state':occupied,'new_state':moved}))
             await asyncio.gather(*pending)
             c.async_request_refresh.assert_awaited_once()
+
+
+class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_entities_unavailable_and_calls_cannot_change_zone(self):
+        load_ui()
+        switch=types.ModuleType('homeassistant.components.switch')
+        restore=types.ModuleType('homeassistant.helpers.restore_state')
+        switch.SwitchEntity=type('SwitchEntity',(),{})
+        restore.RestoreEntity=type('RestoreEntity',(),{})
+        with patch.dict(sys.modules,{'homeassistant.components.switch':switch,
+                                     'homeassistant.helpers.restore_state':restore}):
+            mod=importlib.import_module('tile_test.switch')
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[BASE,east(100),east(200)])
+            # Name lookup is tested separately; isolate HA registry helpers.
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i]):
+                entry=types.SimpleNamespace(entry_id='fixture',title='MeetUp',runtime_data=c)
+                entities=[]
+                await mod.async_setup_entry(None,entry,entities.extend)
+            self.assertEqual(len(entities),9)
+            for entity in entities[:3]:
+                self.assertFalse(entity.available)
+                await entity.async_turn_on()
+                await entity.async_turn_off()
+            self.assertEqual(c.requested_modes()[0],'stationary')
+            self.assertFalse(c.requested_traffic()[0])
+            self.assertTrue(entities[3].available)
+            self.assertTrue(entities[4].available)
+            self.assertFalse(entities[5].available)
+            # Reconfiguring this slot as mobile makes the same entity IDs
+            # usable without an entity registry migration.
+            c.trackers[0]='person.replacement'
+            self.assertTrue(entities[0].available)
+            self.assertTrue(entities[1].available)

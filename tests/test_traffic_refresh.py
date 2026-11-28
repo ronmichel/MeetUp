@@ -222,8 +222,9 @@ class FrontierTests(unittest.TestCase):
 class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
     async def check_expiry_at_publication(self, refresh_stationary):
         a,b=BASE,east(BASE,200)
+        points=[a,b]
         with tempfile.TemporaryDirectory() as td:
-            c=init_modes(gps_tests.GPSTests().make(td,[a,b],[5,5]),2)
+            c=init_modes(gps_tests.GPSTests().make(td,points,[5,5]),2)
             c.trackers=c.trackers[:2]
             c.settings.update(traffic_refresh_stationary=refresh_stationary)
             c.set_mode(0,'car',True);c.set_mode(1,'stationary',True);c.set_traffic(0,True)
@@ -259,10 +260,14 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
                 # A new matcher/graph must not override the stationary policy.
                 c._traffic_matcher=None
                 for _ in range(3):
-                    await c._async_update_data()
+                    c._http_ready_changed=True
+                    paused=await c._async_update_data()
+                    self.assertFalse(paused['route_available'])
+                    self.assertEqual(paused['traffic_reason'],'cache_only')
+                self.assertIsNotNone(c._traffic_matcher)
                 self.assertEqual(len(c.traffic_client.calls),1)
-                # Movement (or mode change) authorizes a fresh request.
-                c.last_points=None
+                # Actual GPS movement above the threshold authorizes a fresh request.
+                points[0]=east(a,25)
                 moved=await c._async_update_data()
                 self.assertEqual(len(c.traffic_client.calls),2)
                 self.assertTrue(moved['route_available'])

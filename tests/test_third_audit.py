@@ -111,7 +111,9 @@ class CoordinatorRegressions(unittest.IsolatedAsyncioTestCase):
             c=self.make(td,pts,raw=raw)
             result=await c._calculate()
             self.assertTrue(result['within_tolerance'])
+            # Maintenance now ages individual records, not the merged minimum.
             c.cache['timestamp']=time.time()-8*86400
+            for record in c.active_records.values(): record['timestamp']=c.cache['timestamp']
             c.next_fetch=time.time()+3600
             actual=c.search_tiles
             c.search_tiles=AsyncMock(side_effect=AssertionError('blocked, unchanged'))

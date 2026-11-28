@@ -342,6 +342,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
     async def test_schema_has_only_configured_fields(self):
         flow,_,_=load_ui()
         with patch.object(flow.vol,'Required',create=True,side_effect=lambda key,**kw:key), \
+             patch.object(flow.vol,'Optional',create=True,side_effect=lambda key,**kw:key), \
              patch.object(flow.vol,'Schema',create=True,side_effect=lambda fields:fields), \
              patch.object(flow.selector,'EntitySelector',create=True,side_effect=lambda x:x), \
              patch.object(flow.selector,'EntitySelectorConfig',create=True,side_effect=lambda **kw:kw), \

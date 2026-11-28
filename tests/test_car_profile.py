@@ -185,7 +185,8 @@ class MixedCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             out=await c._calculate()
             self.assertTrue(out['within_tolerance']); self.assertEqual(out['travel_modes'],['car','walking','walking'])
             self.assertEqual(out['stationary_persons'],[]);self.assertEqual(out['speeds_kmh'][0],CAR_CAP_KMH)
-            self.assertEqual(out['uncertainty_status'],'car_profile_not_supported')
+            self.assertEqual(out['uncertainty_status'],'estimated')
+            self.assertEqual(out['uncertainty_method'],'gps_mixed_static_scenarios')
             self.assertAlmostEqual(max(out['individual_seconds']),out['travel_seconds'])
             previous=out['individual_seconds'][0]; c.settings['speed_1']=12
             c.last_points=None

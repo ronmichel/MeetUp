@@ -178,3 +178,49 @@ class AdditionalMixedChecks(unittest.TestCase):
             self.assertEqual(len(batch),2)
             self.assertEqual(provider.tile_many([BOX],10),{})
             self.assertTrue(provider.index.exists())
+
+
+class ModeReuse(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_static_memo_is_scoped_to_graph_and_inputs(self):
+        import tempfile,time
+        from types import SimpleNamespace
+        import test_tiles as fixtures
+        from tile_test.search import point_tile
+        pts=[BASE,east(BASE,200)]
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            c.settings.update(person_count=2)
+            c.car_modes=[True,False];c.stationary_modes=[False,False];c.traffic_modes=[False,False]
+            k=point_tile(BASE);data=raw(pts,[((1,2),{})])
+            record=fixtures.record(k,data['elements'],when=time.time())
+            await c.activate({k:record})
+            groups=SimpleNamespace(members=((0,),(1,)))
+            key=c.static_mode_key(pts,[4.,4.],groups)
+            c.remember_static_mode_result(key,{'within_tolerance':True,'search_pending':False,'travel_seconds':25.})
+            self.assertIs(c._mode_result_memo[key][0],c.graph)
+            self.assertNotEqual(key,c.static_mode_key(pts,[5.,4.],groups))
+            c.car_modes=[False,False]
+            self.assertNotEqual(key,c.static_mode_key(pts,[4.,4.],groups))
+            await c.activate({k:{**record,'timestamp':time.time()+1}})
+            self.assertEqual(c._mode_result_memo,{})
+
+    async def test_static_car_progress_preserves_solved_eta(self):
+        import tempfile
+        import test_tenth_audit as movement
+        with tempfile.TemporaryDirectory() as td:
+            c,_=movement.MovementRegressionTests().make(td)
+            c.car_modes=[True,False,False];c.stationary_modes=[False]*3;c.traffic_modes=[False]*3
+            points=c.positions();acc=list(c.gps_accuracy)
+            _,groups=c.make_groups(points,acc,c.model_speeds())
+            c._routing_context=(groups,tuple(v/3.6 for v in c.model_speeds()))
+            c._refresh_input=(tuple(points),tuple(acc));c.last_points=points
+            c._mode_snapshot=c.requested_modes();c._traffic_snapshot=c.requested_traffic()
+            c._mode_generation=c._mode_generation_snapshot=0
+            result,_,_=await c.search_tiles(list(groups.points))
+            # Fixture roads are residential and solve with static car costs.
+            self.assertIsNotNone(result)
+            seen=[];c.async_update_listeners=lambda:seen.append(c.data)
+            c.data={'status':'initializing'}
+            self.assertTrue(c.publish_local_progress({**result,'within_tolerance':False},list(groups.points),c.active_records,1024,64))
+            self.assertEqual(seen[-1]['individual_seconds'],[round(x,3) for x in result['individual_seconds']])
+            self.assertTrue(seen[-1]['route_available']);self.assertFalse(seen[-1]['within_tolerance'])

@@ -73,7 +73,10 @@ SQLite way/node lookups are batched in bounded groups; adjacent requested
 cells share a single read transaction while retaining their own coverage and
 response limits. Static mixed GPS sensitivity is evaluated only on small maps
 within a separate work budget; large maps keep the nominal route without an
-expensive sensitivity run. Traffic uncertainty remains explicitly unsupported. New timing/counter attributes distinguish graph construction,
+expensive sensitivity run. Traffic uncertainty remains explicitly unsupported. Exact static results can be
+reused across a mode toggle only when the graph, source positions, accuracies,
+groups and speeds still match and the final GPS snapshot was verified. The CI
+also compares a synthetic residential-grid car switch against the PR base. New timing/counter attributes distinguish graph construction,
 mixed solving, disk-cache reuse and PBF generation.
 
 ## Repository and release hardening (0.3.18)

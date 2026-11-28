@@ -1309,12 +1309,29 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_key=None
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
+        self._mode_result_memo={}
         self._open_node_index = None
         self._profiles_cache = profiles_cache
         self.active_records, self._coverage = dict(records), coverage
         self.log('TILE MERGE sparse keys=%r area_km2=%.3f nodes=%d edges=%d conflicts=%d',
                  sorted(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
         self.log_source_age()
+
+    def static_mode_key(self,points,accuracy,groups):
+        return (self.physical_modes(),tuple(map(tuple,points)),tuple(accuracy),
+                tuple(groups.members),tuple(self.model_speeds()),
+                self.settings['max_snap'],self.tolerance_seconds())
+
+    def remember_static_mode_result(self,key,data):
+        if (self.graph is None or not data.get('within_tolerance') or data.get('search_pending')
+                or any(self.physical_traffic()) or self.map_conflicting()
+                or data.get('uncertainty_status')=='deferred_gps_change'):
+            return
+        memo=getattr(self,'_mode_result_memo',None)
+        if memo is None: memo=self._mode_result_memo={}
+        memo.pop(key,None)
+        memo[key]=(self.graph,dict(data))
+        while len(memo)>4: memo.pop(next(iter(memo)))
 
     def mode_window(self,seeds):
         keys=getattr(self,'_mode_windows',{}).get(','.join(self.physical_modes()),frozenset())
@@ -2147,6 +2164,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._saved_active_index=None
                 self._mode_windows={}
                 self._saved_mode_windows={}
+                self._mode_result_memo={}
                 self.conflict_attempts={}
                 self._http_errors={}
                 self.uncertainty_key=self.uncertainty_result=None
@@ -2318,6 +2336,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # Do not lose the fresh timestamps on the next reuse.
                     if self.last_result is data:
                         self.last_result.update(meta)
+                    if (data.get('calculation_mode') in ('network','grouped_network') and data.get('within_tolerance')
+                            and tuple(map(tuple,points))==tuple(map(tuple,self.last_points or ()))
+                            and tuple(self.gps_accuracy)==tuple(self.last_accuracy or ())
+                            and getattr(self,'_mode_generation_snapshot',None)==getattr(self,'_mode_generation',None)):
+                        # Store only a result whose exact source snapshot was rechecked.
+                        _,memo_groups=self.make_groups(points,self.gps_accuracy,self.model_speeds())
+                        if memo_groups is not None:
+                            self.remember_static_mode_result(self.static_mode_key(points,self.gps_accuracy,memo_groups),data)
                     return {**data, **meta}
                 self.detail('GPS recheck changed: points=%r accuracy=%r', points, self.gps_accuracy)
                 if attempt and plan_inputs(data) is not None:
@@ -3005,6 +3031,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         await self.load_cache(points)
         now = time.time()
         expired = not self.cache or now-self.cache['timestamp'] > self.settings['cache_days']*86400
+        mode_key=self.static_mode_key(original_points,self.gps_accuracy,groups)
+        memo=getattr(self,'_mode_result_memo',{}).get(mode_key)
+        mode_switched=tuple((self.last_result or {}).get('travel_modes',()))!=self.physical_modes()
+        if (mode_switched and memo and memo[0] is self.graph and not expired
+                and not pbf_changed and not http_completed and not any(self.physical_traffic())
+                and not self.map_conflicting() and not self.repair_pending(now)):
+            self.last_points=original_points
+            self.last_accuracy=list(self.gps_accuracy)
+            self.last_compute=time.monotonic()
+            self.last_result={**memo[1],**self.gps_metadata()}
+            # Keep the original certificate/area, but refresh budget diagnostics.
+            current=self.map_metadata()
+            self.last_result.update({k:v for k,v in current.items() if k.startswith('overpass_') or k in ('fetch_failures','osm_pbf_status')})
+            self.log('DECISION exact static mode result reused')
+            return self.last_result
         self.detail('DECISION accuracy_changed=%s current=%r previous=%r',accuracy_changed,self.gps_accuracy,self.last_accuracy)
         self.detail('DECISION movement_m=%r threshold=%s unchanged=%s cache_expired=%s prior_status=%s last_compute_age=%s', movement, self.settings['movement'], unchanged, expired, self.last_result.get('status') if self.last_result else None, 'not_calculated' if self.last_compute is None or self.last_compute == 0 else f'{max(0., time.monotonic()-self.last_compute):.1f}s')
         if unchanged and not accuracy_changed and same_groups and same_speeds and (self.last_result or {}).get('status') != 'stationary_conflict':

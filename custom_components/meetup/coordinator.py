@@ -2379,9 +2379,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Best-effort background persistence, never blocks route publication."""
         disk=getattr(self,'prepared_disk',None)
         if (disk is None or data.get('calculation_mode') not in ('network','grouped_network')
-                or not data.get('within_tolerance') or data.get('search_pending')
+                or data.get('search_pending')
+                or not (data.get('within_tolerance') or (any(self.physical_traffic()) and data.get('route_available')))
                 or data.get('gps_snapshot_superseded') or self.graph is None
-                or any(self.physical_traffic()) or self.map_conflicting() or not self.active_records):
+                or self.map_conflicting() or not self.active_records):
             return
         task=getattr(self,'_prepared_task',None)
         if task is not None and not task.done(): return
@@ -2403,10 +2404,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return
         if now-stable[2]<15.: return
         previous=getattr(self,'_prepared_last',{}).get(kind)
-        if previous and (previous[0]() is graph or now-previous[1]<300.): return
+        if previous and ((previous[0]() is graph and len(previous)>2 and previous[2]) or now-previous[1]<300.): return
         records=dict(self.active_records);generation=disk.generation
         async def save():
             ok=await self.hass.async_add_executor_job(disk.save,records,kind,graph,profiles,generation)
+            if disk.generation==generation:
+                self._prepared_last[kind]=(weakref_ref(graph),now,ok)
             self.log('GRAPH prepared disk snapshot kind=%s saved=%s',kind,ok)
         schedule=getattr(self.config_entry,'async_create_background_task',None)
         if schedule is None: return
@@ -2417,7 +2420,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             coroutine.close()
             return
         if not hasattr(self,'_prepared_last'): self._prepared_last={}
-        self._prepared_last[kind]=(weakref_ref(graph),now)
+        self._prepared_last[kind]=(weakref_ref(graph),now,False)
 
     async def force_recalculate(self):
         """Ignore movement reuse, but never bypass network cooldown/budget."""

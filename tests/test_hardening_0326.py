@@ -189,3 +189,30 @@ class IncrementalMergeTests(unittest.TestCase):
         out=builder.merge(records,bbox,'endpoint')
         self.assertEqual(out,merge_records(records,bbox,'endpoint'))
         self.assertEqual(out['tile_conflicts'],1)
+
+
+class PreparedTrafficTests(unittest.IsolatedAsyncioTestCase):
+    async def test_traffic_graph_is_eligible_for_static_prepared_storage(self):
+        from test_tiles import get_coordinator
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from weakref import ref
+        import asyncio
+        mod=get_coordinator();c=object.__new__(mod.MeetingCoordinator)
+        class Graph:
+            edges=range(5000)
+        graph=Graph()
+        c.graph=graph;c.active_records={(1,1):{}};c._profiles_cache=(graph,{'car':SimpleNamespace(graph=graph)},None)
+        c.physical_modes=lambda:('car','stationary');c.physical_traffic=lambda:(True,False)
+        c.car_only_graph=lambda:True;c.map_conflicting=lambda:False;c.log=lambda *args:None
+        saved=[]
+        c.prepared_disk=SimpleNamespace(generation=0,save=lambda *args:saved.append(args) or True)
+        async def execute(fn,*args):return fn(*args)
+        c.hass=SimpleNamespace(async_add_executor_job=execute)
+        c.config_entry=SimpleNamespace(async_create_background_task=lambda hass,co,name:asyncio.create_task(co))
+        c._prepared_stable=(ref(graph),'car',100.);c._prepared_last={}
+        with patch.object(mod.time,'monotonic',return_value=120.):
+            c.queue_prepared_snapshot({'calculation_mode':'network','route_available':True,'within_tolerance':False})
+            await c._prepared_task
+        self.assertEqual(len(saved),1);self.assertEqual(saved[0][1],'car')
+        self.assertTrue(c._prepared_last['car'][2])

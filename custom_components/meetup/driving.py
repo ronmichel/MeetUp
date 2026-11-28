@@ -15,6 +15,7 @@ from types import MappingProxyType
 import re
 
 from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
+from .search import SAFETY_M
 
 CAR_CAP_KMH = 160.
 CONNECTOR_KMH = 5.
@@ -747,7 +748,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     bounds={'skip_reason':'not_evaluated'}
     if index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (not alternative or result is None))):
         clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
-        if all(d>o+2 for d,o in zip(clearance,([max_snap]*n if alternative or snap_options or optimistic_boundary else offsets))):
+        if all(d>o+SAFETY_M for d,o in zip(clearance,([max_snap]*n if alternative or snap_options or optimistic_boundary else offsets))):
             scores={c.key:[inf]*n for c in candidates if c.key is not None}
             if anchor is None:
                 vals=index.mobile(points,speeds,[{k:v[0] for k,v in ar.items()} for ar in arrivals],cutoff,scores=scores)
@@ -767,7 +768,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
                     vals.append(best_attachment)
                 pair_checks=0
-                if astar and fixed_two_sided and result is not None and all(x>max_snap+2 for x in clearance):
+                if astar and fixed_two_sided and result is not None and all(x>max_snap+SAFETY_M for x in clearance):
                     from .graph_bounds import fixed_attachment_pair_bound
                     for i in mobile:
                         H=horizon(i)
@@ -778,14 +779,19 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         # this can only decrease the remaining cost.
                         opens={k:p for k,p in index.nodes if k in profile.graph.nodes}
                         first=[(p,arrivals[i][k][0]) for k,p in opens.items()
-                               if k in arrivals[i] and arrivals[i][k][0]+distance(p,points[anchor])/speeds[i]<H]
+                               if k in arrivals[i] and arrivals[i][k][0]+remaining(i,k)<H]
                         if not first:
                             vals[i]=max(vals[i],H)
                             continue
-                        reverse={}; done=set(); queue=[]
+                        reverse={}; done=set(); queue=[]; rev_heuristics={}
                         def backward_offer(node,cost):
-                            f=cost+distance(points[i],profile.graph.nodes[node])/speeds[i]
-                            if f<H and cost<reverse.get(node,inf):
+                            if node in done or cost>=reverse.get(node,inf): return
+                            h=rev_heuristics.get(node)
+                            if h is None:
+                                h=distance(points[i],profile.graph.nodes[node])/speeds[i]*(1.-1e-10)
+                                rev_heuristics[node]=h
+                            f=cost+h
+                            if f<H:
                                 reverse[node]=cost
                                 heappush(queue,(f,cost,node))
                         for node,choices_at_node in target_choices[i].items():
@@ -808,7 +814,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # alternative snap assumptions or incomplete snap-radius domain.
             if (anchor is None and result is not None and not car_times and not alternative
                     and not snap_options and not optimistic_boundary
-                    and all(x>max_snap+2 for x in clearance)):
+                    and all(x>max_snap+SAFETY_M for x in clearance)):
                 from .graph_bounds import strengthen_mixed_mobile
                 vals,domains=strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,start_choices,cutoff,vals,result['travel_seconds'])
             bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores,

@@ -12,9 +12,10 @@ from tile_test.graph_bounds import OpenNodeIndex
 class FixedTargetAstar(unittest.TestCase):
     def test_random_directed_fixed_targets(self):
         rng=random.Random(324001)
+        completed=pair_checks=0
         for trial in range(300):
             pts=[(BASE[0]+.0008*(i//5),BASE[1]+.001*(i%5)) for i in range(25)]
-            ways=[((i+1,j+1),{'oneway':rng.choice(['yes','no','no']),'maxspeed':str(rng.choice([15,30,60,100]))})
+            ways=[((i+1,j+1),{'oneway':rng.choice(['yes','no','no']),'maxspeed':str(rng.choice([15,30,60,100,160]))})
                   for i in range(25) for j in range(i+1,25)
                   if j-i==5 or (j-i==1 and i//5==j//5)]
             profile=driving_profile(raw(pts,ways))
@@ -24,13 +25,21 @@ class FixedTargetAstar(unittest.TestCase):
             idx=OpenNodeIndex(tuple((i+1,pts[i]) for i in rng.sample(range(25),8)))
             coverage=SimpleNamespace(contains=lambda p:True)
             candidate=[SimpleNamespace(key=(1,1),clearance_m=(10000.,10000.))]
+            # Valid overlay times may be fractionally below the cap because
+            # CostOverlay permits a 1e-12 relative numerical tolerance.
+            def cap_costs(profile):
+                return {(a.edge,a.forward):a.base_time_s*(1.-5e-13) for a in profile.arcs
+                        if abs(a.base_time_s-a.length/(CAR_CAP_KMH/3.6))<1e-9}
+            opts=dict(index=idx,coverage=coverage,candidates=candidate,car_times=cap_costs(profile))
             try:
-                old,b0=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate,fixed_astar=False)
-                new,b1=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate)
-                _,first_only=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate,fixed_two_sided=False)
+                old,b0=solve_profiles(*args,**opts,fixed_astar=False)
+                new,b1=solve_profiles(*args,**opts)
+                _,first_only=solve_profiles(*args,**opts,fixed_two_sided=False)
                 self.assertGreaterEqual(b1['lower_seconds'],first_only['lower_seconds'])
             except ValueError:
                 continue
+            completed+=1
+            pair_checks+=b1.get('fixed_pair_checks',0)
             self.assertEqual(old is None,new is None,trial)
             if old is not None:
                 self.assertAlmostEqual(old['travel_seconds'],new['travel_seconds'],places=7,msg=str(trial))
@@ -44,9 +53,11 @@ class FixedTargetAstar(unittest.TestCase):
                 extra=[((i+1,j+1),{'maxspeed':'120','oneway':'yes'})
                        for i,j in (rng.sample(open_ids,2) for _ in range(3))]
                 full={'car':driving_profile(raw(pts,ways+extra))}
-                extended,_=solve_profiles(full,*args[1:])
+                extended,_=solve_profiles(full,*args[1:],car_times=cap_costs(full['car']))
                 if extended is not None:
                     self.assertLessEqual(min(new['travel_seconds'],b1['lower_seconds']),extended['travel_seconds']+1e-7,trial)
+        self.assertGreater(completed,250)
+        self.assertGreater(pair_checks,0)
 
 class LazyProfiles(unittest.IsolatedAsyncioTestCase):
     async def test_car_zone_no_walking_graph_and_switch_back(self):

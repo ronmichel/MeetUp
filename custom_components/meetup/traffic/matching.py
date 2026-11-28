@@ -148,7 +148,7 @@ def green_both_sides(tile,p,normal,rows,missing=None):
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True,slots=True)
 class Observation:
     lo: float
     estimate: float

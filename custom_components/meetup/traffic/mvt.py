@@ -6,7 +6,7 @@ from ..tile_grid import pixel_to_latlon
 
 MAX_BYTES = 8*1024*1024
 
-@dataclass(frozen=True)
+@dataclass(frozen=True,slots=True)
 class Feature:
     points: tuple
     category: str

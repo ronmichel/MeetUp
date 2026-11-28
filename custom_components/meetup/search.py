@@ -47,7 +47,7 @@ def strictly_covered(point, keys, boxes):
         return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True,slots=True)
 class Side:
     neighbor: tuple | None
     a: tuple
@@ -84,7 +84,7 @@ def side_bounds(side, points, speeds):
     return weighted_side_bounds(samples, spacing, points, speeds)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True,slots=True)
 class Candidate:
     key: tuple | None
     lower_cost: float  # seconds; raw frontier bound or ranked-copy source bound

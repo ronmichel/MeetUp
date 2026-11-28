@@ -14,7 +14,7 @@ WALK = set('footway pedestrian path steps living_street residential service uncl
 DENY = {'no','private','customers','delivery','agricultural','forestry','permit','use_sidepath'}
 ALLOW = {'yes','designated','permissive','official'}
 
-@dataclass(frozen=True)
+@dataclass(frozen=True,slots=True)
 class Edge:
     u: int
     v: int

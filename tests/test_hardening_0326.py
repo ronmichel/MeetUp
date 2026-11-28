@@ -173,3 +173,19 @@ class IncrementalMergeTests(unittest.TestCase):
         compare();self.assertTrue(builder.incremental)
         records[b]=record(b,[{**n2,'lon':11.015},n3,w2],when=1003.)
         compare();self.assertFalse(builder.incremental)
+
+    def test_previously_irrelevant_conflict_cannot_become_false_certificate(self):
+        from test_tiles import record
+        from tile_test.tiles import MergeBuilder,merge_records
+        from tile_test.search import TileCoverage,point_tile
+        a=point_tile((48.,11.));b=(a[0],a[1]+1);c=(a[0],a[1]+2)
+        n={'type':'node','id':1,'lat':48.,'lon':11.}
+        changed={**n,'lon':11.001};other={**n,'id':2,'lon':11.01}
+        records={a:record(a,[n],when=1000.),b:record(b,[changed],when=1001.)}
+        builder=MergeBuilder();bbox=TileCoverage(frozenset(records)).bbox
+        self.assertEqual(builder.merge(records,bbox,'endpoint')['tile_conflicts'],0)
+        records[c]=record(c,[other,{'type':'way','id':3,'nodes':[1,2],'tags':{'highway':'residential'}}],when=1002.)
+        bbox=TileCoverage(frozenset(records)).bbox
+        out=builder.merge(records,bbox,'endpoint')
+        self.assertEqual(out,merge_records(records,bbox,'endpoint'))
+        self.assertEqual(out['tile_conflicts'],1)

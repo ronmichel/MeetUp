@@ -409,7 +409,7 @@ class MergeBuilder:
                 if safe:
                     self.elements.update(added)
                     keys=sorted(records)
-                    stamps=[stamp(r['raw']) for r in records.values()]
+                    stamps=[stamp(records[k]['raw']) for k in sorted(records,key=lambda k:self.priority(k,records[k]))]
                     oldest=min(stamps,key=lambda x:x[0])[1] if all(t is not None for t,v in stamps) else None
                     newest=max((x for x in stamps if x[0] is not None),default=(None,None),key=lambda x:x[0])[1]
                     raw={'elements':list(self.elements.values()),'osm3s':{'timestamp_osm_base':oldest}}
@@ -428,8 +428,14 @@ class MergeBuilder:
         self.clear()
         if (not any(result[k] for k in ('tile_conflicts','tile_car_conflicts','tile_missing_refs','tile_car_missing_refs'))
                 and len(result['raw']['elements'])<=self.MAX_ELEMENTS):
+            elements={(el['type'],el['id']):el for el in result['raw']['elements']}
+            # A formerly irrelevant conflicting node could become relevant
+            # when a later way references it. Retain only exact duplicates.
+            if any(elements[(el['type'],el['id'])]!=el for record in records.values()
+                   for el in record['raw']['elements']):
+                return result
             self.records=dict(records)
-            self.elements={(el['type'],el['id']):el for el in result['raw']['elements']}
+            self.elements=elements
             self.metadata={k:v for k,v in result.items() if k!='raw'}
             self.max_priority=max(self.priority(k,r) for k,r in records.items())
         return result

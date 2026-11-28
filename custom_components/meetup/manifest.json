@@ -1,20 +1,20 @@
 {
   "domain": "meetup",
   "name": "MeetUp",
-  "version": "0.3.18",
-  "config_flow": true,
-  "documentation": "https://github.com/ronmichel/MeetUp#readme",
-  "codeowners": [
-    "@ronmichel"
-  ],
-  "dependencies": [
-    "device_tracker"
-  ],
-  "integration_type": "service",
-  "iot_class": "cloud_polling",
-  "requirements": [],
   "after_dependencies": [
     "person"
   ],
-  "issue_tracker": "https://github.com/ronmichel/MeetUp/issues"
+  "codeowners": [
+    "@ronmichel"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "device_tracker"
+  ],
+  "documentation": "https://github.com/ronmichel/MeetUp#readme",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/ronmichel/MeetUp/issues",
+  "requirements": [],
+  "version": "0.3.18"
 }

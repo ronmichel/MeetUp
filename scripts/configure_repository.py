@@ -23,7 +23,9 @@ def main():
     manifest = json.loads(path.read_text(encoding='utf-8'))
     url = 'https://github.com/' + args.repository
     manifest.update(documentation=url + '#readme', issue_tracker=url + '/issues', codeowners=['@' + maintainer])
-    path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    ordered = {'domain': manifest['domain'], 'name': manifest['name']}
+    ordered.update((key, manifest[key]) for key in sorted(manifest) if key not in ordered)
+    path.write_text(json.dumps(ordered, indent=2) + '\n', encoding='utf-8')
     print('Public repository metadata updated. Review and commit manifest.json.')
 
 

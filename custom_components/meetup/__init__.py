@@ -2,11 +2,13 @@
 import logging
 import shutil
 from pathlib import Path
+from homeassistant.helpers import config_validation as cv
 from .const import PLATFORMS, DOMAIN
 from .coordinator import MeetingCoordinator
 from .tile_grid import CACHE_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass, config):

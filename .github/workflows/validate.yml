@@ -67,7 +67,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Scan history without printing credentials
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 git --redact=100 --no-banner --log-opts="--all" /repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$(mktemp -d)"
+          trap 'rm -rf "$report"' EXIT
+          chmod 777 "$report"
+          status=0
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -v "$report:/report" ghcr.io/gitleaks/gitleaks:v8.24.3 git --redact=100 --no-banner --log-opts="--all" --report-format=json --report-path=/report/findings.json /repo || status=$?
+          if [[ -f "$report/findings.json" ]]; then
+            python - "$report/findings.json" <<'PY'
+          import json, sys
+          for item in json.load(open(sys.argv[1])):
+              # Do not print the match, secret, author, email or source text.
+              print(json.dumps({k: item.get(k) for k in ("RuleID", "File", "StartLine", "Commit", "Fingerprint")}))
+          PY
+          fi
+          exit "$status"
 
   release:
     name: Publish initial maintained release

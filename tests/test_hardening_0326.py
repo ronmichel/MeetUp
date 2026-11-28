@@ -149,3 +149,27 @@ class PBFProbeTests(unittest.TestCase):
                 self.assertEqual(provider.probe(),first)
             path.write_bytes(b'changed data')
             self.assertNotEqual(provider.probe(),first)
+
+
+class IncrementalMergeTests(unittest.TestCase):
+    def test_matches_cold_reference_with_append_overlap_and_replacement(self):
+        from test_tiles import record
+        from tile_test.tiles import MergeBuilder,merge_records
+        from tile_test.search import TileCoverage,point_tile
+        a=point_tile((48.,11.));b=(a[0],a[1]+1);c=(a[0],a[1]+2)
+        n1={'type':'node','id':1,'lat':48.,'lon':11.}
+        n2={**n1,'id':2,'lon':11.01};n3={**n1,'id':3,'lon':11.02}
+        w1={'type':'way','id':4,'nodes':[1,2],'tags':{'highway':'residential'}}
+        w2={**w1,'id':5,'nodes':[2,3]}
+        records={a:record(a,[n1,n2,w1],when=1000.)}
+        builder=MergeBuilder()
+        def compare():
+            bbox=TileCoverage(frozenset(records)).bbox
+            self.assertEqual(builder.merge(records,bbox,'endpoint'),merge_records(records,bbox,'endpoint'))
+        compare();self.assertFalse(builder.incremental)
+        records[b]=record(b,[n2,n3,w2],when=1001.)
+        compare();self.assertTrue(builder.incremental)
+        records[c]=record(c,[n3,w2,n2],when=1002.)
+        compare();self.assertTrue(builder.incremental)
+        records[b]=record(b,[{**n2,'lon':11.015},n3,w2],when=1003.)
+        compare();self.assertFalse(builder.incremental)

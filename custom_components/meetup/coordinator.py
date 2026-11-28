@@ -27,7 +27,7 @@ from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
-from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp
+from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder
 from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
@@ -984,6 +984,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('PBF source changed; invalidating %d active tiles',len(obsolete))
             self.active_records={k:r for k,r in self.active_records.items() if k not in obsolete}
             self.cache=self.graph=self._coverage=self._profiles_cache=self._open_node_index=None
+            self._merge_builder=None
             self._mode_result_memo={}
             self._mode_snapshots={}
             self._local_recovery_memo=None
@@ -1383,7 +1384,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._coverage = coverage
             return
         started=time.monotonic()
-        merge = partial(merge_records, records, coverage.bbox, self.settings['endpoint'])
+        builder=getattr(self,"_merge_builder",None)
+        if builder is None: builder=self._merge_builder=MergeBuilder()
+        merge = partial(builder.merge, records, coverage.bbox, self.settings['endpoint'])
         cache = await self.hass.async_add_executor_job(merge)
         merged=time.monotonic()
         # Source labels alone do not establish append safety. Require clean
@@ -1515,6 +1518,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if any(self.active_records[k] is not r and self.active_records[k]['raw']!=r['raw']
                for k,r in saved['records'].items() if k in self.active_records):
             return None
+        self._merge_builder=None
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
         self._coverage=saved['coverage'];self._profiles_cache=saved['profiles']

@@ -355,3 +355,81 @@ def merge_records(records,bbox,endpoint):
             'tile_car_conflicts':len(car_conflicts),'tile_car_conflict_keys':[list(k) for k in sorted({key for ident in car_conflicts for key in duplicate_owners[ident]})],
             'tile_car_missing_refs':car_missing,'tile_car_missing_ref_keys':[list(k) for k in sorted(car_missing_keys)],
             'tile_snapshot_mixed':len(seen)>1 or any(t is None for t,v in stamps),'osm_data_newest_timestamp':newest}
+
+
+class MergeBuilder:
+    """Bounded append-only merge index; cold merge is the correctness fallback.
+
+    Records owned by the coordinator are immutable snapshots. Identity is
+    required for retained tiles; replacements, conflicts, reordered priorities
+    and missing references take the original reference implementation.
+    """
+    MAX_ELEMENTS=650_000
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.records={}
+        self.elements={}
+        self.metadata=None
+        self.max_priority=None
+        self.incremental=False
+
+    @staticmethod
+    def priority(key,record):
+        t,_=stamp(record['raw'])
+        return (t if t is not None else float('-inf'),record['timestamp'],key)
+
+    def merge(self,records,bbox,endpoint):
+        self.incremental=False
+        previous=self.records
+        if (self.metadata is not None and previous.keys()<=records.keys()
+                and all(records[k] is r for k,r in previous.items())):
+            new=sorted(records.keys()-previous.keys(),key=lambda k:self.priority(k,records[k]))
+            if not new or self.priority(new[0],records[new[0]])>=self.max_priority:
+                added={};duplicates=0;safe=True
+                for k in new:
+                    for el in records[k]['raw']['elements']:
+                        ident=(el['type'],el['id'])
+                        old=added.get(ident,self.elements.get(ident))
+                        if old is not None:
+                            if old!=el:
+                                safe=False;break
+                            duplicates+=1
+                        else: added[ident]=el
+                    if not safe: break
+                if safe and len(self.elements)+len(added)<=self.MAX_ELEMENTS:
+                    # Every old relevant reference was present. Reject any
+                    # unknown new reference, even for an irrelevant way, and
+                    # let the full merge classify it.
+                    safe=all(('node',ref) in added or ('node',ref) in self.elements
+                             for el in added.values() if el['type']=='way' for ref in el['nodes'])
+                else: safe=False
+                if safe:
+                    self.elements.update(added)
+                    keys=sorted(records)
+                    stamps=[stamp(r['raw']) for r in records.values()]
+                    oldest=min(stamps,key=lambda x:x[0])[1] if all(t is not None for t,v in stamps) else None
+                    newest=max((x for x in stamps if x[0] is not None),default=(None,None),key=lambda x:x[0])[1]
+                    raw={'elements':list(self.elements.values()),'osm3s':{'timestamp_osm_base':oldest}}
+                    result={**self.metadata,'bbox':list(bbox),'endpoint':endpoint,
+                            'timestamp':min(r['timestamp'] for r in records.values()),
+                            'tile_signature':[[*k,records[k]['timestamp']] for k in keys],
+                            'tile_count':len(keys),'tile_keys':[list(k) for k in keys],
+                            'tile_duplicates':self.metadata['tile_duplicates']+duplicates,
+                            'tile_snapshot_mixed':len({v for _,v in stamps if v is not None})>1 or any(t is None for t,v in stamps),
+                            'osm_data_newest_timestamp':newest,'raw':raw}
+                    self.records=dict(records);self.metadata={k:v for k,v in result.items() if k!='raw'}
+                    if new:self.max_priority=self.priority(new[-1],records[new[-1]])
+                    self.incremental=True
+                    return result
+        result=merge_records(records,bbox,endpoint)
+        self.clear()
+        if (not any(result[k] for k in ('tile_conflicts','tile_car_conflicts','tile_missing_refs','tile_car_missing_refs'))
+                and len(result['raw']['elements'])<=self.MAX_ELEMENTS):
+            self.records=dict(records)
+            self.elements={(el['type'],el['id']):el for el in result['raw']['elements']}
+            self.metadata={k:v for k,v in result.items() if k!='raw'}
+            self.max_priority=max(self.priority(k,r) for k,r in records.items())
+        return result

@@ -13,19 +13,21 @@ local OSM PBF extract or fetched from Overpass, then stored in a shared
 
 ## Installation
 
-For repository-based installation, add this repository as a custom integration in your supported Home Assistant community repository manager. Manual installation is also supported. No API keys or user configuration are bundled.
+### Install with HACS (custom repository)
 
-Repository maintainers: set the public repository URL and public codeowner before publishing to HACS or another repository manager requiring those fields:
+1. Open HACS in Home Assistant and select the three-dot menu → **Custom repositories**.
+2. Enter `https://github.com/ronmichel/MeetUp` and select **Integration** as the category.
+3. Add the repository, open MeetUp in HACS and select **Download**. Prefer a published release over the development branch.
+4. Restart Home Assistant, then go to **Settings → Devices & services → Add integration** and search for **MeetUp**.
 
-```sh
-python scripts/configure_repository.py OWNER/REPOSITORY
-```
+[![Open MeetUp in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ronmichel&repository=MeetUp&category=integration)
 
-Review the manifest and select a software license before public distribution. The neutral source bundle deliberately contains no personal account identifier.
+No credentials or local map data are bundled. Updates through HACS preserve the integration's configuration and persistent caches unless explicitly removed. This is a custom repository, not a claim of inclusion in the default HACS catalog.
 
+### Manual installation
 
-The integration domain is `meetup`. Version 0.3.17 supports 2, 3 or 4 people.
-A current version-1 MeetUp entry (v0.2.2 through v0.3.16) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
+The integration domain is `meetup`. Version 0.3.18 supports 2, 3 or 4 people.
+A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
 
@@ -50,6 +52,17 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Repository and release hardening (0.3.18)
+
+No routing, traffic, cache-format or configuration-schema changes. The project is
+distributed under the [MIT license](LICENSE). Automated checks cover the
+published test fixtures, Python 3.12–3.14, version consistency, HACS, Hassfest,
+and credential scanning. See [Actions](https://github.com/ronmichel/MeetUp/actions)
+for actual results; successful offline tests are not a guarantee of live HA compatibility.
+
+Report reproducible issues using the issue templates. Read [SECURITY.md](SECURITY.md)
+before reporting vulnerabilities or sharing diagnostic output.
 
 ## Production hardening and offline fault simulation (0.3.17)
 
@@ -1242,7 +1255,7 @@ IDs, Recorder configuration or persistent cache format change.
 ## Tests
 
 From the unpacked archive: `python -m pytest -q` (or
-`python -m unittest discover -s tests -q`). The tests use simulated HA classes
+`python -m unittest discover -s tests -q`). Install the test dependencies first with `python -m pip install -r requirements-test.txt`. The tests use simulated HA classes
 and synthetic Overpass responses, not a live HA installation or network.
 `python tests/benchmark_routing.py` runs the local CPU benchmark.
 `python tests/benchmark_graph_bounds.py` measures the open-node index and

@@ -52,3 +52,19 @@ AUDIT_*.md
 *.mbtiles
 *.trace
 *.backup
+
+# Additional private HA files and credentials
+automations.yaml
+scripts.yaml
+scenes.yaml
+known_devices.yaml
+home-assistant_v2.db*
+*.jsonl.*
+*.log.gz
+credentials.json
+token.json
+*.p12
+*.pfx
+*.osm.gz
+*.osm.bz2
+*.env

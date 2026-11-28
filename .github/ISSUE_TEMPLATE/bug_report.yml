@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible problem without disclosing private information
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste raw logs, coordinates, API keys, tracker names, private URLs, instance IDs, configuration, cache files or map extracts. Review all attachments. For a security vulnerability, follow [SECURITY.md](https://github.com/ronmichel/MeetUp/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: MeetUp version
+      placeholder: "0.3.18"
+    validations:
+      required: true
+  - type: input
+    id: ha
+    attributes:
+      label: Home Assistant version
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include transport modes, relevant non-sensitive options and expected versus actual behavior. Use synthetic locations.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostic information (optional)
+      description: Share only non-sensitive status, counters and error categories.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy review
+      options:
+        - label: I reviewed this report and attachments and removed credentials and personal or location data.
+          required: true

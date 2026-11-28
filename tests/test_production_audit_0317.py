@@ -49,7 +49,9 @@ class IOFaults(unittest.IsolatedAsyncioTestCase):
 
     async def test_deep_json_is_backoff_not_uncaught_error(self):
         c,mod=fixtures.DownloadTests().make(200,b'['*15000+b']'*15000)
-        with self.assertRaisesRegex(ValueError,'Invalid Overpass JSON'):
+        # Python versions differ in whether the decoder rejects nesting or
+        # returns an object that fails the OSM response schema.
+        with self.assertRaisesRegex(ValueError,'Invalid Overpass JSON|Incomplete or invalid OSM response'):
             await c.download_tile(BOX)
         self.assertEqual(c.fetch_failures,1);self.assertGreater(c.next_fetch,time.time())
         with tempfile.TemporaryDirectory() as td:

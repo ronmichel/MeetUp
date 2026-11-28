@@ -1,0 +1,4 @@
+# Verified false positives in the original public root commit.
+# These lines clear the internal GPS uncertainty cache; neither is a credential.
+93618890873126fc05c755824923da44e52d241e:tests/test_proximity.py:generic-api-key:83
+93618890873126fc05c755824923da44e52d241e:custom_components/meetup/coordinator.py:generic-api-key:2012

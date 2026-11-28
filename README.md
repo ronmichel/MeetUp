@@ -53,7 +53,7 @@ Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 
-## Car-mode performance (0.3.19, development)
+## Car-mode performance (0.3.19)
 
 Keep existing XYZ13 OSM cells and independent TomTom traffic zoom. Static mixed
 routes can publish a provisional result immediately; certification continues.

@@ -390,3 +390,44 @@ class NominalReuseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(result)
         self.assertTrue(meta['traffic_path_model_complete'])
         self.assertGreater(result['travel_seconds'],initial['travel_seconds'])
+
+
+class DirectedReferenceTests(unittest.TestCase):
+    def test_fixed_target_against_independent_all_pairs_reference(self):
+        """Directed grids with asymmetric costs, unreachable routes, 2–4 sources.
+
+        Floyd–Warshall over the explicit road vertices is independent of the
+        production search, pruning, A*, state queue and route reconstruction.
+        No turn restrictions or mid-edge snaps in this specific fixture.
+        """
+        import os,random
+        from test_car_profile import raw,CAR_CAP_KMH
+        from tile_test.driving import driving_profile,solve_profiles
+        from tile_test.routing import distance
+        rng=random.Random(326025)
+        pts=[(48.+.001*(i//3),11.+.001*(i%3)) for i in range(6)]
+        segments=[(0,1),(1,2),(3,4),(4,5),(0,3),(1,4),(2,5)]
+        trials=int(os.environ.get('MEETUP_REFERENCE_TRIALS','300'))
+        for trial in range(trials):
+            matrix=[[0. if i==j else math.inf for j in range(6)] for i in range(6)]
+            ways=[]
+            for i,j in segments:
+                direction=rng.choice(('yes','-1','no','no'))
+                f,b=rng.choice((15,30,60,90)),rng.choice((15,30,60,90))
+                ways.append(((i+1,j+1),{'oneway':direction,'maxspeed:forward':str(f),'maxspeed:backward':str(b)}))
+                length=distance(pts[i],pts[j])
+                if direction!='-1': matrix[i][j]=length*3.6/f
+                if direction!='yes': matrix[j][i]=length*3.6/b
+            for k in range(6):
+                for i in range(6):
+                    for j in range(6): matrix[i][j]=min(matrix[i][j],matrix[i][k]+matrix[k][j])
+            count=rng.randint(2,4);sources=rng.sample(range(6),count);target=sources[-1]
+            pp={'car':driving_profile(raw(pts,ways))}
+            expected=[matrix[i][target] for i in sources]
+            result,_=solve_profiles(pp,[pts[i] for i in sources],['car']*(count-1)+['stationary'],[CAR_CAP_KMH/3.6]*(count-1)+[0.],.05)
+            if not all(map(math.isfinite,expected)):
+                self.assertIsNone(result,trial)
+            else:
+                self.assertIsNotNone(result,trial)
+                self.assertAlmostEqual(result['travel_seconds'],max(expected),places=6,msg=str(trial))
+                for got,want in zip(result['individual_seconds'],expected): self.assertAlmostEqual(got,want,places=6,msg=str(trial))

@@ -3166,12 +3166,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # A pending local search may still expand from disk without HTTP.
             pending_index=self.pbf_index_pending() and not self.last_result.get('within_tolerance')
             old_exhausted=pending_index and (self.last_result.get('search_exhausted') or self.last_result.get('status')=='search_area_exhausted')
-            waiting_for_index=(pending_index and not repair_pending and not local_work
-                               and str(self.last_result.get('reason') or '').startswith('Waiting for local PBF index'))
+            index_wait_reason=str(self.last_result.get('reason') or '').startswith('Waiting for local PBF index')
+            waiting_for_index=pending_index and not repair_pending and not local_work and index_wait_reason
+            # A failed/abandoned build may finish without changing readiness.
+            # Do not retain a now-obsolete waiting-for-index reason.
+            index_wait_ended=index_wait_reason and not pending_index
             stable = (not expired and not repair_pending and not local_work and not old_exhausted
                       and not self.last_result.get('search_pending')
                       and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('search_exhausted')))
-            if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
+            if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and not index_wait_ended and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
                 self.log('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
                 if data.get('within_tolerance') and self.map_conflicting(data):

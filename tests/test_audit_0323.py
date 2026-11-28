@@ -74,3 +74,69 @@ class FallbackSettings(unittest.TestCase):
         self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':'off'}},previous={'overpass_fallbacks':'auto'})['overpass_fallbacks'],'')
         self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':''}})['overpass_fallbacks'],'')
         self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{})
+
+
+class CoordinatorIntegration(unittest.IsolatedAsyncioTestCase):
+    async def test_blocked_index_wait_reuses_then_rechecks_after_build(self):
+        from test_tenth_audit import MovementRegressionTests
+        with tempfile.TemporaryDirectory() as td:
+            c,_=MovementRegressionTests().make(td)
+            await c._refresh_locked()
+            c.last_result.update(status='provisional',within_tolerance=False,
+                                 reason='Waiting for local PBF index; continuing next refresh',
+                                 search_pending=True,search_exhausted=False)
+            c.pbf_index_pending=lambda:True
+            c.http_blocked=lambda now:True
+            c.check_pbf_version=AsyncMock(return_value=False)
+            original=c.search_tiles
+            c.search_tiles=AsyncMock(wraps=original)
+            for _ in range(5):
+                result=await c._refresh_locked()
+                self.assertIn('Waiting for local PBF index',result['reason'])
+            c.search_tiles.assert_not_awaited()
+            # Failed/finished build without a readiness transition must also
+            # leave the old waiting state rather than preserving it forever.
+            c.pbf_index_pending=lambda:False
+            await c._refresh_locked()
+            c.search_tiles.assert_awaited_once()
+
+    async def test_old_exhaustion_rechecked_when_index_pending(self):
+        from test_tenth_audit import MovementRegressionTests
+        with tempfile.TemporaryDirectory() as td:
+            c,_=MovementRegressionTests().make(td)
+            await c._refresh_locked()
+            c.last_result.update(status='search_area_exhausted',within_tolerance=False,
+                                 reason='Search area limit reached',search_pending=False,search_exhausted=True)
+            c.pbf_index_pending=lambda:True
+            c.http_blocked=lambda now:True
+            c.check_pbf_version=AsyncMock(return_value=False)
+            c.search_tiles=AsyncMock(wraps=c.search_tiles)
+            await c._refresh_locked()
+            c.search_tiles.assert_awaited_once()
+
+    async def test_mixed_retry_uses_real_preflight_not_deferred_for_large_map(self):
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            c.settings.update(person_count=2)
+            c.trackers=['person.example','zone.example']
+            c.car_modes=[True,False];c.stationary_modes=[False,True];c.traffic_modes=[False,False]
+            pts=[BASE,east(BASE,300)]
+            c.graph=object()
+            c._profiles_cache=(c.graph,{'car':SimpleNamespace(graph=SimpleNamespace(edges=range(10000)))},None)
+            c.uncertainty_key=c.uncertainty_result=None
+            c._recheck_cache_only=True
+            selected={'latitude':pts[1][0],'longitude':pts[1][1],'travel_seconds':30.,
+                      'optimal_latitude':pts[1][0],'optimal_longitude':pts[1][1],'optimal_travel_seconds':30.}
+            c._routing_context=None
+            c.routing_speeds=lambda points:(CAR_CAP_KMH/3.6,0.)
+            c.active_modes=lambda:('car','stationary')
+            with patch.dict(type(c).uncertainty.__globals__,{'estimate_mixed':lambda *a:self.fail('unexpected scenario solver')}):
+                for accuracy,status in [([5.,0.],'graph_too_large'),([None,0.],'missing_gps_accuracy'),([100000.,0.],'gps_accuracy_too_large')]:
+                    result=await c.uncertainty(pts,selected,accuracy)
+                    self.assertEqual(result['uncertainty_status'],status)
+                c._profiles_cache[1]['car'].graph.edges=[]
+                c.uncertainty_key=None
+                result=await c.uncertainty(pts,selected,[5.,0.])
+                self.assertEqual(result['uncertainty_status'],'deferred_gps_change')
+                self.assertEqual(result['meeting_accuracy_m'],0)
+                self.assertIsNone(c.uncertainty_key)

@@ -139,4 +139,4 @@ class RasterSchedulerReviewTests(unittest.IsolatedAsyncioTestCase):
                 return result
             c._calculate_checked=expire_after_calculation
             result=await c._async_update_data()
-            self.assertTrue(result['route_available']);self.assertTrue(result['traffic_snapshot_expired']);self.assertTrue(result['traffic_pending']);self.assertEqual(result['traffic_reason'],'snapshot_expired')
+            self.assertTrue(result['route_available']);self.assertFalse(result['traffic_snapshot_expired']);self.assertTrue(result['traffic_refresh_due']);self.assertNotEqual(result['traffic_reason'],'snapshot_expired')

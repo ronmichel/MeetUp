@@ -97,6 +97,25 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(meta['traffic_snapshot_expired']);self.assertTrue(meta['traffic_refresh_due']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
         self.assertGreater(r['travel_seconds'],initial['travel_seconds']*2)
 
+    async def test_cpu_time_and_expiry_do_not_consume_network_budget(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args)
+        m=Matcher(args['profiles']['car'])
+        c=ClockClient({('vector',b):(fs[1],)})
+        c.cache['vector',a]=Tile((fs[0],),101.,100.)
+        async def slow(fn,*args):
+            result=fn(*args)
+            if getattr(fn,'func',fn)==m.observations:
+                c.now+=65.;c.purge()
+            return result
+        run=Run.start()
+        result,_,meta,_=await route(c,{},run,m,slow,args,initial,bounds,{0})
+        self.assertEqual(c.calls,[('vector',b)])
+        self.assertTrue(meta['traffic_refresh_due'])
+        self.assertFalse(meta['traffic_snapshot_expired'])
+        self.assertEqual(meta['traffic_vector_tiles_used'],2)
+        self.assertGreater(result['travel_seconds'],initial['travel_seconds']*2)
+        self.assertEqual(run.remaining,15.)
+
     async def test_route_metrics_count_traversed_lengths_not_snap_arcs(self):
         a,b=BASE,east(BASE,200);pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]));m=Matcher(pp['car'])
         from tile_test.routing import interpolate, distance

@@ -101,8 +101,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     # version is never replaced mid-calculation, even across OSM expansions.
     # A new Run starts with only fresh tiles; the shared cache can purge normally.
     run.pin(client,settings)
-    if run.remaining is not None: run.deadline=client.clock()+run.remaining
-    elif run.deadline==inf: run.deadline=client.clock()+15.
+    if run.remaining is None:
+        run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
+    run.deadline=client.clock()+run.remaining
     while True:
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
@@ -219,7 +220,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                       'traffic_relaxed_snap_domain':relaxed} if gate_candidate is optimistic else bounds)
         if before_fetch is not None and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
             blocked='osm_first';break
-        if run.requests>=run.max_requests or run.iterations>=run.max_iterations or client.clock()>=run.deadline:
+        if run.requests>=run.max_requests or run.iterations>=run.max_iterations or run.remaining<=0.:
             blocked='refresh_limit';break
         deferred_nonprimary=False
         if strategy=='hybrid':
@@ -244,7 +245,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         run.iterations+=1
         fetched=0
         for tile in missing:
-            if run.requests>=run.max_requests or client.clock()>=run.deadline or not allow_network(): break
+            if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
             vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
             vector_fraction=client.used.get('vector',0)/max(1,vector_limit)
             raster_fraction=client.used.get('raster',0)/max(1,raster_limit)
@@ -260,7 +261,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if (kind,tile) in attempted: continue
                 attempted.add((kind,tile))
                 if run.requests>=run.max_requests or not allow_network(): break
-                entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                if run.remaining<=0.: break
+                started=client.clock()
+                run.deadline=started+run.remaining
+                try:
+                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline)
+                finally:
+                    run.remaining=max(0.,run.remaining-max(0.,client.clock()-started))
                 # Count attempts, even on failures; a period reset is not a negative request.
                 if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
                     run.requests+=1
@@ -416,5 +423,4 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         _LOG.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
     _LOG.debug('TRAFFIC result status=%s reason=%s coverage=%s matches=%s tiles_vector=%d tiles_raster=%d time_s=%s static_s=%s snap_changed=%s model_complete=%s',status,blocked,path_counts,counts,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],result.get('travel_seconds') if result else None,initial.get('travel_seconds') if initial else None,snap_changed,conditional)
     _LOG.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
-    run.remaining=max(0.,run.deadline-client.clock())
     return result,bounds,meta,expiry

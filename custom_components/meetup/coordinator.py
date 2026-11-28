@@ -1656,7 +1656,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return list(dict.fromkeys(keys))
 
     def publish_local_progress(self, result, points, records, limit, online_limit):
-        """Publish one useful static route while local certification continues.
+        """Publish one useful route while local certification continues.
 
         Only a real refresh has a GPS/mode snapshot and HA listeners. Never
         commit intermediate data to last_result or the departure reference.
@@ -1669,7 +1669,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 or self._mode_snapshot!=self.requested_modes()
                 or getattr(self,'_mode_generation_snapshot',None)!=getattr(self,'_mode_generation',0)
                 or self._traffic_snapshot!=self.requested_traffic()
-                or any(self.physical_traffic())
+                or (any(self.physical_traffic()) and result.get('car_model')!='osm_traffic_estimate')
                 or self.map_conflicting() or not self.gps_ready()):
             return False
         groups,speeds=context
@@ -1707,11 +1707,28 @@ class MeetingCoordinator(DataUpdateCoordinator):
         else:
             data['individual_seconds']=[d/(v/3.6) if v else 0. for d,v in zip(data['individual_m'],self.model_speeds())]
         if fixed: data['bound_scope']+='_fixed_target'
+        if any(self.physical_traffic()):
+            data['traffic_model_within_tolerance']=False
+            data['traffic_joint_model_within_tolerance']=False
+            data['traffic_verified']=False
+            data['traffic_map_model_within_tolerance']=False
+            data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,speeds))
+            data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+            data['bound_scope']='geometric_traffic_snapshot_estimate'
+            data['reason']='Traffic snapshot route; search continuing'
+            data['uncertainty_method']='not_evaluated'
+            if 'traffic_green_nominal_individual_seconds' in result:
+                nominal=result['traffic_green_nominal_individual_seconds']
+                data.update(individual_seconds=groups.expand(nominal),travel_seconds=max(nominal),minutes=round(max(nominal)/60,2))
+                data['traffic_green_nominal_individual_seconds']=groups.expand(nominal)
+                data['traffic_green_upper_individual_seconds']=groups.expand(result['traffic_green_upper_individual_seconds'])
         data['individual_minutes']=[round(v/60,2) for v in data['individual_seconds']]
         # Keep all route entities consistent; absolute timestamps still
         # belong to the final revalidated schedule only.
         data.update(build_departure_plan(data))
-        self.data=publication_data(data)
+        published=publication_data(data)
+        if not published.get('route_available'): return False
+        self.data=published
         if hasattr(self,'last_update_success'): self.last_update_success=True
         notify()
         self.log('TILE LOCAL provisional route published while search continues')
@@ -1983,9 +2000,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if step == MAX_SEARCH_STEPS:
                 reason = "Local search step limit reached; continuing next refresh"
                 break
+            if result and not progress_published and not result.get('within_tolerance'):
+                progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
             if local_ready:
-                if result and not progress_published and not result.get('within_tolerance'):
-                    progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
                 batch_keys=[c.key for c in eligible]
                 if result is None and failed_index is None and not any(partial_snap_needed(c,self._fixed_progress) for c in eligible):
                     batch_keys=self.local_corridor(points)+batch_keys

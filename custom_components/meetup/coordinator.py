@@ -1845,9 +1845,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 snap_failure_reason = str(exc)
                 reason = repair_reason or str(exc)
                 self.log('TILE SNAP failed index=%s; checking nearby missing cells: %s', failed_index, exc)
-            if result is not None and result.get('traffic_snapshot_expired'):
-                reason='Traffic snapshot expired during calculation; continuing next refresh'
-                break
             # Repair contradictory route data before pursuing detours; older
             # snapshots can be responsible for a missing connection.
             now = time.time()
@@ -2075,7 +2072,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # A blocked/area-limited map must not starve traffic indefinitely.
         # Do not spend traffic quota between ordinary one-tile map steps.
         if (result is not None and result.get('traffic_reason')=='osm_first'
-                and not result.get('traffic_snapshot_expired')
                 and (exhausted or (not map_downloaded and self.http_blocked(time.time())))):
             self.log('TRAFFIC scheduler: map blocked, improving provisional route')
             self._traffic_map_first=False
@@ -2466,14 +2462,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._schedule_snapshot = None
                 return self.pending_mode_data()
             if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=time.monotonic() and raw.get('car_model')=='osm_traffic_estimate':
-                # Finish and publish the pinned snapshot. The next calculation
-                # starts with fresh entries only; never invalidate a good route.
+                # The completed frozen model stays usable. This is only a
+                # freshness diagnostic, never a failure or a solver blocker.
                 run=getattr(self,'_traffic_run',None)
                 count=max(1,sum(t<=time.monotonic() for t in getattr(run,'used_expiries',())))
-                meta=dict(traffic_snapshot_expired=True,traffic_pending=True,traffic_reason='snapshot_expired',traffic_verified=False,traffic_expired_tiles=count)
+                meta=dict(traffic_refresh_due=True,traffic_tiles_past_ttl=count)
                 raw={**raw,**meta}
                 if self.last_result is not None: self.last_result.update(meta)
-                self.log('TRAFFIC snapshot expired before publication; keeping result and scheduling next refresh')
+                self.log('TRAFFIC completed pinned search; newer data due on next refresh')
             # Use the last calculated (not jittering live) source positions.
             snapshot = (tuple(map(tuple, self.last_points or ())), raw.get('latitude'),
                         raw.get('longitude'), tuple(tuple(g) for g in raw.get('routing_groups', ())), tuple(raw.get('travel_modes',())))
@@ -2950,7 +2946,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         radius_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,radius_candidate,candidates,speeds=speeds))
                         self._map_priority_result=select_time_result(radius_candidate,points,radius_detail,self.tolerance_seconds(),speeds)
                         self._traffic_meta['traffic_static_map_pending']=True
-                    if not static_ready and exact is not None and not self._traffic_meta.get('traffic_snapshot_expired'):
+                    if not static_ready and exact is not None:
                         # Even if cached traffic needs no more requests, the
                         # static map phase must finish before we leave the map loop.
                         if self._map_priority_result is None: self._map_priority_result=static_selected
@@ -3261,8 +3257,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         same_speeds=same_speeds and same_traffic
         if any(self.physical_traffic()):
             expiry=getattr(self,'_traffic_expiry',None)
-            self._traffic_pause=bool(unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending',None))
-            if expiry is not None and expiry<=time.monotonic():
+            due=expiry is not None and expiry<=time.monotonic()
+            self._traffic_pause=bool(not due and unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending',None))
+            if due:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False

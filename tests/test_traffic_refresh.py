@@ -56,8 +56,9 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
             r,_,meta,expiry=await route(client,{},run,m,expire,args,initial,bounds,{0})
             self.assertGreater(r['travel_seconds'],initial['travel_seconds']*2)
             self.assertEqual(expiry,105.);self.assertEqual(client.calls,[])
-            self.assertTrue(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_expired_tiles'],1)
-            self.assertTrue(meta['traffic_pending']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
+            self.assertFalse(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_expired_tiles'],0)
+            self.assertTrue(meta['traffic_refresh_due']);self.assertEqual(meta['traffic_tiles_past_ttl'],1)
+            self.assertNotEqual(meta['traffic_reason'],'snapshot_expired');self.assertEqual(meta['traffic_vector_tiles_used'],2)
             self.assertFalse(meta['traffic_verified']);self.assertEqual(matching.call_count,2)
             self.assertNotIn(('vector',a),client.cache)
             self.assertIs(run.snapshot['vector',a],first)
@@ -79,7 +80,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         c.now=102.;c.purge()
         r,_,meta,_=await route(c,{},run,m,self.execute,args,initial,bounds,{0},cache_only=True)
         self.assertGreater(r['travel_seconds'],initial['travel_seconds']);self.assertEqual(c.calls,[])
-        self.assertTrue(meta['traffic_snapshot_expired']);self.assertTrue(math.isfinite(run.deadline))
+        self.assertFalse(meta['traffic_snapshot_expired']);self.assertTrue(meta['traffic_refresh_due']);self.assertTrue(math.isfinite(run.deadline))
         r,_,meta,_=await route(c,{},Run.start(),m,self.execute,args,initial,bounds,{0},cache_only=True)
         self.assertAlmostEqual(r['travel_seconds'],initial['travel_seconds']);self.assertFalse(meta['traffic_snapshot_expired'])
 
@@ -93,7 +94,7 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         c.fetch=expire
         r,_,meta,_=await route(c,{},Run.start(),m,self.execute,args,initial,bounds,{0})
         self.assertEqual(c.calls,[('vector',b)])
-        self.assertTrue(meta['traffic_snapshot_expired']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
+        self.assertFalse(meta['traffic_snapshot_expired']);self.assertTrue(meta['traffic_refresh_due']);self.assertEqual(meta['traffic_vector_tiles_used'],2)
         self.assertGreater(r['travel_seconds'],initial['travel_seconds']*2)
 
     async def test_route_metrics_count_traversed_lengths_not_snap_arcs(self):
@@ -199,8 +200,8 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
                 return r
             with patch.object(c,'_calculate_checked',side_effect=late):
                 first=await c._async_update_data()
-            self.assertTrue(first['route_available']);self.assertEqual(first['traffic_reason'],'snapshot_expired')
-            self.assertTrue(first['traffic_pending']);self.assertTrue(first['traffic_snapshot_expired'])
+            self.assertTrue(first['route_available']);self.assertNotEqual(first['traffic_reason'],'snapshot_expired')
+            self.assertFalse(first['traffic_snapshot_expired']);self.assertTrue(first['traffic_refresh_due'])
             self.assertGreater(first['travel_seconds'],70.)
             c.next_fetch=time.time()+300
             c.traffic_client.tiles['vector',xyz(a)]=()

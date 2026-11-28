@@ -136,8 +136,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             else:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
             _LOG.debug("TRAFFIC solver elapsed=%.3fs costs=%d pieces=%d",time.monotonic()-solve_started,len(costs),len(pieces))
-        if any(e.expires<=client.clock() for e in (*vector_tiles.values(),*raster_tiles.values())):
-            blocked='snapshot_expired';break
+        # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
+        # The shared HTTP cache still purges it; the next Run cannot pin it.
         if result is None:
             blocked='traffic_no_route';break
         if local_gap is not None and local_gap<=tolerance+1e-8:
@@ -275,7 +275,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             break
         # Even if auth failed after some successful requests, evaluate the
         # new pinned tiles before publishing; no further HTTP if disabled.
-    # Expiry is a scheduling event, NOT a reason to discard this calculation.
+    # TTL schedules the next search; it cannot invalidate this frozen model.
     entries=list(vector_tiles.values())+list(raster_tiles.values())
     expiry=min((e.expires for e in entries),default=None)
     run.used_expiries=tuple(e.expires for e in entries)
@@ -317,8 +317,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         else: local_lower=None
     else:
         path_counts={};complete=conditional=path_complete=False;local_lower=None;closure=False
-    if expired: blocked='snapshot_expired'
-    elif conditional and blocked!='osm_first': blocked=None
+    if conditional and blocked!='osm_first': blocked=None
     elif blocked is None: blocked='optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path'
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
@@ -327,7 +326,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,
               traffic_vector_tiles_used=len(used_tiles&set(vector_tiles)),traffic_raster_tiles_used=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and (obs[j,f].state.startswith('raster') or obs[j,f].raster_halo) for t in matcher.edge_tiles(j)&set(raster_tiles)}),
               traffic_vector_monthly_used=client.used.get('vector',0),traffic_raster_monthly_used=client.used.get('raster',0),
-              traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','snapshot_expired','osm_first'),traffic_snapshot_expired=bool(expired),traffic_expired_tiles=expired,traffic_local_lower_seconds=local_lower,traffic_lower_seconds=lower,
+              traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','osm_first'),traffic_snapshot_expired=False,traffic_expired_tiles=0,
+              traffic_refresh_due=bool(expired),traffic_tiles_past_ttl=expired,traffic_local_lower_seconds=local_lower,traffic_lower_seconds=lower,
               traffic_snap_changed=snap_changed,traffic_estimated=True,
               traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
               traffic_partial_closure_arcs=sum(bool(o.closed) and sum(b-a for a,b in o.closed)<1.-1e-9 for o in obs.values()),
@@ -380,7 +380,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         bounds={**bounds,'traffic_lower_result':optimistic,'traffic_lower_bounds':optimistic_bounds} 
     _LOG.debug('TRAFFIC joint local lower=%s incumbent=%s gap=%s relaxed=%s',local_lower,meta['traffic_incumbent_seconds'],local_gap,relaxed)
     if expired:
-        _LOG.debug('TRAFFIC snapshot expired during solve tiles=%d; publishing pinned result, refresh next cycle',expired)
+        _LOG.debug('TRAFFIC pinned snapshot retained; tiles past TTL=%d; refresh on next search',expired)
     if result:
         # Measure only actually traversed fractions, not full snap edges.
         metres=defaultdict(float); seconds=defaultdict(float); observed_m=observed_s=fallback_m=raster_fill_m=0.

@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.24 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.25 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1387,3 +1387,6 @@ Map data © OpenStreetMap contributors — https://www.openstreetmap.org/copyrig
 ## Privacy and reporting
 
 Never commit or share raw Home Assistant logs, configuration, `.storage`, local OSM extracts, caches, traffic responses, API keys, or GPS histories. Debug logs and diagnostic scripts may expose coordinates, tile IDs, entity names and local paths. Review and redact any shared output. Test fixtures are synthetic and do not require live credentials.
+
+## Traffic snapshot lifetime (0.3.25)
+A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries, and may fetch missing or expired tiles. No artificial TTL extension or persistent traffic cache is introduced.

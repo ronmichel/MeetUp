@@ -948,6 +948,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.active_records={k:r for k,r in self.active_records.items() if k not in obsolete}
             self.cache=self.graph=self._coverage=self._profiles_cache=self._open_node_index=None
             self._mode_result_memo={}
+            self._mode_snapshots={}
             self._local_recovery_memo=None
             self.last_points=self.last_result=None
             self.conflict_attempts={}
@@ -1405,6 +1406,69 @@ class MeetingCoordinator(DataUpdateCoordinator):
         memo.pop(key,None)
         memo[key]=(self.graph,dict(data))
         while len(memo)>4: memo.pop(next(iter(memo)))
+        self.remember_mode_snapshot(key,data)
+
+    def local_snapshot_version(self,records):
+        # Only a single, available, immutable PBF source can support an
+        # independent certified map snapshot across graph changes.
+        version=getattr(self,'_pbf_version',None)
+        if (not version or not getattr(self,'_pbf_ready',False)
+                or not getattr(self,'_pbf_source_available',True) or not records):
+            return None
+        return version if all(r.get('source')=='pbf' and r.get('pbf_version')==version
+                              for r in records.values()) else None
+
+    def remember_mode_snapshot(self,key,data):
+        version=self.local_snapshot_version(self.active_records)
+        if not version or not self.cache or not self.coverage() or not data.get('boundary_checked'):
+            return
+        snapshots=getattr(self,'_mode_snapshots',None)
+        if snapshots is None: snapshots=self._mode_snapshots={}
+        # Keep at most one exact snapshot per physical mode combination.
+        for old_key in list(snapshots):
+            if old_key[0]==key[0]: snapshots.pop(old_key)
+        snapshots[key]=dict(version=version,graph=self.graph,kind=getattr(self,'_graph_kind','walking'),
+            cache=self.cache,records=dict(self.active_records),coverage=self._coverage,
+            profiles=getattr(self,'_profiles_cache',None),open_index=getattr(self,'_open_node_index',None),
+            boundary=self.boundary_details,progress=dict(self.tile_progress),
+            result=dict(data),uncertainty_result=self.uncertainty_result,uncertainty_identity=self.uncertainty_key)
+        def footprint():
+            graphs={};records={}
+            for snapshot in snapshots.values():
+                graph=snapshot['graph'];graphs[id(graph)]=graph
+                if snapshot['profiles']:
+                    for profile in snapshot['profiles'][1].values(): graphs[id(profile.graph)]=profile.graph
+                for record in snapshot['records'].values(): records[id(record)]=record
+            return (sum(len(g.edges) for g in graphs.values()),
+                    sum(len(r['raw']['elements']) for r in records.values()))
+        while snapshots:
+            edges,elements=footprint()
+            if len(snapshots)<=2 and edges<=500_000 and elements<=650_000: break
+            snapshots.pop(next(iter(snapshots)))
+
+    def restore_mode_snapshot(self,key):
+        snapshots=getattr(self,'_mode_snapshots',{})
+        saved=snapshots.get(key)
+        current=self.local_snapshot_version(self.active_records)
+        if (not saved or not current or saved['version']!=current or self.map_conflicting()
+                or self.repair_pending() or any(self.physical_traffic())):
+            return None
+        # All overlapping active records must be exactly the same local
+        # data, not merely have the same timestamp/source label.
+        if any(self.active_records[k] is not r and self.active_records[k]['raw']!=r['raw']
+               for k,r in saved['records'].items() if k in self.active_records):
+            return None
+        self.graph=saved['graph'];self._graph_kind=saved['kind']
+        self.cache=saved['cache'];self.active_records=dict(saved['records'])
+        self._coverage=saved['coverage'];self._profiles_cache=saved['profiles']
+        self._open_node_index=saved['open_index'];self.boundary_details=saved['boundary']
+        self.tile_progress=dict(saved['progress'])
+        self.uncertainty_key=saved['uncertainty_identity'];self.uncertainty_result=saved['uncertainty_result']
+        self._local_recovery_memo=None
+        self._traffic_matcher=None;self._traffic_expiry=None
+        snapshots.pop(key);snapshots[key]=saved
+        self.log('DECISION independent certified PBF mode snapshot reused')
+        return self.graph,saved['result']
 
     def mode_window(self,seeds):
         keys=getattr(self,'_mode_windows',{}).get(','.join(self.physical_modes()),frozenset())
@@ -2245,6 +2309,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         async with self._maintenance_lock:
             self.last_points=None
             self.last_accuracy=None
+            self._mode_result_memo={}
+            self._mode_snapshots={}
             self._schedule_snapshot=None
         await self.async_request_refresh()
 
@@ -2266,6 +2332,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._mode_windows={}
                 self._saved_mode_windows={}
                 self._mode_result_memo={}
+                self._mode_snapshots={}
                 self._local_recovery_memo=None
                 self._cached_tile_return=None
                 self.conflict_attempts={}
@@ -3164,6 +3231,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         prior_modes=(self.last_result or {}).get('travel_modes')
         mode_switched=bool(prior_modes and tuple(prior_modes)!=self.physical_modes()
                            and not (self.last_result or {}).get('gps_snapshot_superseded'))
+        if (mode_switched and not pbf_changed and not http_completed and not any(self.physical_traffic())
+                and not expired and (not memo or memo[0] is not self.graph)):
+            memo=self.restore_mode_snapshot(mode_key)
         if (mode_switched and memo and memo[0] is self.graph and not expired
                 and not pbf_changed and not http_completed and not any(self.physical_traffic())
                 and not self.map_conflicting() and not self.repair_pending(now)):

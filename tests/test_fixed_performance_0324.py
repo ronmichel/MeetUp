@@ -103,3 +103,40 @@ class BalancedGeometry(unittest.TestCase):
             self.assertEqual(radius_snaps(fresh,east(BASE,j*10-2),25),radius_snaps(Graph(nodes,edges),east(BASE,j*10-2),25))
             graph=fresh
         self.assertLessEqual(len(graph._index_parts),6)
+
+
+class ModeSnapshots(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_pbf_snapshots_restore_exact_graph_and_proof(self):
+        import time
+        from tile_test.search import point_tile
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            c.settings.update(person_count=2)
+            c.trackers=['person.example','zone.example']
+            c.car_modes=[False,False];c.stationary_modes=[False,True];c.traffic_modes=[False,False]
+            c._pbf_ready=True;c._pbf_version='fixture';c._pbf_source_available=True
+            pts=[BASE,east(BASE,300)]
+            data=raw(pts,[((1,2),{})]);key=point_tile(BASE)
+            rec={**fixtures.record(key,data['elements'],when=time.time()),'source':'pbf','pbf_version':'fixture'}
+            await c.activate({key:rec})
+            walking=c.graph
+            c.boundary_details={};c.tile_progress={}
+            group=SimpleNamespace(members=((0,),(1,)))
+            wk=c.static_mode_key(pts,[5.,0.],group)
+            result={'within_tolerance':True,'boundary_checked':True,'search_pending':False,'travel_seconds':216.}
+            c.remember_static_mode_result(wk,result)
+            c.car_modes=[True,False]
+            key2=(key[0],key[1]+1)
+            rec2={**fixtures.record(key2,data['elements'],when=time.time()),'source':'pbf','pbf_version':'fixture'}
+            await c.activate({key:rec,key2:rec2})
+            car=c.graph
+            ck=c.static_mode_key(pts,[5.,0.],group)
+            c.remember_static_mode_result(ck,{**result,'travel_seconds':36.})
+            c.car_modes=[False,False]
+            self.assertEqual(c.restore_mode_snapshot(wk)[1]['travel_seconds'],216.)
+            self.assertIs(c.graph,walking)
+            c.car_modes=[True,False]
+            self.assertEqual(c.restore_mode_snapshot(ck)[1]['travel_seconds'],36.)
+            self.assertIs(c.graph,car)
+            c._pbf_version='changed'
+            self.assertIsNone(c.restore_mode_snapshot(wk))

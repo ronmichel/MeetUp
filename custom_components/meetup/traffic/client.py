@@ -28,10 +28,11 @@ def period(now, day):
 
 def ttl(headers, limit=300, now=None):
     now=time.time() if now is None else now
-    cc=headers.get('Cache-Control','').lower()
+    getall=getattr(headers,'getall',None)
+    cc=(','.join(getall('Cache-Control',())) if getall else headers.get('Cache-Control','')).lower()
     if 'no-store' in cc or 'no-cache' in cc: return 0.
-    m=re.search(r'(?:^|,)\s*max-age\s*=\s*"?(\d+)',cc)
-    if not m: return 0.
+    ages=re.findall(r'(?:^|,)\s*max-age\s*=\s*"?(\d+)',cc)
+    if not ages: return 0.
     try:
         age=float(headers.get('Age','0'))
         if not isfinite(age) or age<0: return 0.
@@ -39,7 +40,7 @@ def ttl(headers, limit=300, now=None):
             date=parsedate_to_datetime(headers['Date'])
             if date.tzinfo is None: date=date.replace(tzinfo=timezone.utc)
             age=max(age,now-date.timestamp())
-        return max(0.,min(limit,int(m[1])-age))
+        return max(0.,min(limit,min(map(int,ages))-age))
     except (ValueError,TypeError,OverflowError): return 0.
 
 @dataclass(frozen=True)

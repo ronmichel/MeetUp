@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.18 supports 2, 3 or 4 people.
+The integration domain is `meetup`. Version 0.3.19 supports 2, 3 or 4 people.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,46 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Car-mode performance (0.3.19)
+
+Keep existing XYZ13 OSM cells and independent TomTom traffic zoom. Static mixed
+routes can publish a provisional result immediately; certification continues.
+Clean unchanged mixed-source map snapshots can extend walking and car profiles
+using exact old-object checks. Turn restrictions are rebuilt and changed
+exclusions force a cold car rebuild. Spatial geometry and profile indexes reuse
+only verified prefixes. Mode generation is checked between expansion steps.
+The graph-ranked frontier may use smaller batches; no candidate is excluded by
+a heuristic. In static mixed routing, a sealed walking source restricts the
+possible meeting domain to conservative spherical boxes of its reachable known
+road portions. A first-unknown-attachment bound for cars may then be tightened,
+without excluding any possible improvement. The new bound requires full snap
+radius coverage and is disabled for traffic overlays and alternative snaps.
+Previously certified per-mode cell sets are persisted as warm-start hints;
+every reused area must still be re-evaluated for current sources and costs.
+SQLite way/node lookups are batched in bounded groups; adjacent requested
+cells share a single read transaction while retaining their own coverage and
+response limits. Static mixed GPS sensitivity is evaluated only on small maps
+within a separate work budget; large maps keep the nominal route without an
+expensive sensitivity run. Traffic uncertainty remains explicitly unsupported. Exact static results can be
+reused across a mode toggle only when the graph, source positions, accuracies,
+groups and speeds still match and the final GPS snapshot was verified. The CI
+also compares a synthetic residential-grid car switch against the PR base. New timing/counter attributes distinguish graph construction,
+mixed solving, disk-cache reuse and PBF generation.
+
+## Additional production hardening (0.3.19)
+
+Accept quantized zero-length flow segments without inventing a road observation;
+reject malformed commands and out-of-range coordinates. Near-unity relative
+speed overshoot (up to 0.0001) is capped to the existing free-flow model;
+grossly invalid observations remain errors. Failed setup releases the shared
+traffic registration. PBF index metadata is synchronized without locking the
+long index build, and successful rebuilds reset obsolete tile-failure cooldowns.
+Current-version PBF tiles do not need periodic recompression; actual OSM
+snapshot freshness remains independently reported. Optional expert fields may
+be cleared. GPS retry preserves unpublished HTTP failure notices. Large
+certified graphs release raw comparison indexes (cold rebuild on later
+expansion); walking/car profiles share raw reference indexes on smaller maps.
 
 ## Repository and release hardening (0.3.18)
 

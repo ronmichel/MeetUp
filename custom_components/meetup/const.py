@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.18'
+VERSION = '0.3.19'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -17,6 +17,7 @@ DEFAULTS.update(traffic_api_key='', traffic_strategy='hybrid', traffic_vector_li
 
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
 DETAILS = (
+    'boundary_sealed_walking_domains', 'graph_activations', 'graph_build_seconds', 'walking_incremental_builds', 'car_incremental_builds', 'mixed_solver_seconds', 'local_search_cache_hits', 'local_search_pbf_tiles_generated',
     'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
     'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',
     'model_status', 'mode_change_pending', 'traffic_result_hidden', 'calculation_mode', 'routing_groups', 'stationary_persons', 'fixed_target', 'fixed_individual_lower_seconds', 'effective_gps_accuracy_m',

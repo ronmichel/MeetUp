@@ -18,6 +18,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--repo',type=Path,default=Path(__file__).resolve().parents[1])
 parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--side',type=int,default=150)
+parser.add_argument('--car-switch',action='store_true',help='benchmark walking then static car/walking on residential grid')
 args=parser.parse_args()
 if not 20<=args.side<=300: parser.error('--side must be 20..300')
 sys.path.insert(0,str(args.repo.resolve()/'tests'))
@@ -48,16 +49,17 @@ def build_fixture(path,side):
     p2base=nodes[grid[round(.86*(side-1))][round(.72*(side-1))]-1][1:]
     # Offset diagonally from a grid junction, then snap to an isolated short
     # segment; nearby main roads remain within the 100 m snap radius.
-    p2=(p2base[0]+.00018,p2base[1]+.00018)
-    a=node(*p2);b=node(p2[0]+.000025,p2[1]+.000015)
-    ways.append((len(ways)+1000000,[a,b]))
-    strings=b''.join(text(1,v) for v in (b'',b'highway',b'footway'))
+    p2=p2base if args.car_switch else (p2base[0]+.00018,p2base[1]+.00018)
+    if not args.car_switch:
+        a=node(*p2);b=node(p2[0]+.000025,p2[1]+.000015)
+        ways.append((len(ways)+1000000,[a,b]))
+    strings=b''.join(text(1,v) for v in (b'',b'highway',b'residential' if args.car_switch else b'footway'))
     dense=pack(1,delta([i for i,_,_ in nodes]))+pack(8,delta([round(a*1e7) for _,a,_ in nodes]))+pack(9,delta([round(b*1e7) for _,_,b in nodes]))+pack(10,[0]*len(nodes))
     ws=b''.join(text(3,num(1,i)+pack(2,[1])+pack(3,[2])+pack(8,delta(refs))) for i,refs in ways)
     header=text(4,b'OsmSchema-V0.6')+text(4,b'DenseNodes')+num(32,1795536000)
     path.write_bytes(blob(b'OSMHeader',header,False)+blob(b'OSMData',text(1,strings)+text(2,text(2,dense))+text(2,ws)))
     path.with_suffix('').with_suffix('.geojson').write_text(json.dumps({'type':'Polygon','coordinates':[[[55,47],[57,47],[57,49],[55,49],[55,47]]]}))
-    return {'points':[p1,p2],'nodes':len(nodes),'ways':len(ways),'side':side}
+    return {'points':[p1,p2],'nodes':len(nodes),'ways':len(ways),'side':side,'car_switch':args.car_switch}
 
 
 async def run(path,meta):
@@ -70,6 +72,9 @@ async def run(path,meta):
         c,mod=fixtures.CoordinatorTests().make(td,limit=64)
         c.settings.update(person_count=2,pbf_max_area=1024,endpoint='https://example.invalid/api')
         c.pbf_provider=provider;c._pbf_ready=True;c._pbf_version=provider.probe();c.download_tile=type(c).download_tile.__get__(c)
+        if args.car_switch:
+            c.car_modes=[False,False];c.stationary_modes=[False,False];c.traffic_modes=[False,False]
+            c.settings['pbf_max_area']=4096
         counts={'graph_builds':0,'solver_calls':0,'local_batches':0,'recoveries':0,'reused_recoveries':0,'skipped_failed_solves':0}
         def log(message,*a):
             if message.startswith('TILE MERGE'):counts['graph_builds']+=1
@@ -89,6 +94,25 @@ async def run(path,meta):
         report.update(cold_s=round(elapsed,3),refreshes=refresh,tiles=len(c.active_records),area_km2=c.coverage().area,graph_nodes=len(c.graph.nodes),graph_edges=len(c.graph.edges),travel_seconds=result['travel_seconds'],optimal_travel_seconds=result['optimal_travel_seconds'],optimality_gap_seconds=result['optimality_gap_seconds'],latitude=result['latitude'],longitude=result['longitude'],snap_m=result['snap_m'],within_tolerance=result['within_tolerance'],**counts)
         started=time.perf_counter();warm,checked,reason=await c.search_tiles(points);report['warm_s']=round(time.perf_counter()-started,3)
         assert warm and warm['within_tolerance']
+        if args.car_switch:
+            c.car_modes=[True,False];c.last_result={'travel_modes':['walking','walking']}
+            before=dict(counts);started=time.perf_counter()
+            for refresh in range(1,15):
+                mixed,checked,reason=await c.search_tiles(points)
+                if mixed and mixed['within_tolerance']: break
+            assert mixed and mixed['within_tolerance'],(reason,c.tile_progress)
+            report.update(car_switch_s=round(time.perf_counter()-started,3),car_refreshes=refresh,
+                          car_tiles=len(c.active_records),car_area_km2=c.coverage().area,
+                          car_travel_seconds=mixed['travel_seconds'],car_optimal_seconds=mixed['optimal_travel_seconds'],
+                          car_gap_seconds=mixed['optimality_gap_seconds'],
+                          car_graph_builds=counts['graph_builds']-before['graph_builds'],
+                          car_local_batches=counts['local_batches']-before['local_batches'],
+                          car_performance={k:v for k,v in c.tile_progress.items() if k in
+                            ('search_evaluations','walking_incremental_builds','car_incremental_builds','graph_build_seconds','mixed_solver_seconds','local_search_cache_hits','local_search_pbf_tiles_generated')})
+            assert c.fetch_times==[]
+            started=time.perf_counter();again,_,_=await c.search_tiles(points)
+            report['car_warm_s']=round(time.perf_counter()-started,3)
+            assert again and again['within_tolerance']
     print(json.dumps(report,indent=2),flush=True)
 
 args.fixture.mkdir(parents=True,exist_ok=True)
@@ -96,5 +120,5 @@ path=args.fixture/'synthetic.osm.pbf';meta_path=args.fixture/'fixture.json'
 if not path.exists() or not meta_path.exists():
     meta=build_fixture(path,args.side);meta_path.write_text(json.dumps(meta))
 else:
-    meta=json.loads(meta_path.read_text());assert meta['side']==args.side,'Choose a different --fixture for a different --side'
+    meta=json.loads(meta_path.read_text());assert meta['side']==args.side and meta.get('car_switch',False)==args.car_switch,'Choose a different --fixture for a different scenario'
 asyncio.run(run(path,meta))

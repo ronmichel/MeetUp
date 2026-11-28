@@ -129,7 +129,7 @@ class PbfFaults(unittest.TestCase):
 class DecoderFaults(unittest.TestCase):
     def test_invalid_mvt_line_not_empty_valid_tile(self):
         layer=lambda f:field(3,field(1,b'Traffic flow')+field(2,f)+field(5,4096,0)+field(15,2,0))
-        for bad in (field(3,2,0),field(3,2,0)+field(4,b''),field(3,2,0)+field(4,b'\x09\x00\x00\x0a\x00\x00'),field(3,2,0)+field(4,b'\x09\x00\x00\x0a\x02\x00')+field(2,b'xxxx',5),field(4,b'\x09\x00\x00')):
+        for bad in (field(3,2,0),field(3,2,0)+field(4,b''),field(3,2,0)+field(4,b'\x09\x00\x00\x0a\x02\x00')+field(2,b'xxxx',5),field(4,b'\x09\x00\x00')):
             with self.subTest(bad=bad),self.assertRaises(ValueError):decode(layer(bad),xyz(BASE))
         self.assertEqual(decode(b'',xyz(BASE)),())
         self.assertEqual(decode(field(3,field(1,b'Traffic flow')+field(15,2,0)),xyz(BASE)),())

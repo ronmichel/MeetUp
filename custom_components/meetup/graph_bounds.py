@@ -7,9 +7,9 @@ This is an attachment bound, NOT a geographical crossing or per-tile bound.
 GPS connectors and the choice of snap must independently be certified.
 """
 from dataclasses import dataclass
-from math import inf, isfinite
+from math import inf, isfinite, floor, sqrt
 
-from .routing import distance
+from .routing import distance, R, unit_vector, interpolate
 from .search import SAFETY_M, strictly_covered, INTERIOR_MARGIN_DEG, point_tile
 from .tile_grid import tile_bbox
 
@@ -28,6 +28,18 @@ class OpenNodeIndex:
         # Include barrier-terminal copies too. They cannot create a false
         # exclusion; considering extra nodes only weakens a lower bound.
         return cls(tuple(open_nodes))
+
+    @classmethod
+    def extend(cls,graph,coverage,previous,old_graphs):
+        """Previously strictly-covered coordinates stay covered on union growth."""
+        old_maps=[g.nodes for g in old_graphs]
+        boxes={}
+        result=[(node,p) for node,p in previous.nodes
+                if graph.nodes.get(node)==p and not strictly_covered(p,coverage.keys,boxes)]
+        for node,p in graph.nodes.items():
+            if any(nodes.get(node)==p for nodes in old_maps): continue
+            if not strictly_covered(p,coverage.keys,boxes): result.append((node,p))
+        return cls(tuple(result))
 
     @staticmethod
     def rank_targets(p, scores):
@@ -107,3 +119,104 @@ def evaluate(index, coverage, candidates, points, speeds, offsets, settled, cuto
               else index.mobile(points, speeds, settled, cutoff,scores=scores))
     return {'nodes': len(index.nodes), 'source_bounds': bounds,
             'lower_seconds': min(bounds), 'snap_clearance_m': clearance, 'frontier_scores':scores}
+
+
+def _union_box(a,b):
+    if a is None: return b
+    return (tuple(map(min,zip(a[0],b[0]))),tuple(map(max,zip(a[1],b[1]))))
+
+
+def _arc_box(a,b):
+    """Conservative 3-D unit-sphere box for the entire minor great-circle arc."""
+    chord2=sum((x-y)**2 for x,y in zip(a,b))
+    sag=chord2/(4*(1+sqrt(max(0.,1-chord2/4))))+1e-12
+    return (tuple(min(x,y)-sag for x,y in zip(a,b)),
+            tuple(max(x,y)+sag for x,y in zip(a,b)))
+
+
+def _box_distance(vector,box):
+    """Chord distance underestimates spherical surface distance."""
+    lo,hi=box
+    return max(0.,R*(sqrt(sum(max(a-v,v-b,0.)**2 for v,a,b in zip(vector,lo,hi)))-1e-12))
+
+
+def walking_domain(profile, arrivals, starts, speed, horizon, connector_speed):
+    """Cover EVERY known pedestrian point reachable before horizon.
+
+    Include complete/partial directed arcs and interior start snaps. This
+    is an over-approximation, not a set of allowed stopping candidates.
+    Spherical boxes enclose arcs (not just their end coordinates). Group
+    neighboring pieces to bound proof cost, never to exclude locations.
+    """
+    graph=profile.graph
+    cells={}
+    def add(a,b):
+        box=_arc_box(a,b)
+        key=tuple(floor(v*R/500.) for v in a)
+        cells[key]=_union_box(cells.get(key),box)
+    def at(edge,f):
+        if f<=0.: return graph.vectors[edge.u]
+        if f>=1.: return graph.vectors[edge.v]
+        return unit_vector(interpolate(graph.nodes[edge.u],graph.nodes[edge.v],f))
+    for node,(time,_) in arrivals.items():
+        if time>horizon: continue
+        a=graph.vectors[node]
+        add(a,a)
+        budget=max(0.,(horizon-time)*speed)
+        for arc in profile.adjacency.get(node,()):
+            edge=graph.edges[arc.edge]
+            f=min(1.,budget/arc.length)
+            add(a,at(edge,f if arc.forward else 1-f))
+    for j,f,offset in starts:
+        budget=(horizon-offset/connector_speed)*speed
+        if budget<0.: continue
+        edge=graph.edges[j];a=at(edge,f)
+        add(a,a)
+        for arc in profile.by_edge[j]:
+            delta=budget/arc.length
+            add(a,at(edge,min(1.,f+delta) if arc.forward else max(0.,f-delta)))
+    outer=None
+    for box in cells.values(): outer=_union_box(outer,box)
+    # A large domain remains safe using its enclosing box. The fine boxes
+    # are deliberately optional; the number of pair comparisons is capped.
+    return outer,tuple(cells.values()) if len(cells)<=64 else ()
+
+
+def strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,starts,cutoff,source_bounds,horizon):
+    """Improve first-unknown-attachment bounds using sealed WALK domains.
+
+    If source j's existing *minimax* first-attachment bound is >= H,
+    any joint solution of cost < H must use known roads for j. Its meeting
+    position lies in the over-approximated reachable walking domain. For an
+    unknown-using source i, every such solution therefore costs at least
+    t_i(a) + chord_distance(a, domain_j)/v_i, at its first open node a.
+    Minimize over all open nodes and maximize over the sealed walkers.
+    Cap the new bound at H: the domain argument assumes cost < H.
+    """
+    if not isfinite(horizon) or horizon<=0. or horizon>cutoff:
+        return tuple(source_bounds),0
+    sealed=[j for j,m in enumerate(modes) if m=='walking' and source_bounds[j]>=horizon]
+    if not sealed or not any(m=='car' and source_bounds[i]<horizon for i,m in enumerate(modes)):
+        return tuple(source_bounds),0
+    domains=[walking_domain(profiles['walking'],arrivals[j],starts[j],speeds[j],horizon,speeds[j]) for j in sealed]
+    if any(box is None for box,_ in domains):
+        return tuple(source_bounds),0
+    improved=list(source_bounds)
+    for i,m in enumerate(modes):
+        if m!='car' or improved[i]>=horizon: continue
+        lower=horizon
+        for node,p in index.nodes:
+            time=arrivals[i].get(node,(cutoff,))[0]
+            if time>=lower: continue
+            v=unit_vector(p)
+            estimate=time
+            for outer,cells in domains:
+                dist=_box_distance(v,outer)
+                if cells and time+dist/speeds[i]<lower:
+                    dist=min(_box_distance(v,b) for b in cells)
+                estimate=max(estimate,time+dist/speeds[i])
+                if estimate>=lower: break
+            lower=min(lower,estimate)
+            if lower<=improved[i]: break
+        improved[i]=max(improved[i],lower)
+    return tuple(improved),len(sealed)

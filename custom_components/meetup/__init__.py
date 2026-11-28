@@ -39,13 +39,21 @@ async def async_setup_entry(hass, entry):
     _LOGGER.debug('SETUP begin: entry=%s title=%r', entry.entry_id, entry.title)
     coordinator = MeetingCoordinator(hass, entry)
     entry.runtime_data = coordinator
-    _LOGGER.debug('SETUP forwarding platforms: %r', PLATFORMS)
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _LOGGER.debug('SETUP platforms forwarded; starting listeners')
-    entry.async_on_unload(coordinator.start())
-    entry.async_on_unload(entry.add_update_listener(_reload))
-    _LOGGER.debug('SETUP scheduling initial refresh')
-    entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
+    try:
+        _LOGGER.debug('SETUP forwarding platforms: %r', PLATFORMS)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        _LOGGER.debug('SETUP platforms forwarded; starting listeners')
+        entry.async_on_unload(coordinator.start())
+        entry.async_on_unload(entry.add_update_listener(_reload))
+        _LOGGER.debug('SETUP scheduling initial refresh')
+        entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
+    except BaseException:
+        # HA may never call async_unload_entry on a failed/cancelled setup.
+        # Release just this registration; in-flight shared clients retain
+        # their ledger owner through the existing deferred-release mechanism.
+        from .traffic.client import release_client
+        release_client(hass,getattr(coordinator,'traffic_client',None),entry.entry_id)
+        raise
     _LOGGER.debug('SETUP complete: entry=%s', entry.entry_id)
     return True
 

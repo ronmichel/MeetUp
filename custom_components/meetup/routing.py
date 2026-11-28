@@ -117,6 +117,20 @@ class Graph:
             self.__dict__['vectors']=vectors
         if 'arc_cache' in previous.__dict__:
             self.__dict__['arc_cache']=dict(previous.arc_cache)
+        if self.edges[:n]==previous.edges:
+            for name in ('adjacency','reverse_adjacency','incidence'):
+                if name not in previous.__dict__: continue
+                old=getattr(previous,name)
+                index=dict(old); changed=defaultdict(list)
+                for j,e in enumerate(self.edges[n:],n):
+                    if name=='incidence':
+                        changed[e.u].append(j); changed[e.v].append(j)
+                    else:
+                        u,v=(e.v,e.u) if name=='reverse_adjacency' else (e.u,e.v)
+                        if e.forward: changed[u].append((v,e.length))
+                        if e.backward: changed[v].append((u,e.length))
+                for node,values in changed.items(): index[node]=index.get(node,[])+values
+                self.__dict__[name]=index
         depth=getattr(previous,'_index_extensions',0)
         if 'spatial_index' in previous.__dict__ and depth<4:
             self.__dict__['spatial_index']=self._join_index(previous.spatial_index,self._build_index(n))
@@ -326,6 +340,24 @@ def blocked(t):
     if t.get('foot') in ALLOW:
         return False
     return t.get('foot') in DENY or t.get('access') in DENY or t.get('barrier') == 'block'
+
+
+def preserve_way_prefix(raw, old_ways):
+    """Keep immutable existing ways first, independently of source timestamps.
+
+    Merge conflict resolution has already selected the winning records. This
+    only changes iteration order, never which OSM objects are selected.
+    A changed/removed object keeps the normal cold-build order.
+    """
+    if not old_ways:
+        return raw
+    ways={el['id']:el for el in raw['elements'] if el['type']=='way'}
+    if any(ways.get(el['id'])!=el for el in old_ways):
+        return raw
+    old_ids={el['id'] for el in old_ways}
+    return {**raw,'elements': [el for el in raw['elements'] if el['type']!='way']
+            + [ways[el['id']] for el in old_ways]
+            + [el for el in ways.values() if el['id'] not in old_ids]}
 
 
 def from_osm(raw, previous=None, incremental=False):

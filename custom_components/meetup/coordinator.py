@@ -27,7 +27,7 @@ from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
-from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder
+from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk
 from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
@@ -526,8 +526,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.loaded = False
         self._saved_active_index = None
         self.bookkeeping_loaded = False
-        self.tile_disk = TileDisk(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.tiles"), self.settings["endpoint"], touch_on_read=bool(self.settings["cache_max_mib"]))
-        self.prepared_disk=PreparedDisk(self.tile_disk.base/'prepared-v1')
+        self._entry_tile_base=Path(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.tiles"))
+        self._tile_owner=entry.entry_id
+        self.tile_disk=shared_tile_disk(hass,self.settings)
+        self.prepared_disk=PreparedDisk(self._entry_tile_base/'prepared-v1')
         self._prepared_task=None
         self._prepared_last={}
         self.pbf_provider=None
@@ -995,7 +997,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return changed or bool(obsolete)
 
     def _remove_legacy_pbf_index(self):
-        legacy=self.tile_disk.base/'pbf-index.sqlite'
+        legacy=getattr(self,'_entry_tile_base',self.tile_disk.base)/'pbf-index.sqlite'
         try:
             legacy.unlink(missing_ok=True);return True
         except OSError:
@@ -1336,6 +1338,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         coverage = self.coverage()
         return coverage is not None and all(coverage.contains(p) for p in points)
 
+    def protect_active_tiles(self):
+        protect=getattr(self.tile_disk,"protect",None)
+        if protect is not None and hasattr(self,"_tile_owner"):
+            protect(self._tile_owner,self.active_records.keys())
+
     async def read_tiles(self, keys):
         """Read active RAM records first, then the permanent tile cache."""
         records = {k: self.active_records[k] for k in keys if k in self.active_records and not self.obsolete_pbf(self.active_records[k])}
@@ -1381,6 +1388,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 and records.keys()==self.active_records.keys()
                 and all(r is self.active_records[k] or r==self.active_records[k] for k,r in records.items())):
             self.active_records = dict(records)
+            self.protect_active_tiles()
             if self._coverage is None or self._coverage.keys != coverage.keys:
                 self._coverage = coverage
             return
@@ -1459,6 +1467,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._open_node_index = None
         self._profiles_cache = profiles_cache
         self.active_records, self._coverage = dict(records), coverage
+        self.protect_active_tiles()
         self.log('TILE MERGE sparse keys=%r area_km2=%.3f nodes=%d edges=%d conflicts=%d',
                  sorted(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
         self.log_source_age()
@@ -1535,6 +1544,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._walking_search_memo={}
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
+        self.protect_active_tiles()
         self._coverage=saved['coverage'];self._profiles_cache=saved['profiles']
         self._open_node_index=saved['open_index'];self.boundary_details=saved['boundary']
         self.tile_progress=dict(saved['progress'])
@@ -2457,7 +2467,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 await self.hass.async_add_executor_job(disk.clear)
                 self._prepared_last={}
                 self._prepared_stable=None
-            await self.hass.async_add_executor_job(self.tile_disk.clear)
+            clear_for=getattr(self.tile_disk,"clear_for",None)
+            if clear_for is not None:
+                await self.hass.async_add_executor_job(clear_for,self._tile_owner)
+            else:
+                await self.hass.async_add_executor_job(self.tile_disk.clear)
             try:
                 await self.store.async_remove()
             finally:

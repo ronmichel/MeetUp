@@ -347,3 +347,26 @@ class PreparedMetadataTests(unittest.IsolatedAsyncioTestCase):
                 await c.activate(records)
             self.assertEqual(c.graph.edges,profile.graph.edges)
             self.assertEqual(c.cache['tile_signature'],meta['tile_signature'])
+
+
+class SharedOSMTests(unittest.TestCase):
+    def test_compatible_sources_share_and_other_active_tiles_survive_clear(self):
+        from test_tiles import record
+        from tile_test.tiles import shared_tile_disk
+        from tile_test.search import point_tile
+        from types import SimpleNamespace
+        from pathlib import Path
+        import tempfile
+        a=point_tile((48.,11.));b=(a[0],a[1]+1)
+        with tempfile.TemporaryDirectory() as td:
+            h=SimpleNamespace(data={},config=SimpleNamespace(path=lambda *p:str(Path(td,*p))))
+            disk=shared_tile_disk(h,{'endpoint':'a'})
+            second=shared_tile_disk(h,{'endpoint':'b'})
+            self.assertIs(disk,second)
+            self.assertIsNot(disk,shared_tile_disk(h,{'endpoint':'a','pbf_path':'bayern.pbf'}))
+            self.assertIs(shared_tile_disk(h,{'endpoint':'a','pbf_path':'bayern.pbf'}),shared_tile_disk(h,{'endpoint':'b','pbf_path':'./bayern.pbf'}))
+            disk.write(a,record(a));disk.write(b,record(b));disk.protect('first',{a});second.protect('second',{b})
+            disk.clear_for('first')
+            self.assertIsNone(disk.read(a));self.assertIsNotNone(second.read(b))
+            self.assertEqual(second.stats()['tile_cache_total'],1)
+            second.release('second');disk.clear();self.assertIsNone(disk.read(b))

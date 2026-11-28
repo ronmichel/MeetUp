@@ -53,6 +53,8 @@ async def async_setup_entry(hass, entry):
         # their ledger owner through the existing deferred-release mechanism.
         from .traffic.client import release_client
         release_client(hass,getattr(coordinator,'traffic_client',None),entry.entry_id)
+        release=getattr(getattr(coordinator,"tile_disk",None),"release",None)
+        if release is not None:release(entry.entry_id)
         raise
     _LOGGER.debug('SETUP complete: entry=%s', entry.entry_id)
     return True
@@ -73,6 +75,8 @@ async def async_unload_entry(hass, entry):
             await hass.async_add_executor_job(disk.invalidate)
         from .traffic.client import release_client
         release_client(hass,getattr(getattr(entry,'runtime_data',None),'traffic_client',None),entry.entry_id)
+        release=getattr(getattr(coordinator,'tile_disk',None),'release',None)
+        if release is not None:release(entry.entry_id)
     _LOGGER.debug('UNLOAD complete: entry=%s result=%s', entry.entry_id, result)
     return result
 

@@ -10,6 +10,7 @@ from datetime import datetime
 from hashlib import sha256
 from math import ceil, cos, floor, isfinite, radians
 from pathlib import Path
+from threading import RLock,Lock
 import re
 import zlib
 from .routing import R, way_allowed, blocked, foot_directions
@@ -311,6 +312,71 @@ class TileDisk:
             if os.path.exists(name):
                 os.unlink(name)
         return FingerprintedRecord(record,encoded)
+
+
+class SharedTileDisk(TileDisk):
+    """One raw cache per compatible source scope, with serialized disk I/O.
+
+    Each coordinator owns its active graph and protects its own active keys.
+    A clear operation may delete shared inactive data but cannot remove a
+    different loaded coordinator's protected working set.
+    """
+    def __init__(self,root,endpoint,touch_on_read=False):
+        super().__init__(root,endpoint,touch_on_read)
+        self._migrated=True  # fresh shared namespace, no legacy migration
+        self._disk_lock=RLock();self._owners_lock=Lock();self._protected={}
+
+    def protect(self,owner,keys):
+        with self._owners_lock:self._protected[owner]=frozenset(keys)
+
+    def release(self,owner):
+        with self._owners_lock:self._protected.pop(owner,None)
+
+    def protected(self,except_owner=None):
+        with self._owners_lock:
+            return set().union(*(keys for owner,keys in self._protected.items() if owner!=except_owner))
+
+    def read(self,key):
+        with self._disk_lock:return super().read(key)
+    def read_many(self,keys):
+        with self._disk_lock:return super().read_many(keys)
+    def write(self,key,record):
+        with self._disk_lock:return super().write(key,record)
+    def stats(self):
+        with self._disk_lock:return super().stats()
+    def prune(self,max_bytes,protected):
+        with self._disk_lock:return super().prune(max_bytes,set(protected)|self.protected())
+    def clear_for(self,owner):
+        with self._disk_lock:
+            self.release(owner)
+            protected={self.path(k) for k in self.protected()}
+            for path in self.root.glob('*.json.gz'):
+                if path not in protected:path.unlink(missing_ok=True)
+            self._stats=None
+    def clear(self):
+        with self._disk_lock:
+            # Preserve live working sets even if invoked without an owner.
+            protected={self.path(k) for k in self.protected()}
+            for path in self.root.glob('*.json.gz'):
+                if path not in protected:path.unlink(missing_ok=True)
+            self._stats=None
+
+
+def shared_tile_disk(hass,settings):
+    path=settings.get('pbf_path','')
+    # Isolate different local extracts, which may contain different snapshots
+    # for the same XYZ cell. All Overpass-only entries share one namespace.
+    if path:
+        source=os.path.normpath(path if os.path.isabs(path) else hass.config.path(path))
+        scope='pbf-'+sha256(source.encode()).hexdigest()[:24]
+    else:scope='overpass'
+    root=hass.config.path('.storage','meetup.shared.tiles',scope)
+    registry=hass.data.setdefault('meetup_osm_disks',{})
+    if scope not in registry:
+        registry[scope]=SharedTileDisk(root,settings['endpoint'],bool(settings.get('cache_max_mib')))
+    disk=registry[scope]
+    if settings.get('cache_max_mib'):disk.touch_on_read=True
+    return disk
 
 
 def routing_signature(element):

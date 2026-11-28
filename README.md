@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.26 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.27 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -471,7 +471,7 @@ Under **Advanced settings**, `Overpass fallback servers` accepts:
 
 - `auto` (default): `overpass-api.de` and `overpass.private.coffee` are paired;
   a custom/private primary is not automatically sent to public servers.
-- Empty: primary only.
+- `off` (case-insensitive): primary only. An omitted field keeps the existing choice.
 - A comma/space-separated list of explicit HTTP(S) interpreter URLs, up to
   ten fallbacks. Use providers with suitable geographic coverage and policies.
 
@@ -797,7 +797,9 @@ Run the offline cache benchmark with
    limits (default 190,000 each; zero disables that format), account reset day
    in UTC (1–28; verify against your account), maximum cache age (60–300 s),
    traffic zoom (12–14, default 13), and whether to refresh without GPS movement
-   (default false). Use a dedicated key and account for requests outside MeetUp.
+   (default false). Enter `!clear` to explicitly remove the saved API key, PBF
+   path or PBF index directory; omitted expert fields are preserved. Use a
+   dedicated key and account for requests outside MeetUp.
 3. Enable Car mode for a person, then **Use traffic information** for that
    person. The traffic switch is unavailable in Walking or Stationary mode;
    its preference is remembered when Car is toggled off and on. A new switch
@@ -844,10 +846,14 @@ its bounded lazy loader. HTTP TTL expiry never invalidates or interrupts that
 frozen search. If the TTL passes before publication, `traffic_refresh_due`
 and `traffic_tiles_past_ttl` report the scheduling event without replacing the
 actual traffic result classification. The next normal refresh starts with
-fresh tiles only and downloads only relevant missing/expired tiles, including
-when stationary refresh is otherwise paused. A superseding travel-mode change
-still discards the calculation. The historical release notes above describe
-the older expiry behavior; the rules in this section apply to v0.3.25 and later.
+fresh tiles only. With stationary refresh disabled, an unchanged, previously
+settled search (or one with expired observations) stays cache-only, even when
+its OSM graph is rebuilt. If fresh traffic is unavailable, the route is hidden
+and the cache-only status is reported. Movement beyond the configured threshold,
+a change of routing group or travel mode, or enabling stationary refresh permits
+new requests. An initial incomplete search can still acquire relevant data.
+A superseding travel-mode change still discards the calculation. These rules
+apply from v0.3.27.
 
 
 The ledger and RAM cache are shared across entries with the same API key. The
@@ -1421,7 +1427,7 @@ Map data © OpenStreetMap contributors — https://www.openstreetmap.org/copyrig
 Never commit or share raw Home Assistant logs, configuration, `.storage`, local OSM extracts, caches, traffic responses, API keys, or GPS histories. Debug logs and diagnostic scripts may expose coordinates, tile IDs, entity names and local paths. Review and redact any shared output. Test fixtures are synthetic and do not require live credentials.
 
 ## Traffic snapshot lifetime (0.3.25)
-A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries, and may fetch missing or expired tiles. No artificial TTL extension or persistent traffic cache is introduced.
+A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries. New requests respect the stationary-refresh setting as described above (v0.3.27). No artificial TTL extension or persistent traffic cache is introduced.
 
 Vector matching is reused after a graph change only when every candidate grid cell, candidate geometry, road class and directed arc is exactly unchanged. A newly added competing road invalidates the affected tile. Raster matching and aggregate overlays are rebuilt. Car-only/zone scenarios also avoid building unused walking profiles with traffic enabled.
 

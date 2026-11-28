@@ -59,3 +59,43 @@ class IncrementalMixed(unittest.TestCase):
         self.assertTrue(new._incremental)
         self.assertEqual(new.rules,driving_profile(full).rules)
         self.assertFalse(new.allowed(new.state(2,100,1),new.adjacency[2][-1]))
+
+
+class ReachableDomain(unittest.TestCase):
+    def test_partial_directed_walk_domain_improves_first_attachment_bound(self):
+        from tile_test.graph_bounds import OpenNodeIndex, strengthen_mixed_mobile, walking_domain, _box_distance
+        from tile_test.routing import unit_vector, interpolate, distance
+        p=BASE; q=east(p,300)
+        data=raw([p,q],[((1,2),{'oneway:foot':'yes'})])
+        wp=walking_profile(from_osm(data))
+        horizon=100.; speed=1.
+        arrivals=[{}, {1:(0.,(1,0,0))}]
+        starts={0:[],1:[(0,0.,0.)]}
+        outer,boxes=walking_domain(wp,arrivals[1],starts[1],speed,horizon,speed)
+        for f in (0.,.1,.2,100./distance(p,q)):
+            v=unit_vector(interpolate(p,q,f))
+            self.assertAlmostEqual(min(_box_distance(v,b) for b in boxes),0.,places=4)
+        a=east(p,-300.)
+        index=OpenNodeIndex(((1000,a),))
+        # The walker's sealed eastbound domain has no points west of p.
+        vals,count=strengthen_mixed_mobile(index,{'walking':wp},['car','walking'],[10.,1.],
+            [{1000:(75.,(1000,0,0))},arrivals[1]],starts,100.,(80.,110.),100.)
+        self.assertEqual(count,1)
+        self.assertGreaterEqual(vals[0],99.99)
+        self.assertEqual(vals[1],110.)
+
+    def test_random_continuous_arc_domains_cover_all_reachable_samples(self):
+        import random
+        from tile_test.graph_bounds import walking_domain, _box_distance
+        from tile_test.routing import interpolate,unit_vector,distance
+        rng=random.Random(319020)
+        for trial in range(200):
+            p=BASE;q=(p[0]+rng.uniform(-.002,.002),p[1]+rng.uniform(-.002,.002))
+            wp=walking_profile(from_osm(raw([p,q],[((1,2),{})])))
+            e=wp.graph.edges[0]
+            f=rng.random();budget=rng.uniform(0.,e.length)
+            outer,boxes=walking_domain(wp,{},[(0,f,0.)],1.,budget,1.)
+            for j in range(11):
+                x=max(0.,f-budget/e.length)+(min(1.,f+budget/e.length)-max(0.,f-budget/e.length))*j/10
+                v=unit_vector(interpolate(wp.graph.nodes[e.u],wp.graph.nodes[e.v],x))
+                self.assertLessEqual(min(_box_distance(v,b) for b in boxes),1e-5,trial)

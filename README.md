@@ -62,7 +62,13 @@ using exact old-object checks. Turn restrictions are rebuilt and changed
 exclusions force a cold car rebuild. Spatial geometry and profile indexes reuse
 only verified prefixes. Mode generation is checked between expansion steps.
 The graph-ranked frontier may use smaller batches; no candidate is excluded by
-a heuristic. New timing/counter attributes distinguish graph construction,
+a heuristic. In static mixed routing, a sealed walking source restricts the
+possible meeting domain to conservative spherical boxes of its reachable known
+road portions. A first-unknown-attachment bound for cars may then be tightened,
+without excluding any possible improvement. The new bound requires full snap
+radius coverage and is disabled for traffic overlays and alternative snaps.
+Previously certified per-mode cell sets are persisted as warm-start hints;
+every reused area must still be re-evaluated for current sources and costs. New timing/counter attributes distinguish graph construction,
 mixed solving, disk-cache reuse and PBF generation.
 
 ## Repository and release hardening (0.3.18)

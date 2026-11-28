@@ -837,15 +837,28 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if not isinstance(cached, dict):
                 return
             keys = snapshot_keys(cached)
+            self._mode_windows={}
+            windows=cached.get('mode_windows',{})
+            if cached.get('endpoint')==CACHE_SCHEMA and isinstance(windows,dict):
+                for mode,value in list(windows.items())[-12:]:
+                    if not isinstance(mode,str) or not 2<=len(mode.split(','))<=4 or any(m not in ('walking','car','stationary') for m in mode.split(',')): continue
+                    try:
+                        candidate=snapshot_keys({'tile_keys':value})
+                        if len(candidate)<=2048: self._mode_windows[mode]=frozenset(candidate)
+                    except (ValueError,TypeError): pass
+            self._saved_mode_windows=dict(self._mode_windows)
             self._saved_active_index = (cached.get('endpoint'), frozenset(keys))
             if points is not None:
                 seeds = {point_tile(p) for p in points}
+                warm=self.mode_window(seeds)
+                if warm: keys=set(warm)
                 if not can_reuse_tiles(TileCoverage(frozenset(keys)), seeds):
                     # Search would discard this distant active footprint.
                     # Do not decompress its tiles or construct an unused graph.
                     self.log('CACHE old active region distant from current starts; keep permanent tiles only')
                     return
-            keys = await self.local_working_set(keys,points)
+            if points is None or not self.mode_window({point_tile(p) for p in points}):
+                keys = await self.local_working_set(keys,points)
             records = await self.read_tiles(keys)
             if set(records) != keys:
                 self.log('CACHE active snapshot incomplete; rebuild via search')
@@ -1293,20 +1306,36 @@ class MeetingCoordinator(DataUpdateCoordinator):
                  sorted(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
         self.log_source_age()
 
+    def mode_window(self,seeds):
+        keys=getattr(self,'_mode_windows',{}).get(','.join(self.physical_modes()),frozenset())
+        return keys if keys and can_reuse_tiles(TileCoverage(keys),seeds) else frozenset()
+
+    def remember_mode_window(self,keys):
+        if not keys or len(keys)>2048: return
+        windows=getattr(self,'_mode_windows',None)
+        if windows is None: windows=self._mode_windows={}
+        mode=','.join(self.physical_modes())
+        windows.pop(mode,None)
+        windows[mode]=frozenset(keys)
+        while len(windows)>12: windows.pop(next(iter(windows)))
+
     async def save_active(self):
         """Persist the index only when its last successful contents change."""
         if not self.cache or not self.cache.get('tile_keys'):
             return
         keys = frozenset(tuple(k) for k in self.cache['tile_keys'])
         index = (CACHE_SCHEMA, keys)
-        if index == self._saved_active_index:
+        windows=getattr(self,'_mode_windows',{})
+        if index == self._saved_active_index and windows==getattr(self,'_saved_mode_windows',{}):
             return
         try:
-            await self.store.async_save({'endpoint': index[0], 'tile_keys': [list(k) for k in sorted(keys)]})
+            await self.store.async_save({'endpoint': index[0], 'tile_keys': [list(k) for k in sorted(keys)],
+                                         'mode_windows':{mode:[list(k) for k in sorted(value)] for mode,value in windows.items()}})
         except OSError:
             _LOGGER.warning('Unable to persist active map; individual tiles remain saved', exc_info=True)
         else:
             self._saved_active_index = index
+            self._saved_mode_windows=dict(windows)
 
     async def search_tiles(self, points, *, members=None):
         # A single map/traffic scheduler owns the refresh. The traffic loop
@@ -1489,7 +1518,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
         provider=getattr(self,'pbf_provider',None)
         local_ready=bool(provider and getattr(self,'_pbf_ready',False))
         limit=max(online_limit,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if local_ready else online_limit
-        if local_ready:
+        warm=self.mode_window(seeds)
+        if warm:
+            # Use remembered certified cells as hints only. Prefer an active
+            # superset at unchanged coordinates to retain both RAM profiles.
+            union=keys|set(warm)
+            if TileCoverage(frozenset(union)).area<=limit+1e-8:
+                keys=union
+            elif TileCoverage(warm|seeds).area<=limit+1e-8:
+                keys=set(warm)|seeds
+            self.log('TILE mode window hint cells=%d',len(warm))
+        elif local_ready:
             keys=await self.local_working_set(keys,points)
         if TileCoverage(frozenset(keys)).area > limit + 1e-8:
             keys = trim_active_tiles(keys, seeds, points, limit)
@@ -1862,6 +1901,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             removed=await self.hass.async_add_executor_job(self.tile_disk.prune,cache_limit,protected)
             self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
         self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
+        if result is not None and result.get('within_tolerance') and not self.map_conflicting():
+            self.remember_mode_window(active.keys)
         await self.save_active()
         self.log('TILE SEARCH performance: evaluations=%d batches=%d local_tiles=%d elapsed=%.3fs local=%s',evaluations,local_batches,local_tiles_added,time.monotonic()-search_started,local_ready)
         self.log('TILE SEARCH complete progress=%r reason=%r', self.tile_progress, reason)
@@ -1998,6 +2039,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         boundary_graph_checked=details.get('graph_checked', False),
                         boundary_graph_skip_reason=details.get('graph_skip_reason'),
                         boundary_graph_nodes=details.get('graph_nodes'),
+                        boundary_sealed_walking_domains=details.get('graph_sealed_walking_domains',0),
                         boundary_graph_lower_seconds=details.get('graph_lower_seconds'),
                         boundary_graph_source_lower_seconds=details.get('graph_source_bounds'),
                         boundary_graph_snap_radius_covered=details.get('graph_snap_radius_covered'),
@@ -2060,6 +2102,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._traffic_expiry=None
                 self.active_records={}
                 self._saved_active_index=None
+                self._mode_windows={}
+                self._saved_mode_windows={}
                 self.conflict_attempts={}
                 self._http_errors={}
                 self.uncertainty_key=self.uncertainty_result=None
@@ -2268,6 +2312,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         diagnostics = dict(graph_checked=graph_checked,
                            graph_skip_reason=graph_bounds.get('skip_reason'),
                            graph_nodes=graph_bounds.get('nodes'),
+                           graph_sealed_walking_domains=graph_bounds.get('sealed_walking_domains',0),
                            graph_lower_seconds=graph_bounds.get('lower_seconds'),
                            graph_source_bounds=graph_bounds.get('source_bounds'),
                            graph_snap_radius_covered=(all(d > self.settings['max_snap'] + SAFETY_M

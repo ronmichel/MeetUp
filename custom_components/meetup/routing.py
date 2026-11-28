@@ -117,6 +117,20 @@ class Graph:
             self.__dict__['vectors']=vectors
         if 'arc_cache' in previous.__dict__:
             self.__dict__['arc_cache']=dict(previous.arc_cache)
+        if self.edges[:n]==previous.edges:
+            for name in ('adjacency','reverse_adjacency','incidence'):
+                if name not in previous.__dict__: continue
+                old=getattr(previous,name)
+                index=dict(old); changed=defaultdict(list)
+                for j,e in enumerate(self.edges[n:],n):
+                    if name=='incidence':
+                        changed[e.u].append(j); changed[e.v].append(j)
+                    else:
+                        u,v=(e.v,e.u) if name=='reverse_adjacency' else (e.u,e.v)
+                        if e.forward: changed[u].append((v,e.length))
+                        if e.backward: changed[v].append((u,e.length))
+                for node,values in changed.items(): index[node]=index.get(node,[])+values
+                self.__dict__[name]=index
         depth=getattr(previous,'_index_extensions',0)
         if 'spatial_index' in previous.__dict__ and depth<4:
             self.__dict__['spatial_index']=self._join_index(previous.spatial_index,self._build_index(n))

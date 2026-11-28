@@ -516,7 +516,17 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         source_snaps=[defaultdict(list) for _ in points]
         for i in mobile:
             for j,f,d in start_choices[i]: source_snaps[i][j].append((f,d))
-        for u,v in sorted(shared):
+        # Any feasible interior meeting must lie on an outgoing segment
+        # from a reached node of EVERY source, or on that source's direct
+        # start segment. Seed from the smallest reached domain instead of
+        # scanning all common road segments in a large active map.
+        seed=min(mobile,key=lambda i:len(arrivals[i]))
+        profile=profiles[modes[seed]]
+        possible={tuple(sorted((a.u,a.v))) for node in arrivals[seed]
+                  for a in profile.adjacency.get(node,())}
+        possible.update(tuple(sorted((profile.graph.edges[j].u,profile.graph.edges[j].v)))
+                        for j in source_snaps[seed])
+        for u,v in sorted(shared & possible):
             # Cheap rejection: every source must have reached an endpoint or
             # have its own start on this segment, possibly without reaching an end.
             if not all(u in arrivals[i] or v in arrivals[i] or any(j in source_snaps[i] for j in profiles[modes[i]].meeting_segments[u,v]) for i in mobile):
@@ -628,7 +638,16 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
                     vals.append(best_attachment)
                 vals=tuple(vals)
-            bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores}
+            domains=0
+            # Static nearest-snap mixed proof only; no traffic rematching,
+            # alternative snap assumptions or incomplete snap-radius domain.
+            if (anchor is None and result is not None and not car_times and not alternative
+                    and not snap_options and not optimistic_boundary
+                    and all(x>max_snap+2 for x in clearance)):
+                from .graph_bounds import strengthen_mixed_mobile
+                vals,domains=strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,start_choices,cutoff,vals,result['travel_seconds'])
+            bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores,
+                    'sealed_walking_domains':domains}
             if optimistic_boundary:
                 bounds.update(optimistic_boundary=True, snap_domain='full_radius', cost_scope='frozen_matched_costs')
             if anchor is not None and result is None and alternative:

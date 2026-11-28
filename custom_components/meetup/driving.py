@@ -110,6 +110,12 @@ class Profile:
         return out
 
     @cached_property
+    def incoming(self):
+        out=defaultdict(list)
+        for a in self.arcs: out[a.v].append(a)
+        return out
+
+    @cached_property
     def by_edge(self):
         out=defaultdict(list)
         for a in self.arcs: out[a.edge].append(a)
@@ -154,7 +160,7 @@ class Profile:
 
 def reuse_profile_indexes(profile, previous, edge_count, arc_count):
     """Share immutable arc lists for unchanged keys; copy changed lists."""
-    for name, key in (('adjacency',lambda a:a.u),('by_edge',lambda a:a.edge)):
+    for name, key in (('adjacency',lambda a:a.u),('incoming',lambda a:a.v),('by_edge',lambda a:a.edge)):
         if name not in previous.__dict__: continue
         index=defaultdict(list,getattr(previous,name))
         changed=defaultdict(list)
@@ -250,7 +256,9 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
     profile=Profile(Graph({n:nodes[n] for n in used},edges),tuple(arcs),frozenset(stops),dict(rules),unsupported)
     # Only eligible local segments may be used for stationary target access.
     from .connector import ConnectorGuard
-    profile.graph.connector_guard=ConnectorGuard(raw,'car')
+    profile.graph.connector_guard=ConnectorGuard(raw,'car',coords=nodes,
+        previous=getattr(previous.graph,'connector_guard',None) if delta else None,
+        old_nodes=old_nodes if delta else None,new_ways=all_ways[len(old_ways):] if delta else None)
     profile.target_edges=frozenset(eligible)
     if incremental:
         profile._osm_build_state=(node_records,all_ways,frozenset(excluded),complete)
@@ -290,7 +298,7 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -327,6 +335,20 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         raise ValueError('Car lower-bound speed must cover the global model cap')
     anchor=speeds.index(0) if 0 in speeds else None
     mobile=[i for i in range(n) if i!=anchor]
+    astar=bool(fixed_astar and anchor is not None and not car_times and not car_pieces and allowed_arcs is None and not optimistic_boundary and not snap_options and not alternative)
+    # Consistent geodesic lower bound on remaining time, including the final connector.
+    heuristics=[{} for _ in points]
+    def remaining(i,node):
+        if not astar: return 0.
+        h=heuristics[i].get(node)
+        if h is None:
+            h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]
+            heuristics[i][node]=h
+        return h
+    def horizon(i):
+        # Keep a little more than the certificate's two-metre safety margin.
+        # Any unsettled state's complete prefix+air bound is at least this.
+        return finals.get(i,(inf,))[0]+(3./speeds[i] if astar else 0.)
     common=set.intersection(*(set(profiles[modes[i]].stops) for i in mobile)) if anchor is None else set()
     shared = (set.intersection(*(set(profiles[modes[i]].meeting_segments) for i in mobile))
               if anchor is None else set())
@@ -407,7 +429,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     def offer(i,state,t,metres,offset,link):
         if t < pending[i].get(state,inf):
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
-            heappush(heap,(t,i,state))
+            heappush(heap,(t+remaining(i,state[0]),i,state,t))
     def finish(i,t,metres,offset,state,tail,target_offset):
         if t < finals.get(i,(inf,))[0]: finals[i]=(t,metres,offset,state,tail,target_offset)
     for i in mobile:
@@ -456,10 +478,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     offer(i,profile.state(a.v,a.way,a.u),connector(i,d)+cost,d+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)))
     while heap:
-        t,i,state=heappop(heap)
+        priority,i,state,t=heappop(heap)
         if state in settled[i] or t!=pending[i].get(state): continue
         if anchor is None and t>best+extra: break
-        if anchor is not None and t>finals.get(i,(inf,))[0]:
+        if anchor is not None and priority>horizon(i):
             continue
         settled[i][state]=t; node=state[0]; profile=profiles[modes[i]]
         at_node[i][node].append(state)
@@ -478,7 +500,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         for a in profile.adjacency.get(node,()):
             if profile.allowed(state,a) and isfinite(weight(i,a)):
                 nd=t+weight(i,a)
-                if nd<=best+extra and nd<=finals.get(i,(inf,))[0]:
+                if nd<=best+extra and nd+remaining(i,a.v)<=horizon(i):
                     offer(i,profile.state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
     def path(i,state,tail=None):
         out=[] if tail is None else [tail]
@@ -635,10 +657,49 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     source_cutoff=finals.get(i,(inf,))[0]
                     best_attachment=inf
                     for k,p in index.nodes:
-                        t=arrivals[i].get(k,(source_cutoff,))[0]+distance(p,points[anchor])/speeds[i]
+                        air=distance(p,points[anchor])/speeds[i]
+                        if k in arrivals[i]: t=arrivals[i][k][0]+air
+                        elif astar: t=max(horizon(i),air)
+                        else: t=source_cutoff+air
                         best_attachment=min(best_attachment,t)
                         for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
                     vals.append(best_attachment)
+                pair_checks=0
+                if astar and fixed_two_sided and result is not None and all(x>max_snap+2 for x in clearance):
+                    from .graph_bounds import fixed_attachment_pair_bound
+                    for i in mobile:
+                        H=horizon(i)
+                        if not isfinite(H) or vals[i]>=H or i not in target_choices: continue
+                        profile=profiles[modes[i]]
+                        # Forward A* settles every potentially improving first
+                        # attachment. Relax turn restrictions for the suffix:
+                        # this can only decrease the remaining cost.
+                        opens={k:p for k,p in index.nodes if k in profile.graph.nodes}
+                        first=[(p,arrivals[i][k][0]) for k,p in opens.items()
+                               if k in arrivals[i] and arrivals[i][k][0]+distance(p,points[anchor])/speeds[i]<H]
+                        if not first:
+                            vals[i]=max(vals[i],H)
+                            continue
+                        reverse={}; done=set(); queue=[]
+                        def backward_offer(node,cost):
+                            f=cost+distance(points[i],profile.graph.nodes[node])/speeds[i]
+                            if f<H and cost<reverse.get(node,inf):
+                                reverse[node]=cost
+                                heappush(queue,(f,cost,node))
+                        for node,choices_at_node in target_choices[i].items():
+                            for a,f,d in choices_at_node:
+                                cost=partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0.
+                                backward_offer(node,cost+connector(i,d))
+                        last=[]
+                        while queue:
+                            _,cost,node=heappop(queue)
+                            if node in done or cost!=reverse[node]: continue
+                            done.add(node)
+                            if node in opens: last.append((opens[node],cost))
+                            for a in profile.incoming.get(node,()):
+                                backward_offer(a.u,cost+weight(i,a))
+                        vals[i]=max(vals[i],fixed_attachment_pair_bound(first,last,speeds[i],H))
+                        pair_checks+=1
                 vals=tuple(vals)
             domains=0
             # Static nearest-snap mixed proof only; no traffic rematching,
@@ -649,7 +710,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 from .graph_bounds import strengthen_mixed_mobile
                 vals,domains=strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,start_choices,cutoff,vals,result['travel_seconds'])
             bounds={'nodes':len(index.nodes),'source_bounds':vals,'lower_seconds':min(vals),'snap_clearance_m':clearance,'frontier_scores':scores,
-                    'sealed_walking_domains':domains}
+                    'sealed_walking_domains':domains,'fixed_astar':astar,'fixed_pair_checks':pair_checks if anchor is not None else 0}
             if optimistic_boundary:
                 bounds.update(optimistic_boundary=True, snap_domain='full_radius', cost_scope='frozen_matched_costs')
             if anchor is not None and result is None and alternative:

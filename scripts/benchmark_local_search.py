@@ -19,6 +19,7 @@ parser.add_argument('--repo',type=Path,default=Path(__file__).resolve().parents[
 parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--side',type=int,default=150)
 parser.add_argument('--car-switch',action='store_true',help='benchmark walking then static car/walking on residential grid')
+parser.add_argument('--fixed-target',action='store_true',help='use stationary second source in car-switch benchmark')
 args=parser.parse_args()
 if not 20<=args.side<=300: parser.error('--side must be 20..300')
 sys.path.insert(0,str(args.repo.resolve()/'tests'))
@@ -73,7 +74,7 @@ async def run(path,meta):
         c.settings.update(person_count=2,pbf_max_area=1024,endpoint='https://example.invalid/api')
         c.pbf_provider=provider;c._pbf_ready=True;c._pbf_version=provider.probe();c.download_tile=type(c).download_tile.__get__(c)
         if args.car_switch:
-            c.car_modes=[False,False];c.stationary_modes=[False,False];c.traffic_modes=[False,False]
+            c.car_modes=[False,False];c.stationary_modes=[False,args.fixed_target];c.traffic_modes=[False,False]
             c.settings['pbf_max_area']=4096
         counts={'graph_builds':0,'solver_calls':0,'local_batches':0,'recoveries':0,'reused_recoveries':0,'skipped_failed_solves':0}
         def log(message,*a):
@@ -95,7 +96,7 @@ async def run(path,meta):
         started=time.perf_counter();warm,checked,reason=await c.search_tiles(points);report['warm_s']=round(time.perf_counter()-started,3)
         assert warm and warm['within_tolerance']
         if args.car_switch:
-            c.car_modes=[True,False];c.last_result={'travel_modes':['walking','walking']}
+            c.car_modes=[True,False];c.last_result={'travel_modes':['walking','stationary' if args.fixed_target else 'walking']}
             before=dict(counts);started=time.perf_counter()
             for refresh in range(1,15):
                 mixed,checked,reason=await c.search_tiles(points)
@@ -113,6 +114,30 @@ async def run(path,meta):
             started=time.perf_counter();again,_,_=await c.search_tiles(points)
             report['car_warm_s']=round(time.perf_counter()-started,3)
             assert again and again['within_tolerance']
+            if args.fixed_target and hasattr(mod,'PreparedDisk'):
+                # Measure compiled activation plus a fresh proof, using
+                # identical records in RAM on the same host. No GPS/ETA is
+                # persisted and no network request is allowed.
+                disk=mod.PreparedDisk(Path(td)/'prepared-benchmark')
+                snapshot=dict(c.active_records)
+                started=time.perf_counter()
+                assert disk.save(snapshot,'car',c.graph,c._profiles_cache[1],disk.generation)
+                report['prepared_save_s']=round(time.perf_counter()-started,3)
+                report['prepared_file_bytes']=disk.path('car').stat().st_size
+                for use_disk in (False,True):
+                    fresh,_=fixtures.CoordinatorTests().make(td,limit=64)
+                    fresh.settings.update(c.settings)
+                    fresh.pbf_provider=provider;fresh._pbf_ready=True;fresh._pbf_version=provider.probe()
+                    fresh.car_modes=[True,False];fresh.stationary_modes=[False,True];fresh.traffic_modes=[False,False]
+                    fresh.download_tile=type(fresh).download_tile.__get__(fresh)
+                    if use_disk: fresh.prepared_disk=mod.PreparedDisk(disk.root)
+                    started=time.perf_counter()
+                    await fresh.activate(snapshot)
+                    proof,_,reason=await fresh.search_tiles(points)
+                    report['prepared_restore_and_proof_s' if use_disk else 'cold_build_and_proof_s']=round(time.perf_counter()-started,3)
+                    assert proof and proof['within_tolerance'],reason
+                    assert abs(proof['optimal_travel_seconds']-mixed['optimal_travel_seconds'])<=proof['optimality_gap_seconds']+mixed['optimality_gap_seconds']+0.01
+                    assert not fresh.fetch_times
     print(json.dumps(report,indent=2),flush=True)
 
 args.fixture.mkdir(parents=True,exist_ok=True)

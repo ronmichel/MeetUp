@@ -26,25 +26,38 @@ def obstacle_signature(el):
 
 
 class ConnectorGuard:
-    def __init__(self, raw, mode):
+    def __init__(self, raw, mode, *, coords=None, previous=None, old_nodes=None, new_ways=None):
         from .routing import Graph, Edge, distance, blocked
         if mode == 'car':
             from .driving import car_blocked
             node_blocked=car_blocked
         else:
             node_blocked=blocked
-        coords={el['id']:(el['lat'],el['lon']) for el in raw['elements'] if el['type']=='node'}
-        edges=[]; kinds=[]; used=set()
-        for el in raw['elements']:
+        if coords is None:
+            coords={el['id']:(el['lat'],el['lon']) for el in raw['elements'] if el['type']=='node'}
+        # The callers already verified exact old node/way records and their
+        # order. Missing old obstacle references invalidate the append path.
+        append=previous is not None and previous.mode==mode and getattr(previous,'complete',False) and old_nodes is not None and new_ways is not None
+        if append:
+            from itertools import chain
+            edges=list(previous.graph.edges); kinds=list(previous.kinds); used=set(previous.graph.nodes)
+            elements=chain((el for el in raw['elements'] if el['type']=='node' and el['id'] not in old_nodes),new_ways)
+        else:
+            edges=[]; kinds=[]; used=set(); elements=raw['elements']
+        self.complete=True
+        for el in elements:
             tags=el.get('tags',{})
             if el['type']=='node' and node_blocked(tags):
                 u=el['id']; edges.append(Edge(u,u,0.)); kinds.append('point'); used.add(u)
             elif el['type']=='way' and obstacle_way(tags):
                 kind='barrier' if tags.get('barrier') in LINE_BARRIERS else 'motorroad'
                 for u,v in zip(el['nodes'],el['nodes'][1:]):
-                    if u in coords and v in coords and u!=v:
+                    if u not in coords or v not in coords:
+                        self.complete=False; continue
+                    if u!=v:
                         edges.append(Edge(u,v,distance(coords[u],coords[v]))); kinds.append(kind); used.update((u,v))
         self.graph=Graph({u:coords[u] for u in used},edges)
+        if append: self.graph.reuse_geometry(previous.graph)
         self.kinds=tuple(kinds); self.mode=mode
         self.motorroad_segments=frozenset(tuple(sorted((e.u,e.v))) for e,k in zip(edges,kinds) if k=='motorroad')
 

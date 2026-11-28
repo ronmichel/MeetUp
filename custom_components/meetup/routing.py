@@ -131,10 +131,22 @@ class Graph:
                         if e.backward: changed[v].append((u,e.length))
                 for node,values in changed.items(): index[node]=index.get(node,[])+values
                 self.__dict__[name]=index
-        depth=getattr(previous,'_index_extensions',0)
-        if 'spatial_index' in previous.__dict__ and depth<4:
-            self.__dict__['spatial_index']=self._join_index(previous.spatial_index,self._build_index(n))
-            self._index_extensions=depth+1
+        if 'spatial_index' in previous.__dict__:
+            # Binary carry over immutable subtrees. Rebalance the small
+            # forest, not the OSM geometry; old leaf boxes are unchanged.
+            parts=list(getattr(previous,'_index_parts',((0,previous.spatial_index),)))
+            root=self._build_index(n)
+            if root is not None:
+                level=0
+                while parts and parts[-1][0]==level:
+                    _,left=parts.pop()
+                    root=self._join_index(left,root);level+=1
+                parts.append((level,root))
+            root=None
+            for _,part in reversed(parts): root=self._join_index(part,root)
+            self.__dict__['spatial_index']=root
+            self._index_parts=tuple(parts)
+            self._index_extensions=getattr(previous,'_index_extensions',0)+1
         return True
 
     @cached_property
@@ -436,17 +448,39 @@ def from_osm(raw, previous=None, incremental=False):
             if length>1e-5:
                 edges.append(Edge(u,v,length,fwd,back))
                 used.update((u,v))
-    unique = {}
-    for edge in edges:
-        u, v = sorted((edge.u, edge.v))
-        forward, backward = (edge.forward, edge.backward) if edge.u == u else (edge.backward, edge.forward)
-        old = unique.get((u, v))
-        unique[u, v] = Edge(u, v, edge.length, forward or bool(old and old.forward), backward or bool(old and old.backward))
-    edges = list(unique.values())
+    if delta:
+        # Old edges are already canonical, deduplicated and immutable.
+        # Locate only old keys which overlap the new segments; no large
+        # second dict or reconstruction of every previous Edge is required.
+        n=len(previous.edges)
+        added=edges[n:]
+        keys={tuple(sorted((e.u,e.v))) for e in added}
+        positions={(e.u,e.v):i for i,e in enumerate(previous.edges) if (e.u,e.v) in keys}
+        del edges[n:]
+        for e in added:
+            u,v=sorted((e.u,e.v));f,b=(e.forward,e.backward) if e.u==u else (e.backward,e.forward)
+            j=positions.get((u,v))
+            if j is None:
+                positions[u,v]=len(edges)
+                edges.append(Edge(u,v,e.length,f,b))
+            else:
+                old=edges[j]; f=f or old.forward;b=b or old.backward
+                if f!=old.forward or b!=old.backward:
+                    edges[j]=Edge(u,v,e.length,f,b)
+    else:
+        unique = {}
+        for edge in edges:
+            u, v = sorted((edge.u, edge.v))
+            forward, backward = (edge.forward, edge.backward) if edge.u == u else (edge.backward, edge.forward)
+            old = unique.get((u, v))
+            unique[u, v] = Edge(u, v, edge.length, forward or bool(old and old.forward), backward or bool(old and old.backward))
+        edges = list(unique.values())
     _LOGGER.debug("GRAPH complete: nodes=%d edges=%d one_direction=%d stats=%r rejected_highways=%r elapsed=%.3fs",len(used),len(edges),sum(e.forward != e.backward for e in edges),dict(stats),dict(rejected),time.monotonic()-started)
     graph=Graph({n:nodes[n] for n in used},edges)
     from .connector import ConnectorGuard
-    graph.connector_guard=ConnectorGuard(raw,'walking')
+    graph.connector_guard=ConnectorGuard(raw,'walking',coords=nodes,
+        previous=getattr(previous,'connector_guard',None) if delta else None,
+        old_nodes=old_nodes if delta else None,new_ways=ways if delta else None)
     if incremental:
         complete=not stats['missing_node_segments']
         graph._osm_build_state=(node_records,all_ways,barrier_terminals,next_virtual,complete)

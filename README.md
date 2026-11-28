@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.23 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.24 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,34 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Fixed-target performance (0.3.24, development)
+
+Static car-only searches construct only the driving graph on map expansion;
+walking and traffic routes reconstruct the necessary profiles before solving.
+Provisional fixed-target routes retain the exact target and stationary ETA.
+A consistent geodesic A* heuristic accelerates static fixed-target routing,
+with a conservative unsettled-state attachment bound and the unchanged
+map-coverage certificate. Traffic and alternative-snap searches retain the
+reference Dijkstra path. A conservative two-sided attachment bound uses the
+known prefix and a turn-relaxed known suffix, with spherical box distances
+for the unknown middle. It only strengthens the global bound and never
+eliminates cells by heuristic rank. Spatial index append uses a balanced
+immutable forest; large fixed-target expansions may batch up to 16 local cells.
+Two independent certified local PBF mode snapshots can be restored when all
+input coordinates, accuracy, mode and the source version still match, within
+a bounded RAM budget. Certified static maps with at least 5,000 edges may
+also produce a background compiled graph snapshot in a separate disposable
+`prepared-v1` cache (one file each for walking/car/mixed, at most 32 MiB per
+file). It includes exact directed arcs, restrictions, obstacle geometry and
+already-built spatial trees. The exact raw record SHA-256 and integration
+version select the snapshot; a payload checksum and bounded explicit binary
+reader detect corruption. A miss always rebuilds from ordinary OSM tiles.
+Writes are throttled, require a stable graph, and do not delay route publication.
+Only bounded snapshots (at most 500,000 graph edges) are prepared. Unchanged
+walking edges and mapped obstacle geometry are reused exactly on append;
+missing prior obstacle references force a rebuild. No migration is performed
+and no PBF re-indexing is required.
 
 ## Retry and sensitivity hardening (0.3.23)
 

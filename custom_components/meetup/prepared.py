@@ -225,7 +225,7 @@ class PreparedDisk:
                 if header[len(MAGIC):len(MAGIC)+32]!=key: return None
                 compressed=f.read(MAX_FILE+1)
             if len(compressed)>MAX_FILE: raise ValueError('Prepared graph too large')
-            if sha256(compressed).digest()!=header[-32:]: raise ValueError('Prepared graph checksum mismatch')
+            if sha256(key+compressed).digest()!=header[-32:]: raise ValueError('Prepared graph checksum mismatch')
             dec=zlib.decompressobj()
             data=dec.decompress(compressed,MAX_BODY+1)
             if len(data)>MAX_BODY or not dec.eof or dec.unused_data or dec.unconsumed_tail:
@@ -246,7 +246,7 @@ class PreparedDisk:
             data=encode(kind,graph,profiles)
             compressed=zlib.compress(data,1)
             if len(compressed)>MAX_FILE: return False
-            header=MAGIC+key+sha256(compressed).digest()
+            header=MAGIC+key+sha256(key+compressed).digest()
             with self.lock:
                 if generation!=self.generation: return False
                 self.root.mkdir(parents=True,exist_ok=True)

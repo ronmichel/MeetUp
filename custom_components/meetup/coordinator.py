@@ -2329,7 +2329,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def queue_prepared_snapshot(self,data):
         """Best-effort background persistence, never blocks route publication."""
         disk=getattr(self,'prepared_disk',None)
-        if (disk is None or not data.get('within_tolerance') or data.get('search_pending')
+        if (disk is None or data.get('calculation_mode') not in ('network','grouped_network')
+                or not data.get('within_tolerance') or data.get('search_pending')
                 or data.get('gps_snapshot_superseded') or self.graph is None
                 or any(self.physical_traffic()) or self.map_conflicting() or not self.active_records):
             return

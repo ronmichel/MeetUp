@@ -140,3 +140,35 @@ class ModeSnapshots(unittest.IsolatedAsyncioTestCase):
             self.assertIs(c.graph,car)
             c._pbf_version='changed'
             self.assertIsNone(c.restore_mode_snapshot(wk))
+
+
+class IncrementalObstacleAndEdges(unittest.TestCase):
+    def test_incremental_dedup_directions_and_new_obstacles_equal_cold(self):
+        from tile_test.routing import from_osm,radius_snaps
+        from tile_test.driving import driving_profile
+        pts=[BASE,east(BASE,100),east(BASE,200),east(BASE,300)]
+        initial=raw(pts[:3],[((1,2),{'oneway:foot':'yes'}),((2,3),{'barrier':'fence'})])
+        first=from_osm(initial,incremental=True);car=driving_profile(initial,incremental=True)
+        _=first.spatial_index,first.connector_guard.graph.spatial_index,car.graph.connector_guard.graph.spatial_index
+        full=raw(pts,[((1,2),{'oneway:foot':'yes'}),((2,3),{'barrier':'fence'}),
+                      ((2,1),{'oneway:foot':'yes'}),((3,4),{'highway':'motorway'})])
+        expanded=from_osm(full,first,True);cold=from_osm(full)
+        self.assertEqual(expanded.edges,cold.edges)
+        self.assertTrue(expanded.edges[0].forward and expanded.edges[0].backward)
+        for a,b in ((expanded.connector_guard,cold.connector_guard),
+                    (driving_profile(full,car,True).graph.connector_guard,driving_profile(full).graph.connector_guard)):
+            self.assertEqual(a.graph.edges,b.graph.edges);self.assertEqual(a.kinds,b.kinds)
+            self.assertEqual(radius_snaps(a.graph,east(BASE,150),500),radius_snaps(b.graph,east(BASE,150),500))
+
+    def test_incomplete_old_obstacle_must_rebuild(self):
+        from tile_test.routing import from_osm
+        from tile_test.connector import ConnectorGuard
+        pts=[BASE,east(BASE,100),east(BASE,200)]
+        data=raw(pts[:2],[((1,2),{}),((2,3),{'barrier':'fence'})])
+        old=from_osm(data,incremental=True)
+        self.assertFalse(old.connector_guard.complete)
+        full=raw(pts,[((1,2),{}),((2,3),{'barrier':'fence'})])
+        expanded=from_osm(full,old,True)
+        cold=ConnectorGuard(full,'walking')
+        self.assertEqual(expanded.connector_guard.graph.edges,cold.graph.edges)
+        self.assertTrue(expanded.connector_guard.complete)

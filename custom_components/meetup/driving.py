@@ -256,7 +256,9 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
     profile=Profile(Graph({n:nodes[n] for n in used},edges),tuple(arcs),frozenset(stops),dict(rules),unsupported)
     # Only eligible local segments may be used for stationary target access.
     from .connector import ConnectorGuard
-    profile.graph.connector_guard=ConnectorGuard(raw,'car')
+    profile.graph.connector_guard=ConnectorGuard(raw,'car',coords=nodes,
+        previous=getattr(previous.graph,'connector_guard',None) if delta else None,
+        old_nodes=old_nodes if delta else None,new_ways=all_ways[len(old_ways):] if delta else None)
     profile.target_edges=frozenset(eligible)
     if incremental:
         profile._osm_build_state=(node_records,all_ways,frozenset(excluded),complete)

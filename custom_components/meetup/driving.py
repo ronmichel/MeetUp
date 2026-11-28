@@ -348,6 +348,71 @@ class CostOverlay:
         raise AttributeError('CostOverlay is immutable')
 
 
+def minimax_fractions(lines):
+    """Exact candidate fractions of the maximum of lower arrival envelopes.
+
+    On an elementary domain interval, all active lines have the same
+    domain. Their lower hull is computed in descending slope order. Only
+    crossings of the resulting per-source hulls can improve the maximum.
+    Isolated endpoints remain candidates; the caller evaluates original
+    lines there to preserve feasible route witnesses and tie handling.
+    """
+    all_lines=[line for group in lines for line in group]
+    fractions={0.,1.,*(x for line in all_lines for x in line[2:4])}
+    if len(all_lines)<16:
+        for i,a in enumerate(all_lines):
+            for b in all_lines[i+1:]:
+                if abs(a[1]-b[1])<1e-12: continue
+                x=(b[0]-a[0])/(a[1]-b[1])
+                if max(a[2],b[2])<=x<=min(a[3],b[3]): fractions.add(x)
+        return fractions
+    endpoints=sorted(fractions)
+    for left,right in zip(endpoints,endpoints[1:]):
+        if left==right: continue
+        hulls=[];cuts={left,right}
+        for group in lines:
+            active={}
+            for b,m,lo,hi,*_ in group:
+                if lo<=left and hi>=right:
+                    active[m]=min(b,active.get(m,inf))
+            if not active: break
+            hull=[]
+            for m,b in sorted(active.items(),reverse=True):
+                x=-inf
+                while hull:
+                    prev_m,prev_b,start=hull[-1]
+                    x=(b-prev_b)/(prev_m-m)
+                    if x>start: break
+                    hull.pop()
+                if not hull:x=-inf
+                hull.append((m,b,x))
+            pieces=[]
+            for j,(m,b,lo) in enumerate(hull):
+                hi=hull[j+1][2] if j+1<len(hull) else inf
+                l,r=max(left,lo),min(right,hi)
+                if l<r:
+                    pieces.append((l,r,m,b));cuts.update((l,r))
+            hulls.append(pieces)
+        if len(hulls)!=len(lines): continue
+        fractions.update(cuts)
+        # Each hull is sorted and covers this open interval. Walk pointers
+        # over its breakpoints instead of comparing dominated original lines.
+        positions=[0]*len(hulls)
+        cuts=sorted(cuts)
+        for l,r in zip(cuts,cuts[1:]):
+            mid=(l+r)/2;active=[]
+            for i,pieces in enumerate(hulls):
+                while positions[i]+1<len(pieces) and pieces[positions[i]][1]<=mid:
+                    positions[i]+=1
+                _,_,m,b=pieces[positions[i]];active.append((m,b))
+            for i,(m,b) in enumerate(active):
+                for n,c in active[i+1:]:
+                    if abs(m-n)<1e-12: continue
+                    x=(c-b)/(m-n)
+                    if l<=x<=r: fractions.add(x)
+    return fractions
+
+
 def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
@@ -623,8 +688,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # The lower envelope per source and the maximum of these
             # envelopes are piecewise affine. All domain endpoints and
             # intersections of distinct slopes suffice for an exact minimum.
-            all_lines=[l for li in lines for l in li]
-            fractions={0.,1.}
+            fractions=minimax_fractions(lines)
             if stop_filter is not None:
                 car=profiles['car']
                 for j in car.meeting_segments[u,v]:
@@ -632,12 +696,6 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         for lo,hi,_ in car_pieces.get((j,a.forward),()):
                             fractions.update((lo,hi) if car.graph.edges[j].u==u else (1-hi,1-lo))
             if (u,v)==preference_segment: fractions.add(preference_fraction)
-            for k,a in enumerate(all_lines):
-                fractions.update((a[2],a[3]))
-                for b in all_lines[k+1:]:
-                    if abs(a[1]-b[1])<1e-12: continue
-                    x=(b[0]-a[0])/(a[1]-b[1])
-                    if max(a[2],b[2])<=x<=min(a[3],b[3]): fractions.add(x)
             for x in sorted(fractions):
                 # Physical endpoint arrivals were handled separately; allow
                 # direct snapped positions in the interior, including ties.

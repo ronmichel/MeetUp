@@ -239,3 +239,27 @@ class IncrementalWalkingTests(unittest.TestCase):
         # A changed GPS source must force a cold solve.
         solve(expanded,[a,d],speeds=(1.,1.),search_memo=memo)
         self.assertFalse(memo['reused'])
+
+
+class EnvelopeTests(unittest.TestCase):
+    def test_random_envelopes_match_exhaustive_affine_intersections(self):
+        from tile_test.driving import minimax_fractions
+        from random import Random
+        rng=Random(326)
+        for _ in range(400):
+            groups=[]
+            for i in range(rng.randint(2,4)):
+                group=[(rng.uniform(1,10),rng.uniform(-5,5),0.,1.)]
+                for j in range(rng.randint(5,15)):
+                    lo,hi=sorted((rng.randrange(0,11)/10,rng.randrange(0,11)/10))
+                    group.append((rng.uniform(1,20),rng.uniform(-10,10),lo,hi))
+                groups.append(group)
+            lines=[l for group in groups for l in group]
+            exhaustive={0.,1.,*(x for l in lines for x in l[2:4])}
+            for i,a in enumerate(lines):
+                for b in lines[i+1:]:
+                    if abs(a[1]-b[1])<1e-12:continue
+                    x=(b[0]-a[0])/(a[1]-b[1])
+                    if max(a[2],b[2])<=x<=min(a[3],b[3]):exhaustive.add(x)
+            def objective(x):return max(min(max(0.,b+m*x) for b,m,l,r in group if l<=x<=r) for group in groups)
+            self.assertAlmostEqual(min(map(objective,minimax_fractions(groups))),min(map(objective,exhaustive)),places=8)

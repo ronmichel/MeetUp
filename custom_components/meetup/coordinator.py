@@ -1751,7 +1751,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     within_tolerance=False,boundary_checked=False,position_quality=position_quality(self.gps_accuracy),
                     gps_snapshot_superseded=False)
         data.update(empty_estimate(groups.accuracy,fixed=fixed))
-        if fixed: data['meeting_accuracy_m']=groups.accuracy[speeds.index(0)]
+        if fixed:
+            accuracy=groups.accuracy[speeds.index(0)]
+            data['meeting_accuracy_m']=ceil(accuracy) if accuracy is not None else None
         data['input_gps_accuracy_m']=list(self.gps_accuracy)
         if result.get('snap_strategy')=='alternative_local': data['bound_scope']+='_selected_snaps'
         if groups.mode=='grouped_network': data['bound_scope']+='_grouped'
@@ -1775,6 +1777,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
             data['bound_scope']='geometric_traffic_snapshot_estimate'
             data['reason']='Traffic snapshot route; search continuing'
+            data['uncertainty_status']='car_profile_not_supported'
             data['uncertainty_method']='not_evaluated'
             if 'traffic_green_nominal_individual_seconds' in result:
                 apply_green_eta(data,result,groups,expanded=True)
@@ -3537,14 +3540,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['held_previous_point']=False
             if result is not None:
                 if 'traffic_green_nominal_individual_seconds' in result:
-                    nominal=list(result['traffic_green_nominal_individual_seconds'])
-                    data.update(individual_seconds=nominal,travel_seconds=max(nominal),
-                                minutes=round(max(nominal)/60,2),optimal_travel_seconds=max(nominal))
-                    # Retain the pessimistic witness and separate joint gap.
-                    # The displayed ETA uses OSM speeds on the chosen path.
-                    data['optimality_gap_seconds']=max(0.,data['upper_bound_seconds']-data['lower_bound_seconds'])
-                    data['traffic_green_nominal_individual_seconds']=groups.expand(nominal)
-                    data['traffic_green_upper_individual_seconds']=groups.expand(result['traffic_green_upper_individual_seconds'])
+                    apply_green_eta(data,result,groups)
                 if result.get('snap_strategy') == 'alternative_local':
                     data['bound_scope'] += '_selected_snaps'
                     data['reason'] = data.get('reason') or 'Nearest snap disconnected; alternative within configured snap radius selected'

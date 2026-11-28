@@ -208,7 +208,7 @@ class FixedProvisional(unittest.IsolatedAsyncioTestCase):
 
     async def test_traffic_progress_keeps_route_and_no_certification(self):
         import time
-        from test_zone_sources import ZoneRuntime
+        from test_zone_sources import ZoneRuntime,state
         from test_proximity import BASE as ORIGIN,east as e
         from test_traffic import FakeClient,Feature,xyz
         from tile_test.search import point_tile
@@ -219,6 +219,10 @@ class FixedProvisional(unittest.IsolatedAsyncioTestCase):
             road=raw([ORIGIN,e(1000)],[((1,2),{'maxspeed':'36'})])
             c.tile_disk.write(k,fixtures.record(k,road['elements'],when=time.time()))
             c.car_modes=[False,True,True];c.traffic_modes=[False,True,True]
+            c.trackers[0]='person.anchor';c.settings['tracker_1']='person.anchor'
+            c.stationary_modes[0]=True
+            c.hass.states[c.trackers[0]]=state(pts[0])
+            c.hass.states[c.trackers[0]].attributes['gps_accuracy']=12.4
             c.settings['traffic_strategy']='vector'
             c.traffic_client=FakeClient({('vector',xyz(ORIGIN)):(Feature((ORIGIN,e(1000)),'residential',.5,18.,False,True),)})
             original=c.positions();acc=list(c.gps_accuracy)
@@ -240,6 +244,9 @@ class FixedProvisional(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data['individual_seconds'][0],0.)
             self.assertFalse(data['within_tolerance']);self.assertFalse(data['traffic_verified'])
             self.assertFalse(data['traffic_joint_model_within_tolerance'])
+            self.assertEqual(data['meeting_accuracy_m'],13)
+            self.assertEqual(data['uncertainty_status'],'car_profile_not_supported')
+            self.assertEqual(data['uncertainty_method'],'not_evaluated')
             self.assertNotIn('meeting_timestamp',data)
             self.assertFalse(c.publish_local_progress(result,list(groups.points),c.active_records,1024,64))
 

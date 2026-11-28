@@ -1390,3 +1390,5 @@ Never commit or share raw Home Assistant logs, configuration, `.storage`, local 
 
 ## Traffic snapshot lifetime (0.3.25)
 A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries, and may fetch missing or expired tiles. No artificial TTL extension or persistent traffic cache is introduced.
+
+Vector matching is reused after a graph change only when every candidate grid cell, candidate geometry, road class and directed arc is exactly unchanged. A newly added competing road invalidates the affected tile. Raster matching and aggregate overlays are rebuilt. Car-only/zone scenarios also avoid building unused walking profiles with traffic enabled.

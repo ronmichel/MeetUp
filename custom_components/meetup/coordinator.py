@@ -1313,7 +1313,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def car_only_graph(self):
         modes=self.physical_modes()
-        return 'car' in modes and 'walking' not in modes and not any(self.physical_traffic())
+        return 'car' in modes and 'walking' not in modes
 
     @staticmethod
     def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None, *, car_only=False):
@@ -2908,7 +2908,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     cached_matcher=getattr(self,'_traffic_matcher',None)
                     graph_changed=cached_matcher is None or cached_matcher.profile is not profiles['car'] or cached_matcher.zoom!=self.settings.get('traffic_zoom',13)
                     if graph_changed:
+                        previous_matcher=cached_matcher
                         cached_matcher=await self.hass.async_add_executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13))
+                        if previous_matcher is not None:
+                            await self.hass.async_add_executor_job(cached_matcher.transfer_vector_cache,
+                                                                   previous_matcher,self._traffic_run.snapshot)
                         self._traffic_matcher=cached_matcher
                     async def before_fetch(candidate,candidate_bounds,observations,rasters):
                         if static_selected is None: return True

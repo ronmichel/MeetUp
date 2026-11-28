@@ -128,6 +128,28 @@ class PersistentMatchingTests(unittest.TestCase):
         with patch.object(m2,'vector_intervals',wraps=m2.vector_intervals) as match:
             self.assertEqual(m2.observations({a:x,b:y},{}),first);self.assertEqual(match.call_count,2)
 
+    def test_transfer_requires_entire_feature_candidate_domain(self):
+        from dataclasses import replace
+        args,a,b,fs=two_tiles()
+        old=Matcher(args['profiles']['car'])
+        entries={a:Tile((fs[0],),200.),b:Tile((fs[1],),300.)}
+        before=old.observations(entries,{})
+        # Exact same graph: all vector matches may be transferred.
+        same=Matcher(args['profiles']['car'])
+        self.assertEqual(same.transfer_vector_cache(old,{('vector',k):v for k,v in entries.items()}),2)
+        with patch.object(same,'vector_intervals',wraps=same.vector_intervals) as match:
+            self.assertEqual(same.observations(entries,{}),before)
+            self.assertEqual(match.call_count,0)
+        # A second road close to the first segment changes candidate cells.
+        # Build a new profile with exactly the same original road plus a parallel one.
+        p,q=fs[0].points;z=fs[1].points[-1]
+        pts=[p,q,z,(p[0]+.00004,p[1]),(q[0]+.00004,q[1])]
+        changed=Matcher(profiles(raw(pts,[((1,2,3),{'maxspeed':'36'}),((4,5),{'maxspeed':'36'})]))['car'])
+        self.assertLess(changed.transfer_vector_cache(old,{('vector',k):v for k,v in entries.items()}),2)
+        actual=changed.observations(entries,{})
+        cold=Matcher(changed.profile).observations(entries,{})
+        self.assertEqual(actual,cold)
+
     def test_old_graph_matching_released_when_matcher_is_gone(self):
         import gc,weakref
         args,a,b,fs=two_tiles();m=Matcher(args['profiles']['car']);x=Tile((fs[0],),200.)

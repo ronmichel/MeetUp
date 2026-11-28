@@ -239,6 +239,48 @@ class Matcher:
         xs=range(floor((w-lon_margin)*scale),floor((e+lon_margin)*scale)+1)
         if len(ys)*len(xs)>10000: return ()
         return ((y,x) for y in ys for x in xs)
+    def transfer_vector_cache(self,previous,snapshot):
+        """Reuse only matches whose entire possible candidate domain is unchanged.
+
+        A new parallel road can invalidate an old match even without touching
+        the previously matched edges. Compare every feature search cell, and
+        exact geometry and directed arc data of every candidate in those cells.
+        Do not transfer raster evidence or aggregate overlays.
+        """
+        if previous is None or previous.zoom!=self.zoom: return 0
+        old,new=previous.profile,self.profile
+        verified={}
+        def unchanged(j):
+            if j not in verified:
+                if j>=len(old.graph.edges) or j>=len(new.graph.edges):
+                    verified[j]=False
+                else:
+                    a,b=old.graph.edges[j],new.graph.edges[j]
+                    verified[j]=(a==b and old.graph.nodes[a.u]==new.graph.nodes[b.u]
+                                 and old.graph.nodes[a.v]==new.graph.nodes[b.v]
+                                 and old.by_edge[j]==new.by_edge[j]
+                                 and previous.road[j]==self.road[j])
+            return verified[j]
+        reused=0
+        for (kind,tile),entry in snapshot.items():
+            if kind!='vector': continue
+            cached=entry.derived.get(previous,{})
+            if 'vector_intervals' not in cached: continue
+            cells=cached.get('vector_cells')
+            if cells is None:
+                cells=frozenset(cell for f in entry.data for a,b in zip(f.points,f.points[1:])
+                                for cell in self.cells(a,b,margin=.0005))
+                cached['vector_cells']=cells
+            if not all(previous.edge_grid.get(cell,())==self.edge_grid.get(cell,())
+                       and all(unchanged(j) for j in self.edge_grid.get(cell,())) for cell in cells):
+                continue
+            target=entry.derived.setdefault(self,{})
+            target['vector_intervals']=cached['vector_intervals']
+            target['vector_cells']=cells
+            reused+=1
+        _LOG.debug('TRAFFIC graph generation reused vector matches=%d',reused)
+        return reused
+
     def edge_tiles(self,j):
         if j not in self.tiles:
             e=self.profile.graph.edges[j];self.tiles[j]=segment_xyz_tiles(self.profile.graph.nodes[e.u],self.profile.graph.nodes[e.v],self.zoom)

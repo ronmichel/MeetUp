@@ -1,3 +1,5 @@
 ## Traffic snapshot lifetime
 
 Keep each traffic tile version for the entire current route search, including OSM expansions. HTTP TTL still governs the shared cache and subsequent searches. Report refresh due separately from the quality of the frozen result; do not abort or label a newly completed route expired. Fix stationary pause so a due refresh can download new traffic.
+
+- Reuse exact unchanged vector candidate domains across map expansions; recompute affected tiles and raster observations. Avoid unused walking profile builds with traffic.

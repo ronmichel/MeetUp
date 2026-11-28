@@ -29,6 +29,18 @@ class OpenNodeIndex:
         # exclusion; considering extra nodes only weakens a lower bound.
         return cls(tuple(open_nodes))
 
+    @classmethod
+    def extend(cls,graph,coverage,previous,old_graphs):
+        """Previously strictly-covered coordinates stay covered on union growth."""
+        old_maps=[g.nodes for g in old_graphs]
+        boxes={}
+        result=[(node,p) for node,p in previous.nodes
+                if graph.nodes.get(node)==p and not strictly_covered(p,coverage.keys,boxes)]
+        for node,p in graph.nodes.items():
+            if any(nodes.get(node)==p for nodes in old_maps): continue
+            if not strictly_covered(p,coverage.keys,boxes): result.append((node,p))
+        return cls(tuple(result))
+
     @staticmethod
     def rank_targets(p, scores):
         """Only rank actual neighboring cells containing an open node.

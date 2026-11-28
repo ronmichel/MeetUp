@@ -69,15 +69,16 @@ class FreshCacheTests(unittest.IsolatedAsyncioTestCase):
             c,_=fixtures.CoordinatorTests().make(td,raw)
             result,checked,_=await c.search_tiles(points)
             self.assertIsNotNone(result)
-            self.assertEqual(set(c.store.data), {'endpoint','tile_keys'})
+            self.assertEqual(set(c.store.data), {'endpoint','tile_keys','mode_windows'})
+            self.assertTrue(c.store.data['mode_windows'])
             index=c.store.data
             row,col=point_tile(BASE)
             restart,_=fixtures.CoordinatorTests().make(td,raw)
-            restart.store=CountingStore();restart.store.data={**index,'tile_keys':[*index['tile_keys'],[row,col+5]]}
+            restart.store=CountingStore();restart.store.data={'endpoint':index['endpoint'],'tile_keys':[*index['tile_keys'],[row,col+5]]}
             restart.loaded=False
             await restart.load_cache()
             self.assertIsNone(restart.graph)
             restored,_,_=await restart.search_tiles(points)
             self.assertEqual(restart.calls,[])
             self.assertAlmostEqual(restored['travel_seconds'],result['travel_seconds'],places=7)
-            self.assertEqual(set(restart.store.data),{'endpoint','tile_keys'})
+            self.assertEqual(set(restart.store.data),{'endpoint','tile_keys','mode_windows'})

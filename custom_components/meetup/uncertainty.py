@@ -161,3 +161,52 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
                 optimal_time_uncertainty_seconds=ceil(optimal_temporal),
                 sampled_earliest_seconds=round(min_time,2),sampled_latest_seconds=round(max_time,2))
     return base
+
+
+# Static mixed simulations are optional sensitivity estimates. Keep a much
+# smaller work budget than the optimized pedestrian solver; never let large
+# car maps spend seconds on every GPS sample merely to estimate uncertainty.
+MIXED_SCENARIO_WORK=160_000
+
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap):
+    from .driving import solve_profiles
+    fixed=0 in speeds
+    base=empty_estimate(accuracy,fixed=fixed)
+    base['uncertainty_method']='gps_mixed_static_scenarios'
+    if any(a is None for a in accuracy):
+        base['uncertainty_status']='missing_gps_accuracy';return base
+    if any(a>=100000 for a in accuracy):
+        base['uncertainty_status']='gps_accuracy_too_large';return base
+    if fixed: base['meeting_accuracy_m']=ceil(accuracy[speeds.index(0)])
+    edges=sum(len(profiles[m].graph.edges) for m in set(modes) if m!='stationary')
+    if edges*scenario_count(len(points))*len(points)>MIXED_SCENARIO_WORK:
+        base['uncertainty_status']='graph_too_large';return base
+    if selected.get('snap_strategy')=='alternative_local':
+        base['uncertainty_status']='alternative_snap';return base
+    cases=list(scenarios(points,accuracy))
+    base['uncertainty_scenarios_planned']=len(cases)
+    unique={tuple(p) for q in cases for p in q}
+    if any(not coverage.contains(p) or coverage.clearance(p)<=max_snap+2 for p in unique):
+        base['uncertainty_status']='incomplete_scenarios'
+        base['uncertainty_failed_scenarios']=len(cases)
+        return base
+    point=(selected['latitude'],selected['longitude'])
+    ref=selected['travel_seconds'];exact=selected['optimal_travel_seconds']
+    spatial=0. if fixed else distance(point,(selected['optimal_latitude'],selected['optimal_longitude']))
+    temporal=optimal_temporal=0.;lo=hi=ref
+    for q in cases:
+        try:
+            result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
+                preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'))
+        except ValueError: result=None
+        if result is None or (not fixed and result.get('preferred') is None):
+            base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1)
+            return base
+        cost=result['travel_seconds'] if fixed else result['preferred']['travel_seconds']
+        if not fixed: spatial=max(spatial,distance(point,(result['latitude'],result['longitude'])))
+        temporal=max(temporal,abs(cost-ref));optimal_temporal=max(optimal_temporal,abs(result['travel_seconds']-exact))
+        lo=min(lo,cost);hi=max(hi,cost);base['uncertainty_scenarios']+=1
+    base.update(uncertainty_status='estimated',meeting_accuracy_m=base['meeting_accuracy_m'] if fixed else ceil(spatial),
+                time_uncertainty_seconds=ceil(temporal),optimal_time_uncertainty_seconds=ceil(optimal_temporal),
+                sampled_earliest_seconds=round(lo,2),sampled_latest_seconds=round(hi,2))
+    return base

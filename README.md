@@ -68,7 +68,12 @@ road portions. A first-unknown-attachment bound for cars may then be tightened,
 without excluding any possible improvement. The new bound requires full snap
 radius coverage and is disabled for traffic overlays and alternative snaps.
 Previously certified per-mode cell sets are persisted as warm-start hints;
-every reused area must still be re-evaluated for current sources and costs. New timing/counter attributes distinguish graph construction,
+every reused area must still be re-evaluated for current sources and costs.
+SQLite way/node lookups are batched in bounded groups; adjacent requested
+cells share a single read transaction while retaining their own coverage and
+response limits. Static mixed GPS sensitivity is evaluated only on small maps
+within a separate work budget; large maps keep the nominal route without an
+expensive sensitivity run. Traffic uncertainty remains explicitly unsupported. New timing/counter attributes distinguish graph construction,
 mixed solving, disk-cache reuse and PBF generation.
 
 ## Repository and release hardening (0.3.18)

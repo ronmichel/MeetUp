@@ -344,19 +344,28 @@ def extract_tile(db,box,version,timestamp,max_bytes):
         nonlocal size
         size+=len(encode(el).encode('utf8'))+1
         if size>max_bytes: raise ValueError('Local tile exceeds decoded response size limit')
-    for wid, in db.execute(query.format('way_space'),args):
-        _,refs,tags=db.execute('SELECT * FROM ways WHERE id=?',(wid,)).fetchone()
-        refs=unpack_refs(refs)
-        found={r[0]:r for r in rows_for(db,'nodes',set(refs))}
-        if len(found)!=len(set(refs)): raise ValueError('Incomplete local way')
-        coords=[found[i][1:3] for i in refs]
-        if not any(s<=a<=n and w<=b<=e for a,b in coords) and not any(segment_hits(a,b,(s,w,n,e)) for a,b in zip(coords,coords[1:])): continue
-        el={'type':'way','id':wid,'nodes':refs,'tags':decode_json(tags)}
-        charge(el); ways.append(el)
-        for i,r in found.items():
-            if i not in nodes:
-                el=node_element(r); charge(el); nodes[i]=el
-        relations.update(r[0] for r in db.execute('SELECT relation FROM parents WHERE way=?',(wid,)))
+    cursor=db.execute(query.format('way_space'),args)
+    while batch:=cursor.fetchmany(128):
+        ids=[wid for wid, in batch]
+        rows={r[0]:r for r in rows_for(db,'ways',ids)}
+        if len(rows)!=len(ids): raise ValueError('Incomplete local way index')
+        decoded={wid:unpack_refs(rows[wid][1]) for wid in ids}
+        needed={i for refs in decoded.values() for i in refs}
+        found={r[0]:r for r in rows_for(db,'nodes',needed)}
+        if len(found)!=len(needed): raise ValueError('Incomplete local way')
+        accepted=[]
+        for wid in ids:
+            refs=decoded[wid]
+            coords=[found[i][1:3] for i in refs]
+            if not any(s<=a<=n and w<=b<=e for a,b in coords) and not any(segment_hits(a,b,(s,w,n,e)) for a,b in zip(coords,coords[1:])): continue
+            el={'type':'way','id':wid,'nodes':refs,'tags':decode_json(rows[wid][2])}
+            charge(el);ways.append(el);accepted.append(wid)
+            for i in sorted(set(refs)):
+                if i not in nodes:
+                    el=node_element(found[i]);charge(el);nodes[i]=el
+        if accepted:
+            relations.update(r[0] for r in db.execute(
+                f'SELECT relation FROM parents WHERE way IN ({",".join("?" for _ in accepted)})',accepted))
     for nid, in db.execute(query.format('barrier_space'),args):
         if nid in nodes: continue
         r=node_row(db.execute('SELECT * FROM nodes WHERE id=?',(nid,)).fetchone())
@@ -485,6 +494,52 @@ class PBFProvider:
             return False
         finally: self.lock.release()
 
+    def tile_many(self,boxes,max_bytes):
+        """Extract a bounded group of XYZ13 cells from one read snapshot.
+
+        Each cell retains its own geometry, completeness and byte limit.
+        A failed cell does not create coverage. No implicit larger bbox.
+        """
+        version=self.probe()
+        if not version or not self.ready(): return {}
+        now=time.monotonic()
+        boxes=[tuple(b) for b in boxes if self.covers(b) and self._tile_failures.get(tuple(b),0)<=now]
+        if not boxes: return {}
+        result={}
+        index_stat=None
+        try:
+            index_stat=self.index.stat()
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+                db.execute('BEGIN')
+                v,ts,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
+                if v!=version or schema!=INDEX_SCHEMA: return {}
+                for box in boxes:
+                    try: result[box]=extract_tile(db,box,v,ts,max_bytes)
+                    except (ValueError,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
+                        self._tile_failures[box]=time.monotonic()+300
+                        _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
+            if self.probe()!=version:
+                self.status='source_changed';return {}
+            self.status='ready' if result else 'tile_failed'
+            return result
+        except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
+            self.status='tile_failed'
+            for box in boxes: self._tile_failures[box]=time.monotonic()+300
+            self._handle_index_failure(exc,index_stat)
+            return {}
+
+    def _handle_index_failure(self,exc,index_stat):
+        # Never remove a healthy index on BUSY/LOCKED/IOERR.
+        code=getattr(exc,'sqlite_errorcode',0) & 0xff
+        if index_stat is not None and code in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB) and self.lock.acquire(blocking=False):
+            try:
+                current=self.index.stat()
+                if (current.st_dev,current.st_ino)==(index_stat.st_dev,index_stat.st_ino):
+                    self.index.unlink(missing_ok=True)
+            except OSError:pass
+            finally:self.lock.release()
+        _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
+
     def tile(self,box,max_bytes,build=True):
         version=self.probe()
         if not version: return None
@@ -507,16 +562,5 @@ class PBFProvider:
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
             self.status='tile_failed'
             if not build:self._tile_failures[tuple(box)]=time.monotonic()+300
-            # SQLITE_BUSY/LOCKED/IOERR are not corruption. Never delete a
-            # healthy index because of a transient SQLite/FS failure. Even
-            # definite corruption may refer to a replaced index inode.
-            code=getattr(exc,'sqlite_errorcode',0) & 0xff
-            if index_stat is not None and code in (sqlite3.SQLITE_CORRUPT,sqlite3.SQLITE_NOTADB) and self.lock.acquire(blocking=False):
-                try:
-                    current=self.index.stat()
-                    if (current.st_dev,current.st_ino)==(index_stat.st_dev,index_stat.st_ino):
-                        self.index.unlink(missing_ok=True)
-                except OSError:pass
-                finally:self.lock.release()
-            _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
+            self._handle_index_failure(exc,index_stat)
             return None

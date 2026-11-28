@@ -21,7 +21,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS
 from .bounds import source_metadata, select_time_result
-from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit
+from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed
 from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
@@ -852,6 +852,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 seeds = {point_tile(p) for p in points}
                 warm=self.mode_window(seeds)
                 if warm: keys=set(warm)
+                online=max(float(self.settings['max_area']),TileCoverage(frozenset(seeds)).area)
+                limit=max(online,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if getattr(self,'_pbf_ready',False) else online
+                if TileCoverage(frozenset(keys)).area>limit+1e-8:
+                    return  # search trims/reloads; do not build an oversized snapshot
                 if not can_reuse_tiles(TileCoverage(frozenset(keys)), seeds):
                     # Search would discard this distant active footprint.
                     # Do not decompress its tiles or construct an unused graph.
@@ -1241,14 +1245,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
 
     @staticmethod
-    def build_profiles(raw, graph, coverage, previous=None, incremental=False):
+    def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None):
         started=time.monotonic()
         previous=previous or {}
         profiles={'walking':walking_profile(graph,previous.get('walking')),
                   'car':driving_profile(raw,previous.get('car'),incremental)}
         built=time.monotonic()
         nodes={**profiles['walking'].graph.nodes,**profiles['car'].graph.nodes}
-        index=OpenNodeIndex.build(SimpleNamespace(nodes=nodes),coverage)
+        combined=SimpleNamespace(nodes=nodes)
+        can_extend=(previous_index is not None and previous_coverage is not None
+                    and previous_coverage.keys<=coverage.keys and previous.get('walking') is not None
+                    and getattr(graph,'_osm_parent_token',None) is getattr(previous['walking'].graph,'_osm_token',object())
+                    and getattr(profiles['car'],'_incremental',False))
+        index=(OpenNodeIndex.extend(combined,coverage,previous_index,(previous['walking'].graph,previous['car'].graph))
+               if can_extend else OpenNodeIndex.build(combined,coverage))
         _LOGGER.debug('PROFILES build elapsed=%.3fs open_index=%.3fs car_edges=%d incremental=%s',
                       built-started,time.monotonic()-built,len(profiles['car'].graph.edges),
                       getattr(profiles['car'],'_incremental',False))
@@ -1283,7 +1293,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         old_profiles=getattr(self,'_profiles_cache',None)
         if 'car' in self.physical_modes():
             previous_profiles=old_profiles[1] if append and old_profiles and old_profiles[0] is self.graph else None
-            profiles,index=await self.hass.async_add_executor_job(self.build_profiles,raw,graph,coverage,previous_profiles,incremental)
+            profiles,index=await self.hass.async_add_executor_job(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage)
             profiles_cache=(graph,profiles,index)
         perf=getattr(self,'_search_perf',None)
         if perf is not None:
@@ -1380,6 +1390,33 @@ class MeetingCoordinator(DataUpdateCoordinator):
         local_stamp=await self.hass.async_add_executor_job(timestamp_reader) if timestamp_known and any(r.get('source')!='pbf' for r in found.values()) else None
         added=0
         started=time.monotonic()
+        prepared={}
+        prepared_keys=set()
+        many=getattr(provider,'tile_many',None)
+        max_bytes=self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB
+        if many is not None:
+            planned_area=area; planned_online=online_area; planned=0
+            for key,covered in zip(choices,mask):
+                extra=bbox_area(tile_bbox(key))
+                if planned_area+extra>limit+1e-8: continue
+                existing=found.get(key)
+                if existing is not None and existing.get('source')=='pbf':
+                    pass
+                else:
+                    old_stamp=stamp(existing['raw'])[0] if existing is not None else None
+                    prefer_online=existing is not None and (not covered or key in online_only or
+                        (timestamp_known and old_stamp is not None and (local_stamp is None or local_stamp<old_stamp)))
+                    if covered and not prefer_online:
+                        prepared_keys.add(key)
+                    elif existing is not None:
+                        if planned_online+extra>online_limit+1e-8: continue
+                        planned_online+=extra
+                    else: continue
+                planned_area+=extra;planned+=1
+                if planned>=count: break
+            if prepared_keys:
+                self.require_current_mode()
+                prepared=await self.hass.async_add_executor_job(many,[tile_bbox(k) for k in sorted(prepared_keys)],max_bytes)
         generated=hits=0
         for key,covered in zip(choices,mask):
             self.require_current_mode()
@@ -1394,7 +1431,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if prefer_online:
                     online_only.add(key)
                 elif covered:
-                    local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
+                    if key in prepared_keys:
+                        local=prepared.get(tile_bbox(key))
+                    else:
+                        local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),max_bytes,False)
                     if local is not None and not self.obsolete_pbf(local):
                         new_stamp=stamp(local['raw'])[0]
                         if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
@@ -1518,7 +1558,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         provider=getattr(self,'pbf_provider',None)
         local_ready=bool(provider and getattr(self,'_pbf_ready',False))
         limit=max(online_limit,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if local_ready else online_limit
-        warm=self.mode_window(seeds)
+        prior_modes=tuple((self.last_result or {}).get('travel_modes',()))
+        warm=self.mode_window(seeds) if prior_modes!=self.physical_modes() else frozenset()
         if warm:
             # Use remembered certified cells as hints only. Prefer an active
             # superset at unchanged coordinates to retain both RAM profiles.
@@ -1527,6 +1568,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 keys=union
             elif TileCoverage(warm|seeds).area<=limit+1e-8:
                 keys=set(warm)|seeds
+            self._local_window_anchor=tuple(points)
+            self._local_window_peak_span=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
             self.log('TILE mode window hint cells=%d',len(warm))
         elif local_ready:
             keys=await self.local_working_set(keys,points)
@@ -2763,9 +2806,30 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def uncertainty(self,points,result,accuracy=None):
         accuracy = self.gps_accuracy if accuracy is None else accuracy
         if 'car' in self.active_modes():
-            data=empty_estimate(accuracy, fixed=0 in self.routing_speeds(points))
-            data['uncertainty_status']='car_profile_not_supported'
-            data['uncertainty_method']='not_evaluated'
+            speeds=self.routing_speeds(points)
+            modes=self.active_modes()
+            data=empty_estimate(accuracy,fixed=0 in speeds)
+            profiles=getattr(self,'_profiles_cache',None)
+            if any(self.physical_traffic()) or not profiles or profiles[0] is not self.graph:
+                data.update(uncertainty_status='car_profile_not_supported',uncertainty_method='not_evaluated')
+                return data
+            key=('mixed',tuple(points),tuple(accuracy),modes,speeds,result['latitude'],result['longitude'],
+                 result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'])
+            if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
+                return self.uncertainty_result
+            if getattr(self,'_recheck_cache_only',False):
+                data.update(uncertainty_status='deferred_gps_change',uncertainty_method='gps_mixed_static_scenarios')
+                return data
+            started=time.monotonic()
+            try:
+                data=await self.hass.async_add_executor_job(estimate_mixed,profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+            except Exception:
+                _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')
+                data.update(uncertainty_status='error',uncertainty_method='gps_mixed_static_scenarios')
+            self._uncertainty_elapsed=time.monotonic()-started
+            self.uncertainty_key=(self.graph,key)
+            self.uncertainty_result=data
+            self.log('UNCERTAINTY mixed elapsed=%.3fs status=%s',self._uncertainty_elapsed,data['uncertainty_status'])
             return data
         if result.get('snap_strategy') == 'alternative_local':
             # Ordinary GPS scenarios use nearest-only snapping; mixing the

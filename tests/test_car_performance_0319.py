@@ -99,3 +99,82 @@ class ReachableDomain(unittest.TestCase):
                 x=max(0.,f-budget/e.length)+(min(1.,f+budget/e.length)-max(0.,f-budget/e.length))*j/10
                 v=unit_vector(interpolate(wp.graph.nodes[e.u],wp.graph.nodes[e.v],x))
                 self.assertLessEqual(min(_box_distance(v,b) for b in boxes),1e-5,trial)
+
+
+class AdditionalMixedChecks(unittest.TestCase):
+    def test_augmented_network_never_beats_certified_lower_bound(self):
+        import random
+        from types import SimpleNamespace
+        from tile_test.graph_bounds import OpenNodeIndex
+        rng=random.Random(319021)
+        improvements=0
+        for trial in range(250):
+            pts=[(BASE[0]+.0007*(i//5)+rng.uniform(-.0001,.0001),
+                  BASE[1]+.001*(i%5)+rng.uniform(-.0001,.0001)) for i in range(20)]
+            ways=[((i+1,j+1),{'maxspeed':str(rng.choice([10,20,30,80]))})
+                  for i in range(20) for j in range(i+1,20)
+                  if j-i==5 or (j-i==1 and i//5==j//5)]
+            starts=[pts[0],pts[-1]];modes=['car','walking'];speeds=[CAR_CAP_KMH/3.6,1.4]
+            pp={'car':driving_profile(raw(pts,ways)),'walking':walking_profile(from_osm(raw(pts,ways)))}
+            opens=rng.sample(range(1,19),6)
+            index=OpenNodeIndex(tuple((i+1,pts[i]) for i in opens))
+            coverage=SimpleNamespace(contains=lambda p:True)
+            candidates=[SimpleNamespace(key=(1,1),clearance_m=(10000.,10000.))]
+            result,bounds=solve_profiles(pp,starts,modes,speeds,5,index=index,coverage=coverage,candidates=candidates)
+            self.assertIsNotNone(result)
+            extra=[((i+1,j+1),{'maxspeed':'120','oneway':rng.choice(['yes','no'])})
+                   for i,j in (rng.sample(opens,2) for _ in range(5))]
+            full=raw(pts,ways+extra)
+            optimal,_=solve_profiles({'car':driving_profile(full),'walking':walking_profile(from_osm(full))},starts,modes,speeds,5)
+            self.assertIsNotNone(optimal)
+            lower=min(result['travel_seconds'],bounds['lower_seconds'])
+            self.assertLessEqual(lower,optimal['travel_seconds']+1e-7,trial)
+            improvements+=int(optimal['travel_seconds']<result['travel_seconds']-1e-7)
+        self.assertGreater(improvements,0)
+
+    def test_mixed_sensitivity_on_small_static_network(self):
+        from types import SimpleNamespace
+        from tile_test.uncertainty import estimate_mixed
+        from tile_test.routing import interpolate
+        pts=[BASE,east(BASE,300)]
+        data=raw(pts,[((1,2),{})])
+        pp={'car':driving_profile(data),'walking':walking_profile(from_osm(data))}
+        points=[interpolate(*pts,.2),interpolate(*pts,.8)]
+        modes=['car','walking'];speeds=[CAR_CAP_KMH/3.6,1.4]
+        r,_=solve_profiles(pp,points,modes,speeds,100)
+        selected={**r,'optimal_latitude':r['latitude'],'optimal_longitude':r['longitude'],'optimal_travel_seconds':r['travel_seconds']}
+        coverage=SimpleNamespace(contains=lambda p:True,clearance=lambda p:1000.)
+        result=estimate_mixed(pp,coverage,points,[3.,3.],selected,modes,speeds,100)
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertEqual(result['uncertainty_scenarios'],32)
+        self.assertGreater(result['time_uncertainty_seconds'],0)
+
+    def test_open_index_extension_matches_cold(self):
+        from tile_test.graph_bounds import OpenNodeIndex
+        from tile_test.search import TileCoverage,point_tile
+        from tile_test.tile_grid import tile_bbox
+        from types import SimpleNamespace
+        k=point_tile(BASE);s,w,n,e=tile_bbox(k)
+        old=SimpleNamespace(nodes={1:BASE,2:((s+n)/2,e+.001)})
+        full=SimpleNamespace(nodes={**old.nodes,3:((s+n)/2,e+.002)})
+        one=TileCoverage(frozenset({k}));two=TileCoverage(one.keys|{(k[0],k[1]+1)})
+        previous=OpenNodeIndex.build(old,one)
+        self.assertEqual(set(OpenNodeIndex.extend(full,two,previous,(old,)).nodes),set(OpenNodeIndex.build(full,two).nodes))
+
+    def test_batch_pbf_extraction_equals_single_cell_and_limits(self):
+        import tempfile
+        from pathlib import Path
+        from test_pbf_sources import fixture,BOX,KEY
+        from tile_test.pbf import PBFProvider
+        from tile_test.tile_grid import tile_bbox
+        with tempfile.TemporaryDirectory() as td:
+            source=Path(td)/'bayern-latest.osm.pbf';fixture(source)
+            provider=PBFProvider(source,Path(td)/'index.sqlite')
+            self.assertTrue(provider.prepare())
+            neighbor=tile_bbox((KEY[0],KEY[1]+1))
+            batch=provider.tile_many([BOX,neighbor,(0.,0.,.01,.01)],1_000_000)
+            for box in (BOX,neighbor):
+                self.assertEqual(batch[box]['raw'],provider.tile(box,1_000_000)['raw'])
+            self.assertEqual(len(batch),2)
+            self.assertEqual(provider.tile_many([BOX],10),{})
+            self.assertTrue(provider.index.exists())

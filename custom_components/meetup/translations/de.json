@@ -148,7 +148,7 @@
           "within_tolerance": "Innerhalb der Toleranz",
           "optimal_model": "Optimal im Modell",
           "co_located": "Bereits beieinander",
-          "stationary_conflict": "Stationäre Personen an verschiedenen Orten",
+          "stationary_conflict": "Kein bestätigter gemeinsamer stationärer Standort",
           "waiting_for_request_budget": "Warten auf Anfragebudget",
           "waiting_for_download_budget": "Warten auf Downloadbudget",
           "waiting_for_overpass": "Warten auf Overpass",

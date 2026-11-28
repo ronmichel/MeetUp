@@ -259,13 +259,16 @@ def build_departure_plan(data, threshold=IMMEDIATE_THRESHOLD_SECONDS):
         count = count if type(count) is int and 2 <= count <= 4 else 0
         return {'departure_statuses': [None] * count, 'departure_delays_seconds': [None] * count}
     values, speeds, upper = inputs
-    immediate = data.get('calculation_mode') == 'co_located' or upper <= threshold
+    # A short trip needs no departure schedule, but it does not establish
+    # that the physical sources share a location. Use the same proximity
+    # classification as the stationary-anchor logic.
+    together = data.get('calculation_mode') == 'co_located' and data.get('status') == 'co_located'
     statuses, delays = [], []
     for value, speed in zip(values, speeds):
         delay = max(0., upper - value)
         if speed == 0:
             status, delay = 'stationary', None
-        elif immediate:
+        elif together:
             status, delay = 'already_together', 0
         elif delay <= threshold:
             status, delay = 'leave_now', 0
@@ -3022,7 +3025,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 _LOGGER.warning('Could not read cache diagnostics for stationary conflict', exc_info=True)
             data = {'trackers': self.trackers, **self.speed_metadata(), **proximity.metadata(),
                     **self.map_metadata(), **self.gps_metadata(),
-                    'status': 'stationary_conflict', 'reason': 'Stationary persons are in different locations/groups',
+                    'status': 'stationary_conflict', 'reason': 'No confirmed common stationary location (distance or GPS accuracy)',
                     'stationary_persons': [i+1 for i,v in enumerate(original_speeds) if not v],
                     'search_pending': False, 'search_exhausted': False, 'search_strategy': 'not_required',
                     'osm_data_status': 'not_required', 'input_gps_accuracy_m': list(self.gps_accuracy)}

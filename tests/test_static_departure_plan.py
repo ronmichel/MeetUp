@@ -41,7 +41,7 @@ class StaticPlanTests(unittest.TestCase):
         for t in (0, 8.057, 59.999, 60, 60.0001):
             data = route([0, t], [0, 5], position_quality='low')
             out = self.mod.add_schedule(data, NOW)
-            self.assertEqual(out['departure_statuses'], ['stationary', 'already_together' if t<=60 else 'leave_now'])
+            self.assertEqual(out['departure_statuses'], ['stationary', 'leave_now'])
             self.assertEqual(out['departure_delays_seconds'], [None, 0])
             self.assertEqual('meeting_timestamp' in out, t>60)
             self.assertEqual(out['travel_seconds'], t)
@@ -52,6 +52,24 @@ class StaticPlanTests(unittest.TestCase):
             self.assertEqual(out['departure_statuses'][0], 'wait' if delay>60 else 'leave_now')
             self.assertEqual(out['departure_delays_seconds'][0], round(delay) if delay>60 else 0)
             self.assertEqual(out['departure_timestamps'][0] is not None, delay>60)
+
+    def test_short_route_is_not_proximity_evidence(self):
+        for times in ([5.886,8.403],[0,0],[59.999,60]):
+            data=route(times,[160,5],position_quality='low')
+            out=self.mod.add_schedule(data,NOW)
+            self.assertEqual(out['departure_statuses'],['leave_now','leave_now'])
+            self.assertEqual(out['departure_delays_seconds'],[0,0])
+            self.assertNotIn('meeting_timestamp',out)
+        # The actual proximity classifier, not the ETA, permits the label.
+        data=route([2,3])
+        data.update(status='co_located',calculation_mode='co_located')
+        out=self.mod.add_schedule(data,NOW)
+        self.assertEqual(out['departure_statuses'],['already_together']*2)
+        self.assertNotIn('meeting_timestamp',out)
+        # A failed stationary plan cannot keep departure advice from a route.
+        conflict=self.mod.add_schedule({**out,'status':'stationary_conflict'},NOW)
+        self.assertEqual(conflict['departure_statuses'],[None,None])
+        self.assertEqual(conflict['departure_delays_seconds'],[None,None])
 
     def test_invalid_plan_removes_old_schedule(self):
         data = route([100,200])
@@ -85,7 +103,7 @@ class StaticPlanTests(unittest.TestCase):
         self.assertNotIn('meeting_timestamp',first)
         self.assertIsNotNone(second['meeting_timestamp'])
         self.assertNotIn('meeting_timestamp',third)
-        self.assertEqual(third['departure_statuses'],['already_together']*2)
+        self.assertEqual(third['departure_statuses'],['leave_now']*2)
 
 
 class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -162,7 +180,7 @@ class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
         c.data=mod.publication_data(mod.add_schedule(route([0,8],[0,5]),NOW))
         status=[e for e in entities if isinstance(e,sensor.DepartureStatus)]
         delay=[e for e in entities if isinstance(e,sensor.DepartureDelay)]
-        self.assertEqual([e.native_value for e in status],['stationary','already_together'])
+        self.assertEqual([e.native_value for e in status],['stationary','leave_now'])
         self.assertEqual([e.native_value for e in delay],[None,0])
         self.assertTrue(all(e.available for e in status))
         self.assertEqual([e.available for e in delay],[False,True])

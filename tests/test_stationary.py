@@ -220,6 +220,33 @@ class StationaryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(a['departure_delays_seconds'],b['departure_delays_seconds'])
             self.assertNotIn('meeting_timestamp',c.last_result)
 
+    async def test_close_low_accuracy_mode_switch_consistent_departure_advice(self):
+        # Synthetic positions, not a replay of any private GPS coordinates.
+        with tempfile.TemporaryDirectory() as td:
+            pts=[BASE,east(4),east(9)]
+            road=fixtures.CoordinatorTests.road([BASE,east(100)],[(1,2)])
+            c=self.make(td,pts,(5,5,5),[100,100,100],road)
+            c.run_number=0
+            before=await c._refresh_locked()
+            self.assertEqual(before['calculation_mode'],'network')
+            self.assertLessEqual(before['travel_seconds'],60)
+            self.assertEqual(before['departure_statuses'],['leave_now']*3)
+            self.assertNotIn('meeting_timestamp',before)
+            c.stationary_modes=[True,True,True]
+            conflict=await c._refresh_locked()
+            self.assertEqual(conflict['status'],'stationary_conflict')
+            self.assertFalse(conflict['route_available'])
+            self.assertEqual(conflict['departure_statuses'],[None]*3)
+            self.assertNotIn('meeting_timestamp',conflict)
+            c.gps_accuracy=[18,18,18]
+            together=await c._refresh_locked()
+            self.assertEqual(together['status'],'co_located')
+            self.assertEqual(together['departure_statuses'],['stationary']*3)
+            c.stationary_modes=[False,False,False]
+            mobile=await c._refresh_locked()
+            self.assertEqual(mobile['status'],'co_located')
+            self.assertEqual(mobile['departure_statuses'],['already_together']*3)
+
     async def test_fixed_target_detour_search(self):
         from tile_test.tiles import tile_bbox
         from tile_test.routing import from_osm

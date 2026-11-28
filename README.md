@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.19 supports 2, 3 or 4 people.
+The integration domain is `meetup`. Version 0.3.20 supports 2, 3 or 4 people.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,15 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Consistent proximity and departure advice (0.3.20)
+
+Only a co-located result may publish `already_together` for mobile sources.
+A short network route still says `leave_now` with zero delay; no absolute
+timestamps are generated for routes up to 60 seconds. Stationary conflicts
+mean that a shared stationary anchor cannot be established under the existing
+distance and GPS-accuracy rules, not necessarily that people are physically
+apart. No change to grouping thresholds, route costs or certificates.
 
 ## Car-mode performance (0.3.19)
 
@@ -971,14 +980,16 @@ before display rounding. With `U = max(individual_seconds)` and
 | --- | --- | --- |
 | No valid plan | unavailable | unavailable |
 | Stationary (speed zero) | stationary | unknown |
-| Co-located or U <= 60 seconds | already_together | 0 |
+| Co-located result | already_together | 0 |
 | Individual delay <= 60 seconds | leave_now | 0 |
 | Individual delay > 60 seconds | wait | rounded delay |
 
-`already_together` is a convenience label for nominal short travel, not a
-proof of physical proximity. Poor GPS accuracy, map status, nominal duration,
-uncertainty and mathematical certification are not overridden. A reported
-8-second route remains an 8-second route, even if the plan says already together.
+`already_together` requires the same co-located classification as the meeting
+status. A short network route (for example 8 seconds) says `leave_now` with
+zero delay, without absolute timestamps. The proximity classification is
+still a GPS-based approximation, not proof of physical presence. Poor GPS
+accuracy cannot be overridden by a short ETA. Stationary sources retain
+`stationary` when a valid route or local estimate exists.
 
 For example, a 25-minute meeting with walking durations 15, 25, 24.5 and 0
 minutes (last person stationary) gives advice wait/now/now/stationary and

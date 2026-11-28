@@ -148,7 +148,7 @@
           "within_tolerance": "Within tolerance",
           "optimal_model": "Optimal in model",
           "co_located": "Already together",
-          "stationary_conflict": "Stationary persons at different locations",
+          "stationary_conflict": "No confirmed common stationary location",
           "waiting_for_request_budget": "Waiting for request budget",
           "waiting_for_download_budget": "Waiting for download budget",
           "waiting_for_overpass": "Waiting for Overpass",

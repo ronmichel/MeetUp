@@ -1,0 +1,71 @@
+"""Car-only activation and fixed-target A* versus reference Dijkstra."""
+import random
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+import test_tiles as fixtures
+from test_car_profile import BASE,east,raw,CAR_CAP_KMH
+from tile_test.driving import driving_profile,solve_profiles
+from tile_test.graph_bounds import OpenNodeIndex
+
+class FixedTargetAstar(unittest.TestCase):
+    def test_random_directed_fixed_targets(self):
+        rng=random.Random(324001)
+        for trial in range(300):
+            pts=[(BASE[0]+.0008*(i//5),BASE[1]+.001*(i%5)) for i in range(25)]
+            ways=[((i+1,j+1),{'oneway':rng.choice(['yes','no','no']),'maxspeed':str(rng.choice([15,30,60,100]))})
+                  for i in range(25) for j in range(i+1,25)
+                  if j-i==5 or (j-i==1 and i//5==j//5)]
+            profile=driving_profile(raw(pts,ways))
+            profiles={'car':profile}
+            start,target=rng.sample(pts,2)
+            args=(profiles,[start,target],['car','stationary'],[CAR_CAP_KMH/3.6,0.],100)
+            idx=OpenNodeIndex(tuple((i+1,pts[i]) for i in rng.sample(range(25),8)))
+            coverage=SimpleNamespace(contains=lambda p:True)
+            candidate=[SimpleNamespace(key=(1,1),clearance_m=(10000.,10000.))]
+            try:
+                old,b0=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate,fixed_astar=False)
+                new,b1=solve_profiles(*args,index=idx,coverage=coverage,candidates=candidate)
+            except ValueError:
+                continue
+            self.assertEqual(old is None,new is None,trial)
+            if old is not None:
+                self.assertAlmostEqual(old['travel_seconds'],new['travel_seconds'],places=7,msg=str(trial))
+                self.assertEqual((new['latitude'],new['longitude']),target)
+                self.assertEqual(new['individual_seconds'][1],0.)
+                # Both bounds must be safe under additional directed roads.
+                extra=[((i+1,j+1),{'maxspeed':'120','oneway':'yes'})
+                       for i,j in (rng.sample(range(25),2) for _ in range(3))]
+                # Only open attachments can gain unknown edges.
+                open_ids=[k-1 for k,_ in idx.nodes]
+                extra=[((i+1,j+1),{'maxspeed':'120','oneway':'yes'})
+                       for i,j in (rng.sample(open_ids,2) for _ in range(3))]
+                full={'car':driving_profile(raw(pts,ways+extra))}
+                extended,_=solve_profiles(full,*args[1:])
+                if extended is not None:
+                    self.assertLessEqual(min(new['travel_seconds'],b1['lower_seconds']),extended['travel_seconds']+1e-7,trial)
+
+class LazyProfiles(unittest.IsolatedAsyncioTestCase):
+    async def test_car_zone_no_walking_graph_and_switch_back(self):
+        import time
+        from tile_test.search import point_tile
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            c.settings.update(person_count=2)
+            c.trackers=['person.example','zone.example']
+            c.car_modes=[True,False];c.stationary_modes=[False,True];c.traffic_modes=[False,False]
+            c._pbf_ready=True
+            pts=[BASE,east(BASE,300)]
+            data=raw(pts,[((1,2),{})])
+            key=point_tile(BASE)
+            rec={**fixtures.record(key,data['elements'],when=time.time()),'source':'pbf','pbf_version':'fixture'}
+            with patch.dict(type(c).activate.__globals__,{'from_osm':lambda *a,**kw:self.fail('unexpected walking graph')}):
+                await c.activate({key:rec})
+            self.assertEqual(c._graph_kind,'car')
+            self.assertEqual(set(c._profiles_cache[1]),{'car'})
+            self.assertIs(c.graph,c._profiles_cache[1]['car'].graph)
+            c.car_modes=[False,False]
+            await c.activate({key:rec})
+            self.assertEqual(c._graph_kind,'walking')
+            self.assertIsNone(c._profiles_cache)

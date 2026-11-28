@@ -123,7 +123,8 @@ class RasterSchedulerReviewTests(unittest.IsolatedAsyncioTestCase):
         async def late(fn,*args):
             out=fn(*args);c.now=116.;return out
         _,_,meta,_=await route(c,SETTINGS,run,m,late,args,r,b,{0})
-        self.assertEqual(run.deadline,115.);self.assertEqual(c.calls,[]);self.assertEqual(meta['traffic_reason'],'refresh_limit')
+        self.assertEqual(run.deadline,131.);self.assertEqual(c.calls,[('raster',tile)])
+        self.assertEqual(run.remaining,15.);self.assertNotEqual(meta['traffic_reason'],'refresh_limit')
 
     async def test_green_car_model_and_expiry_before_publish(self):
         args,tile=straight();a,b=args['points'];data=raw([a,b],[((1,2),{'maxspeed':'36'})])

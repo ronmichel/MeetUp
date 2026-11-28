@@ -3017,13 +3017,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     and selected.get('traffic_reason') in ('optimality_unproven','unobserved_or_ambiguous_path')
                     and not selected.get('within_tolerance')):
                 outside=min((candidate.lower_cost for candidate in candidates),default=inf)
-                if 0 in speeds and outside<upper:
+                if 0 in speeds and outside<upper and all(m in ('car','stationary') for m in modes):
                     relaxed_args={**solve_kwargs,'alternative':True,'optimistic_boundary':True,
                                   'preferred':None,'preference_extra_seconds':0.,'fixed_progress':None,
                                   'fixed_proof_horizon':upper}
                     try:
                         _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
-                        if 'source_bounds' in outside_bounds:
+                        if (outside_bounds.get('snap_domain')=='full_radius'
+                                and 'source_bounds' in outside_bounds):
                             outside=max(outside,min(outside_bounds['source_bounds']))
                     except SnapError:
                         pass

@@ -253,8 +253,10 @@ class TrafficAstar(unittest.TestCase):
                     self.assertEqual((new['latitude'],new['longitude']),target)
 
     def test_relaxed_static_outside_bound_survives_added_open_attachments(self):
+        from tile_test.driving import choices
         rng=random.Random(325002)
-        for trial in range(100):
+        verified=0;changed_snap_domain=0
+        for trial in range(150):
             pts=[(BASE[0]+.001*(i//4),BASE[1]+.001*(i%4)) for i in range(16)]
             ways=[((i+1,j+1),{'maxspeed':'30'})
                   for i in range(16) for j in range(i+1,16) if j-i==4 or (j-i==1 and i//4==j//4)]
@@ -268,6 +270,15 @@ class TrafficAstar(unittest.TestCase):
             if not result: continue
             extra=[((a+1,b+1),{'maxspeed':'120'}) for a,b in (rng.sample(open_ids,2) for _ in range(3))]
             full=driving_profile(raw(pts,ways+extra))
+            # Full radius coverage excludes a new road within either snap
+            # domain. Arbitrary synthetic chords can violate that assumption.
+            if any(choices(p,point,10,True,target=target_flag)!=choices(full,point,10,True,target=target_flag)
+                   for point,target_flag in ((start,False),(target,True))):
+                changed_snap_domain+=1
+                continue
             extended,_=solve_profiles({'car':full},*args[1:],alternative=True)
             if extended:
                 self.assertLessEqual(min(result['travel_seconds'],bound['lower_seconds']),extended['travel_seconds']+1e-7,trial)
+                verified+=1
+        self.assertGreater(verified,25)
+        self.assertGreater(changed_snap_domain,0)

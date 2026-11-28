@@ -16,6 +16,8 @@ permissions:
 jobs:
   bundle:
     runs-on: ubuntu-latest
+    env:
+      MAX_BLOCK_KB: "350" # bei Bedarf z. B. auf "500" ändern
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -27,8 +29,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Generate integration bundle
-        id: bundle
+      - name: Generate split integration bundle
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
@@ -39,6 +40,9 @@ jobs:
           from pathlib import Path
 
           TEXT_EXTS = {".py", ".json", ".yaml", ".yml"}
+          HEADER_RESERVE = 4096
+          max_bytes = int(os.environ.get("MAX_BLOCK_KB", "350")) * 1024
+
           root = Path(".")
           manifest = json.loads(
               (root / "custom_components/meetup/manifest.json").read_text(encoding="utf-8")
@@ -61,52 +65,69 @@ jobs:
               if extra.is_file():
                   files.append(extra)
 
-          toc = []
-          chunks = []
-          total_lines = 0
-
+          entries = []
           for p in files:
               text = p.read_text(encoding="utf-8")
-              line_count = len(text.splitlines())
-              total_lines += line_count
               rel = p.as_posix()
-              toc.append(
-                  f"- {rel} ({line_count} lines, {len(text.encode('utf-8'))} bytes)"
+              line_count = len(text.splitlines())
+              raw_bytes = len(text.encode("utf-8"))
+              chunk = f"\n===== FILE: {rel} =====\n{text.rstrip()}\n"
+              entries.append((rel, line_count, raw_bytes, chunk, len(chunk.encode("utf-8"))))
+
+          parts = []
+          current = []
+          current_bytes = 0
+          for entry in entries:
+              if current and current_bytes + entry[4] + HEADER_RESERVE > max_bytes:
+                  parts.append(current)
+                  current = []
+                  current_bytes = 0
+              current.append(entry)
+              current_bytes += entry[4]
+          if current:
+              parts.append(current)
+
+          out_dir = Path("dist")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          summary_rows = []
+
+          for idx, part in enumerate(parts, 1):
+              toc = [f"- {rel} ({lines} lines, {size} bytes)" for rel, lines, size, _, _ in part]
+              part_lines = sum(lines for _, lines, _, _, _ in part)
+              header = "\n".join([
+                  "# MeetUp Integration Bundle",
+                  f"# Version: {version}",
+                  f"# Release: {release_tag}",
+                  f"# Commit: {commit_sha}",
+                  f"# Part: {idx}/{len(parts)} | Files: {len(part)} | Lines: {part_lines}",
+                  "",
+                  "## Table of Contents (this part)",
+                  *toc,
+                  "",
+              ])
+              body = header + "".join(chunk for _, _, _, chunk, _ in part)
+              out_name = (
+                  f"meetup-{version}.txt"
+                  if len(parts) == 1
+                  else f"meetup-{version}-part{idx}.txt"
               )
-              chunks.append(f"\n===== FILE: {rel} =====\n{text.rstrip()}\n")
-
-          header = "\n".join([
-              "# MeetUp Integration Bundle",
-              f"# Version: {version}",
-              f"# Release: {release_tag}",
-              f"# Commit: {commit_sha}",
-              f"# Files: {len(files)} | Total lines: {total_lines}",
-              "",
-              "## Table of Contents",
-              *toc,
-              "",
-          ])
-
-          out_name = f"meetup-{version}.txt"
-          out_path = Path("dist") / out_name
-          out_path.parent.mkdir(parents=True, exist_ok=True)
-          out_path.write_text(header + "".join(chunks), encoding="utf-8")
-
-          size_kib = out_path.stat().st_size / 1024
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"bundle_path={out_path.as_posix()}\n")
+              out_path = out_dir / out_name
+              out_path.write_text(body, encoding="utf-8")
+              size_kib = out_path.stat().st_size / 1024
+              summary_rows.append(
+                  f"- `{out_name}`: {len(part)} Dateien, {part_lines} Zeilen, {size_kib:.1f} KiB"
+              )
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-              fh.write(f"### Release Bundle `{out_name}`\n")
-              fh.write(f"- **Release:** `{release_tag}` (`{commit_sha[:7]}`)\n")
-              fh.write(
-                  f"- **Dateien:** {len(files)} ({total_lines} Zeilen, {size_kib:.1f} KiB)\n"
-              )
+              fh.write(f"### Release Bundle `{release_tag}` (`{commit_sha[:7]}`)\n")
+              fh.write("\n".join(summary_rows) + "\n")
           PY
 
-      - name: Attach .txt bundle to release
+      - name: Attach .txt bundles to release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          BUNDLE_PATH: ${{ steps.bundle.outputs.bundle_path }}
-        run: gh release upload "$RELEASE_TAG" "$BUNDLE_PATH" --clobber
+        run: |
+          shopt -s nullglob
+          files=(dist/*.txt)
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber

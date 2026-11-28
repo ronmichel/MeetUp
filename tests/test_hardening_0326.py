@@ -216,3 +216,26 @@ class PreparedTrafficTests(unittest.IsolatedAsyncioTestCase):
             await c._prepared_task
         self.assertEqual(len(saved),1);self.assertEqual(saved[0][1],'car')
         self.assertTrue(c._prepared_last['car'][2])
+
+
+class IncrementalWalkingTests(unittest.TestCase):
+    def test_append_shortcut_decreases_old_labels_and_matches_cold_solver(self):
+        from tile_test.routing import from_osm,solve
+        from test_traffic import raw
+        a,b,c,d=(48.,11.),(48.002,11.001),(48.,11.002),(48.001,11.003)
+        pts=[a,b,c,d]
+        old=raw(pts,[((1,2,3,4),{'highway':'footway'})])
+        new=raw(pts,[((1,2,3,4),{'highway':'footway'}),((1,3),{'highway':'footway'})])
+        g=from_osm(old,incremental=True);memo={}
+        prior=solve(g,[a,c],speeds=(1.,1.),search_memo=memo)
+        self.assertTrue(memo)
+        expanded=from_osm(new,g,True)
+        got=solve(expanded,[a,c],speeds=(1.,1.),search_memo=memo)
+        cold=solve(expanded,[a,c],speeds=(1.,1.))
+        self.assertTrue(memo['reused'])
+        self.assertLess(got['travel_seconds'],prior['travel_seconds'])
+        for k in ('travel_seconds','latitude','longitude','individual_seconds'):
+            self.assertEqual(got[k],cold[k])
+        # A changed GPS source must force a cold solve.
+        solve(expanded,[a,d],speeds=(1.,1.),search_memo=memo)
+        self.assertFalse(memo['reused'])

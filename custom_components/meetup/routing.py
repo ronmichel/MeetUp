@@ -488,6 +488,7 @@ def from_osm(raw, previous=None, incremental=False):
     if delta:
         if graph.reuse_geometry(previous):
             graph._osm_parent_token=getattr(previous,'_osm_token',None)
+            graph._osm_append_only=(graph.edges[:len(previous.edges)]==previous.edges)
         _LOGGER.debug('GRAPH incremental: previous_edges=%d new_ways=%d',len(previous.edges),len(ways))
     return graph
 
@@ -899,7 +900,42 @@ def edge_best(e, ds, speeds):
     return best
 
 
-def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None):
+def resume_walk(graph,view,starts,offsets,speeds,memo):
+    """Exact decrease propagation on a proven append-only graph.
+
+    Old labels are exact through a finite common-vertex cutoff. Any newly
+    improving path first crosses an added directed edge; seed just those
+    relaxations, then propagate decreases through old and new edges. Paths
+    outside the old cutoff cannot improve the old feasible vertex witness.
+    No reuse if snap splits, speed, directions or geometry changed.
+    """
+    token=getattr(graph,'_osm_token',None)
+    if not memo or token is None: return None
+    if not (memo['token'] is token or (getattr(graph,'_osm_append_only',False)
+            and getattr(graph,'_osm_parent_token',None) is memo['token'])): return None
+    if memo['signature']!=(tuple(starts),tuple(offsets),tuple(speeds),frozenset(view.removed),tuple(view.added)):
+        return None
+    cutoff=memo['cutoff']
+    if not isfinite(cutoff): return None
+    ds=[dict(d) for d in memo['distances']]
+    heap=[];limit=cutoff+1e-8
+    def offer(i,u,d):
+        if d<=limit and d<ds[i].get(u,inf):
+            ds[i][u]=d;heappush(heap,(d,i,u))
+    for j in range(memo['edges'],len(graph.edges)):
+        e=graph.edges[j]
+        # Signature guarantees no added edge is a new snap split.
+        for i,labels in enumerate(ds):
+            if e.forward and e.u in labels: offer(i,e.v,labels[e.u]+e.length/speeds[i])
+            if e.backward and e.v in labels: offer(i,e.u,labels[e.v]+e.length/speeds[i])
+    while heap:
+        d,i,u=heappop(heap)
+        if d!=ds[i].get(u): continue
+        for v,w in view.adjacency.get(u,()): offer(i,v,d+w/speeds[i])
+    return ds,cutoff
+
+
+def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None, search_memo=None):
     """Exact minimum of the maximum source arrival time, in seconds.
 
     Each source has a constant speed in m/s across the shared graph,
@@ -961,39 +997,62 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
         if needs_preferred and evaluate_preferred:
             return inf
         return best+(max(0.,preference_extra_seconds) if needs_preferred else 0.)+1e-8
-    while heap:
-        d,i,u=heappop(heap)
-        popped+=1
-        if d>search_limit():
-            stop="upper bound reached"
-            break
-        if u in ds[i] or d!=pending[i].get(u):
-            continue
-        ds[i][u]=d
-        counts[u]=counts.get(u,0)+1
-        settled+=1
-        if debug and settled%10000==0:
-            log("DIJKSTRA progress: settled=%d by_person=%r heap=%d time_s=%.2f upper_bound_s=%s elapsed=%.3fs",settled,list(map(len,ds)),len(heap),d,best,time.monotonic()-started)
-        if counts[u]==len(starts):
-            t=[di[u] for di in ds]
-            total=sum(t)
+    reusable=search_memo is not None and preferred is None and snap_choices is None and not evaluate_preferred
+    resumed=resume_walk(graph,g,starts,offsets,speeds,search_memo) if reusable else None
+    proof_cutoff=None
+    if resumed is not None:
+        ds,proof_cutoff=resumed
+        # Re-evaluate the vertex objective using exact labels. The old
+        # witness remains feasible, but new edges can improve any source.
+        common=[(max(di[u] for di in ds),u) for u in min(ds,key=len)
+                if all(u in di for di in ds)]
+        for d,u in sorted(common):
+            if d>best+1e-8: break
+            t=[di[u] for di in ds];total=sum(t)
             if d<best-1e-8 or (abs(d-best)<=1e-8 and (total<best_sum-1e-8 or (abs(total-best_sum)<=1e-8 and (point is None or g.nodes[u]<point)))):
-                best=d
-                point=g.nodes[u]
-                times=t
-                best_sum=total
-                improvements+=1
-                if improvements<=10 or improvements%1000==0:
-                    log("DIJKSTRA common vertex: node=%s point=%r cost_s=%.3f times=%r improvements=%d",u,point,best,t,improvements)
-        for v,w in adj.get(u,()):
-            nd=d+w/speeds[i]
-            if v not in ds[i] and nd<=search_limit() and nd<pending[i].get(v,inf):
-                pending[i][v]=nd
-                heappush(heap,(nd,i,v))
-        # With full preferred evaluation enabled the exhausted source has
-        # no remaining reachable vertices; continuing to infinity is futile.
-        if evaluate_preferred and preferred_possible and preferred_node not in ds[i] and len(pending[i])==len(ds[i]):
-            preferred_possible=False
+                best=d;point=g.nodes[u];times=t;best_sum=total
+        stop='incremental exact labels'
+    else:
+        while heap:
+            d,i,u=heappop(heap)
+            popped+=1
+            if d>search_limit():
+                stop="upper bound reached"
+                break
+            if u in ds[i] or d!=pending[i].get(u):
+                continue
+            ds[i][u]=d
+            counts[u]=counts.get(u,0)+1
+            settled+=1
+            if debug and settled%10000==0:
+                log("DIJKSTRA progress: settled=%d by_person=%r heap=%d time_s=%.2f upper_bound_s=%s elapsed=%.3fs",settled,list(map(len,ds)),len(heap),d,best,time.monotonic()-started)
+            if counts[u]==len(starts):
+                t=[di[u] for di in ds]
+                total=sum(t)
+                if d<best-1e-8 or (abs(d-best)<=1e-8 and (total<best_sum-1e-8 or (abs(total-best_sum)<=1e-8 and (point is None or g.nodes[u]<point)))):
+                    best=d
+                    point=g.nodes[u]
+                    times=t
+                    best_sum=total
+                    improvements+=1
+                    if improvements<=10 or improvements%1000==0:
+                        log("DIJKSTRA common vertex: node=%s point=%r cost_s=%.3f times=%r improvements=%d",u,point,best,t,improvements)
+            for v,w in adj.get(u,()):
+                nd=d+w/speeds[i]
+                if v not in ds[i] and nd<=search_limit() and nd<pending[i].get(v,inf):
+                    pending[i][v]=nd
+                    heappush(heap,(nd,i,v))
+            # With full preferred evaluation enabled the exhausted source has
+            # no remaining reachable vertices; continuing to infinity is futile.
+            if evaluate_preferred and preferred_possible and preferred_node not in ds[i] and len(pending[i])==len(ds[i]):
+                preferred_possible=False
+    if reusable:
+        search_memo.clear()
+        if getattr(graph,'_osm_token',None) is not None and isfinite(best) and sum(map(len,ds))<=250_000:
+            search_memo.update(token=graph._osm_token,edges=len(graph.edges),
+                               signature=(tuple(starts),tuple(offsets),tuple(speeds),frozenset(g.removed),tuple(g.added)),
+                               cutoff=best if proof_cutoff is None else proof_cutoff,distances=ds,
+                               reused=resumed is not None)
     # A feasible interior point requires an already settled endpoint for every
     # source if its cost is <= the first common vertex's upper bound.
     if debug:
@@ -1003,7 +1062,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
     # Without a common vertex no pruning occurred, even if an interior-edge
     # optimum will subsequently be found. Keep this cutoff before edge opt.
     if boundary_probe is not None:
-        boundary_probe(offsets, ds, best)
+        boundary_probe(offsets, ds, best if proof_cutoff is None else proof_cutoff)
     eligible=0
     feasible=0
     edge_updates=0

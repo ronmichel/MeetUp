@@ -985,6 +985,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.active_records={k:r for k,r in self.active_records.items() if k not in obsolete}
             self.cache=self.graph=self._coverage=self._profiles_cache=self._open_node_index=None
             self._merge_builder=None
+            self._walking_search_memo={}
             self._mode_result_memo={}
             self._mode_snapshots={}
             self._local_recovery_memo=None
@@ -1519,6 +1520,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                for k,r in saved['records'].items() if k in self.active_records):
             return None
         self._merge_builder=None
+        self._walking_search_memo={}
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
         self._coverage=saved['coverage'];self._profiles_cache=saved['profiles']
@@ -3140,10 +3142,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             else:
                 recovery=await find_recovery()
         if recovery is None or recovery.choices is None:
+            walking_memo=getattr(self,"_walking_search_memo",None)
+            if walking_memo is None: walking_memo=self._walking_search_memo={}
+            if not local_clean or preferred is not None: walking_memo.clear()
             exact = await self.hass.async_add_executor_job(partial(solve, self.graph, points,
                 self.settings['max_snap'], preferred, speeds=speeds,
                 preference_extra_seconds=self.tolerance_seconds(),
-                fixed_progress=self._fixed_progress, boundary_probe=probe))
+                fixed_progress=self._fixed_progress, boundary_probe=probe,
+                search_memo=walking_memo if local_clean else None))
         else:
             # Distinct weak components already prove that the ordinary
             # assignment cannot reach a common point. No failed Dijkstra.

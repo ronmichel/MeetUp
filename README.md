@@ -61,7 +61,14 @@ Provisional fixed-target routes retain the exact target and stationary ETA.
 A consistent geodesic A* heuristic accelerates static fixed-target routing,
 with a conservative unsettled-state attachment bound and the unchanged
 map-coverage certificate. Traffic and alternative-snap searches retain the
-reference Dijkstra path. No cache migration is needed for these changes.
+reference Dijkstra path. A conservative two-sided attachment bound uses the
+known prefix and a turn-relaxed known suffix, with spherical box distances
+for the unknown middle. It only strengthens the global bound and never
+eliminates cells by heuristic rank. Spatial index append uses a balanced
+immutable forest; large fixed-target expansions may batch up to 16 local cells.
+Two independent certified local PBF mode snapshots can be restored when all
+input coordinates, accuracy, mode and the source version still match, within
+a bounded RAM budget. No cache migration is needed for these changes.
 
 ## Retry and sensitivity hardening (0.3.23)
 

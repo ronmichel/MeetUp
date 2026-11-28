@@ -19,6 +19,7 @@ parser.add_argument('--repo',type=Path,default=Path(__file__).resolve().parents[
 parser.add_argument('--fixture',type=Path,required=True)
 parser.add_argument('--side',type=int,default=150)
 parser.add_argument('--car-switch',action='store_true',help='benchmark walking then static car/walking on residential grid')
+parser.add_argument('--fixed-target',action='store_true',help='use stationary second source in car-switch benchmark')
 args=parser.parse_args()
 if not 20<=args.side<=300: parser.error('--side must be 20..300')
 sys.path.insert(0,str(args.repo.resolve()/'tests'))
@@ -73,7 +74,7 @@ async def run(path,meta):
         c.settings.update(person_count=2,pbf_max_area=1024,endpoint='https://example.invalid/api')
         c.pbf_provider=provider;c._pbf_ready=True;c._pbf_version=provider.probe();c.download_tile=type(c).download_tile.__get__(c)
         if args.car_switch:
-            c.car_modes=[False,False];c.stationary_modes=[False,False];c.traffic_modes=[False,False]
+            c.car_modes=[False,False];c.stationary_modes=[False,args.fixed_target];c.traffic_modes=[False,False]
             c.settings['pbf_max_area']=4096
         counts={'graph_builds':0,'solver_calls':0,'local_batches':0,'recoveries':0,'reused_recoveries':0,'skipped_failed_solves':0}
         def log(message,*a):
@@ -95,7 +96,7 @@ async def run(path,meta):
         started=time.perf_counter();warm,checked,reason=await c.search_tiles(points);report['warm_s']=round(time.perf_counter()-started,3)
         assert warm and warm['within_tolerance']
         if args.car_switch:
-            c.car_modes=[True,False];c.last_result={'travel_modes':['walking','walking']}
+            c.car_modes=[True,False];c.last_result={'travel_modes':['walking','stationary' if args.fixed_target else 'walking']}
             before=dict(counts);started=time.perf_counter()
             for refresh in range(1,15):
                 mixed,checked,reason=await c.search_tiles(points)

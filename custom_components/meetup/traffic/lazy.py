@@ -89,6 +89,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     else:
         def relevant(tile): return False
     vector_tiles={};raster_tiles={}; last_signature=None; overlay_memo={}
+    previous_overlay=None
     attempted=run.attempted_tiles; snap_changed=False; lower=None
     incumbent=optimistic=None; optimistic_bounds={}; relaxed=True; local_gap=None
     tolerance=settings.get('optimization_tolerance',10)
@@ -115,16 +116,26 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             last_signature=signature
             costs,pieces=await execute(matcher.cost_overlay,obs,pieces)
             solve_started=time.monotonic()
-            if costs:
+            same_overlay=(previous_overlay is not None and
+                          previous_overlay.times==costs and previous_overlay.pieces==pieces)
+            if same_overlay:
+                # A new tile can change the proof without changing any nominal
+                # traversal or snap cost. Keep the exact nominal solution and
+                # its progress, but revalidate both bounds below.
+                _LOG.debug('TRAFFIC reuse unchanged nominal cost model')
+            elif costs:
                 try:
                     if solve_kwargs.get('fixed_progress') is not None: solve_kwargs['fixed_progress'].clear()
                     overlay=await execute(CostOverlay,profile,costs,pieces)
+                    previous_overlay=overlay
                     result,bounds=await execute(partial(solve_profiles,**solve_kwargs,overlay=overlay,traffic_sources=sources))
                     if result is None and full_snap_coverage:
                         result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},overlay=overlay,traffic_sources=sources))
                 except SnapError:
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}
-            else: result,bounds=initial,initial_bounds;restore_progress()
+            else:
+                previous_overlay=None
+                result,bounds=initial,initial_bounds;restore_progress()
             if obs and result is not None:
                 incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
                 if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')

@@ -370,3 +370,23 @@ class SharedOSMTests(unittest.TestCase):
             self.assertIsNone(disk.read(a));self.assertIsNotNone(second.read(b))
             self.assertEqual(second.stats()['tile_cache_total'],1)
             second.release('second');disk.clear();self.assertIsNone(disk.read(b))
+
+
+class NominalReuseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unmonitored_tile_addition_does_not_repeat_nominal_solve(self):
+        from test_traffic_refresh import two_tiles,ClockClient
+        from test_traffic import Matcher,Tile,Run,route,solve_profiles
+        from unittest.mock import patch
+        args,a,b,fs=two_tiles()
+        initial,bounds=solve_profiles(**args)
+        matcher=Matcher(args['profiles']['car'])
+        client=ClockClient({('vector',b):()})
+        client.cache['vector',a]=Tile((fs[0],),300.,100.)
+        async def execute(fn,*args):return fn(*args)
+        with patch('tile_test.traffic.lazy.solve_profiles',wraps=solve_profiles) as nominal:
+            result,_,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),matcher,execute,args,initial,bounds,{0})
+            self.assertEqual(nominal.call_count,1)
+        self.assertEqual(client.calls,[('vector',b)])
+        self.assertIsNotNone(result)
+        self.assertTrue(meta['traffic_path_model_complete'])
+        self.assertGreater(result['travel_seconds'],initial['travel_seconds'])

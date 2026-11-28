@@ -360,11 +360,18 @@ class SharedOSMTests(unittest.TestCase):
         a=point_tile((48.,11.));b=(a[0],a[1]+1)
         with tempfile.TemporaryDirectory() as td:
             h=SimpleNamespace(data={},config=SimpleNamespace(path=lambda *p:str(Path(td,*p))))
-            disk=shared_tile_disk(h,{'endpoint':'a'})
-            second=shared_tile_disk(h,{'endpoint':'b'})
+            from tile_test.osm_sources import PUBLIC_ENDPOINTS
+            a_url,b_url=PUBLIC_ENDPOINTS
+            disk=shared_tile_disk(h,{'endpoint':a_url})
+            second=shared_tile_disk(h,{'endpoint':b_url})
             self.assertIs(disk,second)
-            self.assertIsNot(disk,shared_tile_disk(h,{'endpoint':'a','pbf_path':'bayern.pbf'}))
-            self.assertIs(shared_tile_disk(h,{'endpoint':'a','pbf_path':'bayern.pbf'}),shared_tile_disk(h,{'endpoint':'b','pbf_path':'./bayern.pbf'}))
+            self.assertIsNot(disk,shared_tile_disk(h,{'endpoint':a_url,'pbf_path':'bayern.pbf'}))
+            self.assertIs(shared_tile_disk(h,{'endpoint':a_url,'pbf_path':'bayern.pbf'}),shared_tile_disk(h,{'endpoint':b_url,'pbf_path':'./bayern.pbf'}))
+            custom=shared_tile_disk(h,{'endpoint':'https://private.invalid/api'})
+            self.assertIsNot(disk,custom)
+            self.assertIsNot(custom,shared_tile_disk(h,{'endpoint':'https://other.invalid/api'}))
+            self.assertIsNot(custom,shared_tile_disk(h,{'endpoint':'https://private.invalid/api','overpass_fallbacks':a_url}))
+            self.assertIs(custom,shared_tile_disk(h,{'endpoint':'https://private.invalid/api'}))
             disk.write(a,record(a));disk.write(b,record(b));disk.protect('first',{a});second.protect('second',{b})
             disk.clear_for('first')
             self.assertIsNone(disk.read(a));self.assertIsNotNone(second.read(b))

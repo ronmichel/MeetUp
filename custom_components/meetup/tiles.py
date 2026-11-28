@@ -363,13 +363,18 @@ class SharedTileDisk(TileDisk):
 
 
 def shared_tile_disk(hass,settings):
+    from .osm_sources import PUBLIC_ENDPOINTS, fallback_endpoints
     path=settings.get('pbf_path','')
-    # Isolate different local extracts, which may contain different snapshots
-    # for the same XYZ cell. All Overpass-only entries share one namespace.
+    endpoints=fallback_endpoints(settings['endpoint'],settings.get('overpass_fallbacks','auto'))
+    # Public providers expose the same OSM dataset. Custom/private sources
+    # can expose different maps; never let them contaminate a public scope.
+    # Hash the complete ordered pool without leaking endpoint credentials.
+    provider=('public' if all(e in PUBLIC_ENDPOINTS for e in endpoints)
+              else sha256(json.dumps(endpoints,separators=(',',':')).encode()).hexdigest())
     if path:
         source=os.path.normpath(path if os.path.isabs(path) else hass.config.path(path))
-        scope='pbf-'+sha256(source.encode()).hexdigest()[:24]
-    else:scope='overpass'
+        scope='pbf-'+sha256(json.dumps([source,provider],separators=(',',':')).encode()).hexdigest()[:32]
+    else:scope='overpass-'+provider
     root=hass.config.path('.storage','meetup.shared.tiles',scope)
     registry=hass.data.setdefault('meetup_osm_disks',{})
     if scope not in registry:

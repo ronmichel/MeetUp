@@ -96,3 +96,20 @@ class DynamicSourceTests(unittest.TestCase):
                 self.assertIn(2,c.gps_readiness()['gps_missing_sources'])
                 registry.async_get=lambda hass:SimpleNamespace(async_get=lambda entity:SimpleNamespace(platform='mobile_app'))
                 self.assertEqual(c.read_source('person.a',person)[0],east(100))
+
+
+class GreenPublicationTests(unittest.TestCase):
+    def test_nominal_and_upper_bound_consistent_in_both_publication_paths(self):
+        from test_tiles import get_coordinator
+        from tile_test.proximity import Groups
+        mod=get_coordinator()
+        groups=Groups(((48.,11.),(48.1,11.)),(5.,0.),((0,2),(1,)),10.)
+        result={'traffic_green_nominal_individual_seconds':[80.,0.], 'traffic_green_upper_individual_seconds':[100.,0.]}
+        for expanded in (False,True):
+            data={'lower_bound_seconds':90.,'upper_bound_seconds':100.}
+            mod.apply_green_eta(data,result,groups,expanded=expanded)
+            self.assertEqual(data['individual_seconds'],[80.,0.,80.] if expanded else [80.,0.])
+            self.assertEqual(data['travel_seconds'],80.)
+            self.assertEqual(data['lower_bound_seconds'],80.)
+            self.assertEqual(data['upper_bound_seconds'],100.)
+            self.assertEqual(data['optimality_gap_seconds'],20.)

@@ -428,6 +428,24 @@ def hide_static_traffic_result(out):
         out.pop(key,None)
 
 
+def apply_green_eta(data, result, groups, *, expanded=False):
+    """Display the nominal ETA without changing the feasible upper witness.
+
+    Keep individual times in the same source order as the caller. Bounds
+    are always expressed in seconds; publication rounds them outward.
+    """
+    nominal=list(result['traffic_green_nominal_individual_seconds'])
+    pessimistic=list(result['traffic_green_upper_individual_seconds'])
+    eta=max(nominal);upper=max(pessimistic)
+    lower=min(eta,data.get('lower_bound_seconds',eta))
+    data.update(individual_seconds=groups.expand(nominal) if expanded else nominal,
+                travel_seconds=eta,minutes=round(eta/60,2),optimal_travel_seconds=eta,
+                lower_bound_seconds=lower,upper_bound_seconds=upper,
+                optimality_gap_seconds=max(0.,upper-lower),
+                traffic_green_nominal_individual_seconds=groups.expand(nominal),
+                traffic_green_upper_individual_seconds=groups.expand(pessimistic))
+
+
 def publication_data(data):
     """Round display-only diagnostics, leaving decisions and schedule raw.
 
@@ -1731,10 +1749,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data['reason']='Traffic snapshot route; search continuing'
             data['uncertainty_method']='not_evaluated'
             if 'traffic_green_nominal_individual_seconds' in result:
-                nominal=result['traffic_green_nominal_individual_seconds']
-                data.update(individual_seconds=groups.expand(nominal),travel_seconds=max(nominal),minutes=round(max(nominal)/60,2))
-                data['traffic_green_nominal_individual_seconds']=groups.expand(nominal)
-                data['traffic_green_upper_individual_seconds']=groups.expand(result['traffic_green_upper_individual_seconds'])
+                apply_green_eta(data,result,groups,expanded=True)
         data['individual_minutes']=[round(v/60,2) for v in data['individual_seconds']]
         # Keep all route entities consistent; absolute timestamps still
         # belong to the final revalidated schedule only.

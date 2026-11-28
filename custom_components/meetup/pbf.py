@@ -22,8 +22,8 @@ from .tiles import validate_raw, stamp
 from .osm_sources import NODE_TAGS as SOURCE_NODE_TAGS, EXCEPTION_TAGS, RESTRICTIONS, rounded_bbox
 
 _LOGGER = logging.getLogger(__name__)
-INDEX_SCHEMA = 2
-SOURCE_IDENTITY_SCHEMA = 1
+INDEX_SCHEMA = 3
+SOURCE_IDENTITY_SCHEMA = 2
 _LOCKS=WeakValueDictionary()
 _LOCKS_GUARD=Lock()
 
@@ -316,8 +316,11 @@ def build_index(path,target,version):
                 else:
                     lats,lons=zip(*coords)
                     bbox=(ident,min(lats),max(lats),min(lons),max(lons))
+                    # A missing reference may be anywhere, even outside the
+                    # known nodes' bounding box. Do not certify any cell from
+                    # an incomplete extract (or an unsupported dateline way).
                     if len(coords)!=len(refs) or max(lons)-min(lons)>180:
-                        bad.append(bbox if max(lons)-min(lons)<=180 else (ident,-90.,90.,-180.,180.));incomplete+=1
+                        bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
                     else: good.append(bbox)
                 if len(good)+len(bad)>=4096:
                     db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good);good.clear()

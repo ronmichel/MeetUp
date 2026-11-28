@@ -65,14 +65,14 @@ class CompactIndex(unittest.TestCase):
             self.assertNotIn(501,got)
             self.assertEqual(pbf.unpack_refs(pbf.pack_refs([123456789012,5,5,99999999999,1])),[123456789012,5,5,99999999999,1])
 
-    def test_incomplete_way_is_spatially_isolated(self):
+    def test_incomplete_way_cannot_certify_unknown_extent(self):
         a=(47.95,56.36);b=(48.2,56.6)
         box_a=tile_bbox(point_tile(a));box_b=tile_bbox(point_tile(b))
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'region.osm.pbf';write_fixture(path,[(1,*a,{}),(2,*b,{}),(3,b[0]+.0001,b[1],{})],[(10,[1,999],{'highway':'path'}),(11,[2,3],{'highway':'footway'})])
             provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
-            self.assertTrue(provider.prepare());self.assertEqual(provider.coverage_mask([box_a,box_b]),[False,True])
-            self.assertIsNone(provider.tile(box_a,100000,False));self.assertIsNotNone(provider.tile(box_b,100000,False))
+            self.assertTrue(provider.prepare());self.assertEqual(provider.coverage_mask([box_a,box_b]),[False,False])
+            self.assertIsNone(provider.tile(box_a,100000,False));self.assertIsNone(provider.tile(box_b,100000,False))
             with sqlite3.connect(provider.index) as db:self.assertEqual(db.execute('SELECT count(*) FROM incomplete_space').fetchone()[0],1)
 
     def test_geojson_multipolygon_and_hole(self):

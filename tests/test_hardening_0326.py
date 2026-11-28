@@ -283,3 +283,20 @@ class IncrementalTrafficTests(unittest.TestCase):
         got=m.observations(replaced,{},memo)
         self.assertIsNone(memo['incremental_edges'])
         self.assertEqual(got,Matcher(profile).observations(replaced,{}))
+
+
+class TrafficMemoryTests(unittest.TestCase):
+    def test_shared_cache_eviction_is_byte_limited_and_keeps_pin_alive(self):
+        from test_traffic import Client,Tile,Run,BASE,xyz
+        from test_tiles import FakeStore
+        from unittest.mock import patch
+        z,x,y=xyz(BASE);a=(z,x,y);b=(z,x+1,y)
+        c=Client(None,FakeStore(),'key',clock=lambda:10.)
+        t=Tile(bytes(1024),100.);other=Tile(bytes(1024),100.)
+        c.cache['raster',a]=t
+        run=Run.for_refresh(c,{})
+        c.cache['raster',b]=other
+        with patch('tile_test.traffic.client.MAX_CACHE_BYTES',1500): c.trim_cache()
+        self.assertNotIn(('raster',a),c.cache)
+        self.assertIs(run.snapshot['raster',a],t)
+        self.assertIn(('raster',b),c.cache)

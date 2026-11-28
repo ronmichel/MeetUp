@@ -338,7 +338,7 @@ def build_index(path,target,version):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
-def extract_tile(db,box,version,timestamp,max_bytes):
+def extract_tile(db,box,version,timestamp,max_bytes,*,metrics=None):
     s,w,n,e=rounded_bbox(box)
     query='SELECT id FROM {} WHERE s<=? AND n>=? AND w<=? AND e>=?'
     args=(n,s,e,w)
@@ -381,6 +381,7 @@ def extract_tile(db,box,version,timestamp,max_bytes):
         el=decode_json(raw); charge(el); rels.append(el)
     raw={'osm3s':{'timestamp_osm_base':timestamp},'elements':ways+list(nodes.values())+rels}
     validate_raw(raw)
+    if metrics is not None: metrics["decoded_bytes"]=size
     return {'bbox':list(box),'timestamp':time.time(),'raw':raw,'source':'pbf','pbf_version':version}
 
 
@@ -559,9 +560,16 @@ class PBFProvider:
                 db.execute('BEGIN')
                 v,ts,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
                 if v!=version or schema!=INDEX_SCHEMA: return {}
+                remaining=max(max_bytes,64*1024*1024)
                 for box in boxes:
-                    try: result[box]=extract_tile(db,box,v,ts,max_bytes)
+                    if remaining<=0: break
+                    cap=min(max_bytes,remaining);metrics={}
+                    try:
+                        result[box]=extract_tile(db,box,v,ts,cap,metrics=metrics)
+                        remaining-=metrics['decoded_bytes']
                     except (ValueError,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
+                        if cap<max_bytes and str(exc)=='Local tile exceeds decoded response size limit':
+                            break  # defer, not a corrupt or oversized individual tile
                         self.note_tile_failure(box,version,epoch)
                         _LOGGER.warning('Local OSM PBF tile unavailable (%s); falling back to Overpass',type(exc).__name__)
             if self.probe()!=version:

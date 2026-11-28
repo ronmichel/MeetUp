@@ -10,10 +10,12 @@ import logging
 import re
 import time
 from math import isfinite
+from sys import getsizeof
 from aiohttp import ClientTimeout
 from .mvt import decode, MAX_BYTES
 
 _LOG=logging.getLogger(__name__)
+MAX_CACHE_BYTES=64*1024*1024
 ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure,part_of_two_way_road,left_hand_traffic,openlr)'
 
 
@@ -43,6 +45,13 @@ def ttl(headers, limit=300, now=None):
         return max(0.,min(limit,min(map(int,ages))-age))
     except (ValueError,TypeError,OverflowError): return 0.
 
+def payload_bytes(data):
+    """Conservative structural estimate, not process-wide RSS accounting."""
+    if isinstance(data,(bytes,bytearray)): return getsizeof(data)
+    return getsizeof(data)+sum(256+112*len(f.points)+len(f.category)*4+
+                               (len(f.openlr)*4 if f.openlr else 0) for f in data)
+
+
 @dataclass(frozen=True)
 class Tile:
     data: object
@@ -52,10 +61,14 @@ class Tile:
     # Weak matcher keys drop old graph generations automatically.
     derived: object = field(default_factory=WeakKeyDictionary, compare=False, repr=False)
     token: object = field(default_factory=object, compare=False, repr=False)
+    size_bytes: int | None = field(default=None,compare=False,repr=False)
+
+    def __post_init__(self):
+        if self.size_bytes is None: object.__setattr__(self,"size_bytes",payload_bytes(self.data))
 
     def limited(self, limit):
         expiry = self.expires if self.received is None else min(self.expires, self.received + limit)
-        return self if expiry == self.expires else Tile(self.data, expiry, self.received, self.derived, self.token)
+        return self if expiry == self.expires else Tile(self.data, expiry, self.received, self.derived, self.token,self.size_bytes)
 
 
 class Client:
@@ -77,13 +90,22 @@ class Client:
         key=(kind,tile); value=self.cache.get(key)
         if value and value.expires>self.clock():
             limited=value.limited(limit)
-            return limited if limited.expires>self.clock() else None
+            if limited.expires>self.clock():
+                self.cache.move_to_end(key)
+                return limited
+            return None
         if value: self.cache.pop(key,None)
         return None
 
     def purge(self):
         for k,v in list(self.cache.items()):
             if v.expires<=self.clock(): self.cache.pop(k,None)
+        self.trim_cache()
+
+    def trim_cache(self):
+        total=sum(t.size_bytes for t in self.cache.values())
+        while self.cache and (len(self.cache)>128 or total>MAX_CACHE_BYTES):
+            _,tile=self.cache.popitem(last=False);total-=tile.size_bytes
 
     def schedule_purge(self):
         if self._purge_handle: self._purge_handle.cancel();self._purge_handle=None
@@ -200,7 +222,7 @@ class Client:
                 self.lifetimes[kind]=.8*old+.2*lifetime
                 if entry.expires>self.clock():
                     self.cache[kind,tile]=entry
-                    while len(self.cache)>128: self.cache.popitem(last=False)
+                    self.trim_cache()
                     self.schedule_purge()
                 _LOG.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
                 limited=entry.limited(settings.get('traffic_ttl',300))

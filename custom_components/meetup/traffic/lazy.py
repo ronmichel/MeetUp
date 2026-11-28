@@ -19,6 +19,7 @@ class Run:
     iterations: int=0
     max_requests: int=20
     max_iterations: int=6
+    max_snapshot_bytes: int=128*1024*1024
     snapshot: dict=field(default_factory=dict)
     initialized: bool=False
     used_expiries: tuple=()
@@ -275,6 +276,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
                     run.requests+=1
                 if entry is not None:
+                    # Do not evict a pinned tile: that would change the cost
+                    # model mid-search. Defer further acquisition instead.
+                    if (kind,tile) not in run.snapshot and sum(t.size_bytes for t in run.snapshot.values())+entry.size_bytes>run.max_snapshot_bytes:
+                        blocked="refresh_limit";run.remaining=0.;break
                     run.snapshot.setdefault((kind,tile),entry);fetched+=1;break
                 blocked=status
                 if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit'): break

@@ -170,13 +170,16 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
 
 class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
     async def test_switch_entities_unavailable_and_calls_cannot_change_zone(self):
-        load_ui()
+        _,sensor,_=load_ui()
+        entity=types.ModuleType('tile_test.entity')
+        entity.MeetingEntity=sensor.MeetingEntity
         switch=types.ModuleType('homeassistant.components.switch')
         restore=types.ModuleType('homeassistant.helpers.restore_state')
         switch.SwitchEntity=type('SwitchEntity',(),{})
         restore.RestoreEntity=type('RestoreEntity',(),{})
         with patch.dict(sys.modules,{'homeassistant.components.switch':switch,
-                                     'homeassistant.helpers.restore_state':restore}):
+                                     'homeassistant.helpers.restore_state':restore,
+                                     'tile_test.entity':entity,'tile_test.sensor':sensor}):
             mod=importlib.import_module('tile_test.switch')
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[BASE,east(100),east(200)])

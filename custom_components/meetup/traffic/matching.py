@@ -448,12 +448,12 @@ class Matcher:
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue
             edge_tiles=self.edge_tiles(arc.edge)
             available=bool(edge_tiles) and edge_tiles.issubset(vectors.keys()|rasters.keys())
-            def ambiguity_upper():
-                # Fully evaluated vector domain only, no guessed closure or
-                # speed. Worst whole-edge rate bounds every traversed fraction.
-                if not edge_tiles or not edge_tiles.issubset(vectors): return inf
-                factor=max(1.,ambiguous.get(key,inf),max((f for _,_,f in intervals.get(key,())),default=1.))
-                return base*factor
+            ambiguity_upper=inf
+            if key in ambiguous and edge_tiles and edge_tiles.issubset(vectors):
+                # Fully evaluated vector domain only. Worst whole-edge rate
+                # bounds every traversed fraction without assigning a match.
+                factor=max(1.,ambiguous[key],max((f for _,_,f in intervals.get(key,())),default=1.))
+                ambiguity_upper=base*factor
             if key in intervals:
                 values=intervals[key];cuts=sorted({0.,1.,*(x for lo,hi,_ in values for x in (lo,hi))});segments=[];covered_ranges=[];gaps=[];conflict=key in ambiguous;covered=0.
                 for lo,hi in zip(cuts,cuts[1:]):
@@ -468,7 +468,7 @@ class Matcher:
                     else: fac=1.;gaps.append((lo,hi))
                     segments.append((lo,hi,base*fac))
                 if conflict and not any(rate==inf for _,_,rate in segments):
-                    obs[key]=Observation(base,base,ambiguity_upper(),'ambiguous');counts['ambiguous']+=1;continue
+                    obs[key]=Observation(base,base,ambiguity_upper,'ambiguous');counts['ambiguous']+=1;continue
                 total=sum((hi-lo)*rate for lo,hi,rate in segments)
                 # Absent observations use defined OSM costs only once all
                 # intersecting vector tiles have been evaluated without conflict.
@@ -500,7 +500,7 @@ class Matcher:
                 pieces[key]=tuple(segments)
                 counts[state]+=1;continue
             if key in ambiguous:
-                obs[key]=Observation(base,base,ambiguity_upper(),'ambiguous');counts['ambiguous']+=1;continue
+                obs[key]=Observation(base,base,ambiguity_upper,'ambiguous');counts['ambiguous']+=1;continue
             if available and edge_tiles.issubset(vectors):
                 obs[key]=Observation(base,base,base,'unmonitored');counts['unmonitored']+=1;continue
             if rasters and available and edge_tiles.issubset(rasters):

@@ -3306,7 +3306,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if any(self.physical_traffic()):
             expiry=getattr(self,'_traffic_expiry',None)
             due=expiry is not None and expiry<=time.monotonic()
-            self._traffic_pause=bool(not due and unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending',None))
+            self._traffic_pause=bool(not due and unchanged and same_speeds and not self.settings.get('traffic_refresh_stationary',False) and prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first') and prev.get('traffic_status') not in ('pending','unavailable','paused_or_cache_only',None))
             if due:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):

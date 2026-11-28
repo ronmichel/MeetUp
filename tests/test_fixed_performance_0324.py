@@ -206,6 +206,43 @@ class FixedProvisional(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(data['within_tolerance']);self.assertFalse(data['boundary_checked'])
             self.assertNotIn('meeting_timestamp',data)
 
+    async def test_traffic_progress_keeps_route_and_no_certification(self):
+        import time
+        from test_zone_sources import ZoneRuntime
+        from test_proximity import BASE as ORIGIN,east as e
+        from test_traffic import FakeClient,Feature,xyz
+        from tile_test.search import point_tile
+        with tempfile.TemporaryDirectory() as td:
+            pts=[e(100),e(300),e(400)]
+            c=ZoneRuntime().make(td,pts)
+            k=point_tile(ORIGIN)
+            road=raw([ORIGIN,e(1000)],[((1,2),{'maxspeed':'36'})])
+            c.tile_disk.write(k,fixtures.record(k,road['elements'],when=time.time()))
+            c.car_modes=[False,True,True];c.traffic_modes=[False,True,True]
+            c.settings['traffic_strategy']='vector'
+            c.traffic_client=FakeClient({('vector',xyz(ORIGIN)):(Feature((ORIGIN,e(1000)),'residential',.5,18.,False,True),)})
+            original=c.positions();acc=list(c.gps_accuracy)
+            _,groups=c.make_groups(original,acc,c.model_speeds())
+            c._routing_context=(groups,tuple(v/3.6 for v in c.model_speeds()))
+            c._refresh_input=(tuple(original),tuple(acc));c.last_points=original
+            c._mode_snapshot=c.requested_modes();c._traffic_snapshot=c.requested_traffic()
+            c._mode_generation=c._mode_generation_snapshot=0
+            result,_,_=await c.search_tiles(list(groups.points))
+            self.assertIsNotNone(result)
+            self.assertEqual(result['car_model'],'osm_traffic_estimate')
+            seen=[];c.async_update_listeners=lambda:seen.append(c.data)
+            c.data={'status':'initializing'}
+            self.assertTrue(c.publish_local_progress({**result,'within_tolerance':False},list(groups.points),c.active_records,1024,64))
+            data=seen[-1]
+            self.assertTrue(data['route_available']);self.assertTrue(data['search_pending'])
+            self.assertTrue(data['fixed_target'])
+            self.assertEqual((data['latitude'],data['longitude']),pts[0])
+            self.assertEqual(data['individual_seconds'][0],0.)
+            self.assertFalse(data['within_tolerance']);self.assertFalse(data['traffic_verified'])
+            self.assertFalse(data['traffic_joint_model_within_tolerance'])
+            self.assertNotIn('meeting_timestamp',data)
+            self.assertFalse(c.publish_local_progress(result,list(groups.points),c.active_records,1024,64))
+
     async def test_exact_activation_does_not_reuse_changed_raw_at_same_timestamp(self):
         import time
         from tile_test.search import point_tile

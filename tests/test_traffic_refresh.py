@@ -294,3 +294,46 @@ class HybridTTLTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(meta['traffic_path_vector_observed_seconds'],40.,places=1)
         self.assertAlmostEqual(sum(meta['traffic_path_m_by_state'].values()),400.,places=1)
         self.assertAlmostEqual(sum(meta['traffic_path_seconds_by_state'].values()),r['travel_seconds'],places=1)
+
+
+class AmbiguousIntervals(unittest.IsolatedAsyncioTestCase):
+    async def execute(self,fn,*args): return fn(*args)
+
+    async def test_finite_ambiguity_bounds_without_assigning_speed(self):
+        from tile_test.traffic.optimization import known_arc
+        a,b=BASE,east(BASE,300);c,d=(a[0]+.00006,a[1]),(b[0]+.00006,b[1])
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((3,4),{'maxspeed':'36'})]))
+        m=Matcher(pp['car']);tile=xyz(a)
+        middle=lambda p,q:((p[0]+q[0])/2,(p[1]+q[1])/2)
+        f=Feature((middle(a,c),middle(b,d)),'residential',.5,18.,False,True)
+        obs,_,_,_=m.observations({tile:Tile((f,),200.)},{})
+        for key in ((0,True),(1,True)):
+            value=obs[key];base=m.base_times[key]
+            self.assertEqual(value.state,'ambiguous')
+            self.assertEqual(value.lo,base);self.assertEqual(value.estimate,base)
+            self.assertAlmostEqual(value.hi,base*2)
+            self.assertFalse(value.covered);self.assertTrue(known_arc(value))
+        args=dict(profiles=pp,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=3)
+        initial,bounds=solve_profiles(**args)
+        client=ClockClient({('vector',tile):(f,)})
+        result,_,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),m,self.execute,args,initial,bounds,{0})
+        self.assertAlmostEqual(result['travel_seconds'],initial['travel_seconds']*2,places=5)
+        self.assertTrue(meta['traffic_ambiguity_upper_used'])
+        self.assertFalse(meta['traffic_verified'])
+        self.assertFalse(meta['traffic_model_complete'])
+        self.assertAlmostEqual(meta['traffic_local_lower_seconds'],initial['travel_seconds'],places=5)
+        self.assertAlmostEqual(sum(meta['traffic_path_seconds_by_state'].values()),result['travel_seconds'],places=1)
+
+    def test_missing_speed_or_ambiguous_closure_remains_unbounded(self):
+        from tile_test.traffic.optimization import known_arc
+        a,b=BASE,east(BASE,300);c,d=(a[0]+.00006,a[1]),(b[0]+.00006,b[1])
+        m=Matcher(profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{})]))['car']);tile=xyz(a)
+        middle=lambda p,q:((p[0]+q[0])/2,(p[1]+q[1])/2)
+        line=(middle(a,c),middle(b,d))
+        finite=Feature(line,'residential',.5,18.,False,True)
+        for uncertain in (Feature(line,'residential',None,None,False,True),Feature(line,'residential',0.,0.,True,True)):
+            obs,_,_,_=m.observations({tile:Tile((finite,uncertain),200.)},{})
+            for key in ((0,True),(1,True)):
+                value=obs[key]
+                self.assertEqual(value.state,'ambiguous');self.assertEqual(value.hi,math.inf)
+                self.assertFalse(known_arc(value));self.assertFalse(value.closed)

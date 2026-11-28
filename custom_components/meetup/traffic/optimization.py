@@ -14,7 +14,8 @@ from ..routing import SnapError, radius_snaps
 
 def known_arc(o):
     # A fully modeled closed arc can still have finite, usable portions.
-    return o.state in ('vector','vector_fallback','unmonitored','raster_green') and (isfinite(o.hi) or bool(o.closed))
+    return ((o.state in ('vector','vector_fallback','unmonitored','raster_green') and (isfinite(o.hi) or bool(o.closed)))
+            or (o.state=='ambiguous' and isfinite(o.hi)))
 
 
 def known_open(obs, profile, edge, fraction=None):
@@ -79,16 +80,18 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     green={k:o for k,o in obs.items() if o.state=='raster_green'}
     # A nominal result may use the optimistic endpoint of a green interval.
     # It is not an upper witness unless its actual traversals are exact.
-    uses_green=nominal is not None and any((j,f) in green for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
-    upper=nominal if not uses_green and witness(nominal,args,profile,obs,sources) else None
+    ambiguity={k:o for k,o in obs.items() if o.state=='ambiguous' and isfinite(o.hi)}
+    intervals={**green,**ambiguity}
+    uses_interval=nominal is not None and any((j,f) in intervals for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
+    upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources) else None
     if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
         return upper,nominal,nominal_bounds,False
     allowed={k for k,o in obs.items() if known_arc(o)}
     snaps_ready=known_snaps(nominal,profile,obs,sources)
     if upper is None and allowed and snaps_ready and not args.get('alternative'):
         try:
-            upper_costs={**costs,**{k:o.hi for k,o in green.items()}}
-            upper_pieces={k:v for k,v in pieces.items() if k not in green}
+            upper_costs={**costs,**{k:o.hi for k,o in intervals.items()}}
+            upper_pieces={k:v for k,v in pieces.items() if k not in intervals}
             # Mixed vector/green arcs must retain measured piecewise rates.
             # A whole-edge average would distort snaps and continuous minima.
             for k,o in green.items():

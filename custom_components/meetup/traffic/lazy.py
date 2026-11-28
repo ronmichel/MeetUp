@@ -338,6 +338,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
               traffic_snap_changed=snap_changed,traffic_estimated=True,
               traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
               traffic_partial_closure_arcs=sum(bool(o.closed) and sum(b-a for a,b in o.closed)<1.-1e-9 for o in obs.values()),
+              traffic_bounded_ambiguity_arcs=sum(o.state=='ambiguous' and o.hi<inf for o in obs.values()),
+              traffic_ambiguity_upper_used=bool(incumbent is not None and path_counts.get('ambiguous')),
               traffic_incumbent_seconds=incumbent['travel_seconds'] if incumbent is not None else None,
               traffic_local_gap_seconds=local_gap,traffic_snap_relaxed=relaxed if optimistic is not None else None,
               traffic_model_local_within_tolerance=bool(local_gap is not None and local_gap<=tolerance+1e-8))
@@ -372,7 +374,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 arc=next(v for v in profile.by_edge[j] if v.forward==f)
                 o=obs.get((j,f));state=o.state if o else 'unknown';fraction=abs(b-a)
                 lower_states[state]+=arc.length*fraction
-                if o is None or not known_arc(o) or o.state=='raster_green':
+                if o is None or not known_arc(o) or o.state in ('raster_green','ambiguous'):
                     issues.append(dict(source=i+1,way=arc.way,edge=j,forward=f,road=arc.road,state=state,
                                        metres=round(arc.length*fraction,1),fraction=round(fraction,5),
                                        whole_arc_lower_seconds=round(o.lo if o else arc.base_time_s,3),
@@ -398,6 +400,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 key=(j,forward);state=obs[key].state if key in obs else 'unknown'
                 lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
                 rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
+                if incumbent is not None and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
+                    rates=((0.,1.,obs[key].hi),)
                 seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))
                 for a,b in obs[key].raster_fill if key in obs else ():
                     raster_fill_m+=arc.length*max(0.,min(hi,b)-max(lo,a))

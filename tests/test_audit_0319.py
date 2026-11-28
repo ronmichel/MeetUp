@@ -183,7 +183,8 @@ class ExpertFields(unittest.TestCase):
         flow,_,_=load_ui()
         fields={'pbf_path','pbf_index_dir','overpass_fallbacks','traffic_api_key'}
         values=flow.flatten({'expert':{'pbf_path':'  ','daily_requests':24}})
-        self.assertTrue(all(values[k]=='' for k in fields))
+        self.assertTrue(all(values[k]=='' for k in fields-{'overpass_fallbacks'}))
+        self.assertEqual(values['overpass_fallbacks'],'auto')
         self.assertEqual(flow.flatten({'overpass_fallbacks':'auto'})['overpass_fallbacks'],'auto')
         source=Path(flow.__file__).read_text()
         calls=[n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)

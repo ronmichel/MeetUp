@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.22 supports 2, 3 or 4 people.
+The integration domain is `meetup`. Version 0.3.23 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,20 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Retry and sensitivity hardening (0.3.23)
+
+Static mixed GPS sensitivity uses a shared eligibility check, so a skipped
+large-map or invalid-accuracy estimate never schedules a pointless retry.
+Identical scenario tuples reuse their solved costs, while logical scenario
+counts remain unchanged. A running PBF index build no longer causes repeated
+unchanged blocked searches; completion, failed builds and changed inputs
+still allow a new evaluation. A superseded mode aborts before the GPS retry.
+Held-point results are not cached across mode changes. Intermediate static
+car routes show unknown sensitivity until evaluated. Omitted fallback fields
+preserve the saved choice (automatic for new configurations); enter `off`
+or explicitly submit an empty value to disable fallback. All-zone configurations
+remain valid, with distinct fixed targets reported as conflicts.
 
 ## Fixed zone sources (0.3.21–0.3.22)
 

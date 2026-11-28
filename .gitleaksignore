@@ -2,3 +2,5 @@
 # These lines clear the internal GPS uncertainty cache; neither is a credential.
 93618890873126fc05c755824923da44e52d241e:tests/test_proximity.py:generic-api-key:83
 93618890873126fc05c755824923da44e52d241e:custom_components/meetup/coordinator.py:generic-api-key:2012
+# Verified false positive: regression fixture resets uncertainty cache to None.
+992b54fd5304fe4a76ecf0e57556513ec45b52e3:tests/test_audit_0323.py:generic-api-key:126

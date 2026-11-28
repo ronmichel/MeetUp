@@ -71,17 +71,22 @@ def excluded_trackers(hass):
     return sorted(outputs)
 
 
-def flatten(data):
+def flatten(data, *, previous=None):
     """Sections change only the form payload, never storage format."""
     values = dict(data)
     expert = values.pop('expert', None)
     if isinstance(expert, dict):
         values.update({k: v for k, v in expert.items() if k in EXPERT})
-        for key in ('pbf_path','pbf_index_dir','overpass_fallbacks','traffic_api_key'):
+        for key in ('pbf_path','pbf_index_dir','traffic_api_key'):
             values[key]=expert.get(key,'')
+    # An omitted optional field in a collapsed section is not a request to
+    # disable the automatic failover. Preserve the previous choice on edits.
+    if isinstance(expert,dict) or previous is not None:
+        values.setdefault('overpass_fallbacks',(previous or {}).get('overpass_fallbacks','auto'))
     for key in ('name', 'endpoint', 'traffic_api_key', 'pbf_path', 'pbf_index_dir', 'overpass_fallbacks'):
         if isinstance(values.get(key), str):
             values[key] = values[key].strip()
+    if values.get('overpass_fallbacks')=='off': values['overpass_fallbacks']=''
     return values
 
 
@@ -116,7 +121,7 @@ def schema(values, count, excluded=(), errors=None, *, include_sources=True):
     fields[vol.Required('endpoint', default=values.get('endpoint', DEFAULTS['endpoint']))] = str
     expert[vol.Optional('pbf_path', description={'suggested_value':values.get('pbf_path','')})] = str
     expert[vol.Optional('pbf_index_dir', description={'suggested_value':values.get('pbf_index_dir','')})] = str
-    expert[vol.Optional('overpass_fallbacks', description={'suggested_value':values.get('overpass_fallbacks','auto')})] = str
+    expert[vol.Optional('overpass_fallbacks', description={'suggested_value':values.get('overpass_fallbacks','auto') or 'off'})] = str
     expert[vol.Optional('traffic_api_key', description={'suggested_value':values.get('traffic_api_key','')})] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
     expert[vol.Required('traffic_strategy', default=values.get('traffic_strategy','hybrid'))] = selector.SelectSelector(selector.SelectSelectorConfig(options=['raster_first','hybrid','vector','raster'],mode=selector.SelectSelectorMode.DROPDOWN,translation_key='traffic_strategy'))
     expert[vol.Required('traffic_refresh_stationary', default=values.get('traffic_refresh_stationary',False))] = bool
@@ -258,7 +263,7 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
         if user_input is None:
             values={**self._existing,**self._sources}
         else:
-            values={**flatten(user_input),**self._sources}
+            values={**flatten(user_input,previous=self._existing),**self._sources}
         errors={}
         if user_input is not None:
             if any(key in user_input for key in (*self._sources,'name','person_count')):

@@ -3147,7 +3147,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     graph_changed=cached_matcher is None or cached_matcher.profile is not profiles['car'] or cached_matcher.zoom!=self.settings.get('traffic_zoom',13)
                     if graph_changed:
                         previous_matcher=cached_matcher
-                        cached_matcher=await self.hass.async_add_executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13),previous_matcher)
+                        cached_matcher=await self.hass.async_add_executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13),previous_matcher,self.settings.get('traffic_geometry_cache_mib',32))
                         if previous_matcher is not None:
                             await self.hass.async_add_executor_job(cached_matcher.transfer_vector_cache,
                                                                    previous_matcher,self._traffic_run.snapshot)

@@ -47,7 +47,7 @@ def main():
         hits,misses=matcher.geometry_hits,matcher.geometry_misses
         start=perf_counter();actual=matcher.observations(new_entries,{});refresh_cached.append(perf_counter()-start)
         assert actual==reference and actual!=expected
-        assert matcher.geometry_hits-hits==sum(map(len,tiles.values()))
+        assert matcher.geometry_hits-hits==sum(len(f.points)-1 for v in tiles.values() for f in v)
         assert matcher.geometry_misses==misses
     print('Synthetic OSM edges:',len(matcher.profile.graph.edges))
     print('Traffic features:',sum(map(len,tiles.values())))

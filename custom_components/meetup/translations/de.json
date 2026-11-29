@@ -55,7 +55,8 @@
               "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; !clear = aus)",
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
-              "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
+              "pbf_max_area": "Maximale lokale Suchfläche (PBF)",
+              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)"
             }
           }
         }
@@ -121,7 +122,8 @@
               "pbf_path": "Lokale OSM-PBF-Datei (relativ zu /config oder absolut; !clear = aus)",
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
-              "pbf_max_area": "Maximale lokale Suchfläche (PBF)"
+              "pbf_max_area": "Maximale lokale Suchfläche (PBF)",
+              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)"
             }
           }
         },

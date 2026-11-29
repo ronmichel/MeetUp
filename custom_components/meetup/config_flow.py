@@ -32,10 +32,11 @@ NUMBER_FIELDS = (
     ('traffic_reset_day', 1, 28, int, None),
     ('traffic_ttl', 60, 300, int, 's'),
     ('traffic_zoom', 12, 14, int, None),
+    ('traffic_geometry_cache_mib', 0, 128, int, 'MiB'),
 )
 EXPERT = frozenset({'max_snap', 'max_area', 'pbf_max_area', 'cache_days', 'max_gps_age_seconds',
                     'daily_requests', 'daily_mib', 'max_response_mib', 'cache_max_mib', 'pbf_path', 'pbf_index_dir', 'overpass_fallbacks',
-                    'traffic_vector_limit','traffic_raster_limit','traffic_reset_day','traffic_ttl','traffic_zoom','traffic_strategy','traffic_api_key','traffic_refresh_stationary'})
+                    'traffic_vector_limit','traffic_raster_limit','traffic_reset_day','traffic_ttl','traffic_zoom','traffic_geometry_cache_mib','traffic_strategy','traffic_api_key','traffic_refresh_stationary'})
 
 
 def number_fields(count):

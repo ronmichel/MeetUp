@@ -3,6 +3,7 @@ import logging
 from itertools import combinations
 from math import asin, atan2, ceil, cos, degrees, isfinite, radians, sin
 from .routing import R, distance, solve, nearest, travel_speeds, fixed_scenario_costs
+from .cancellation import check_cancelled, SearchSuperseded
 
 _LOGGER=logging.getLogger(__name__)
 _SCENARIO_LOGGER=logging.getLogger(__name__ + ".scenarios")
@@ -71,7 +72,8 @@ def empty_estimate(accuracy, *, fixed=False):
           'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_status':'unknown'}
 
 
-def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
+def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, cancel=None):
+    check_cancelled(cancel)
     speeds = travel_speeds(points, speeds)
     if len(accuracy) != len(points):
         raise ValueError('Scenario accuracy count mismatch')
@@ -109,6 +111,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
     # clearance alone is not an inside/outside predicate for all callers.
     invalid = set()
     for p in unique:
+        check_cancelled(cancel)
         if not coverage.contains(p) or clearances[p] <= 0:
             invalid.add(p)
             continue
@@ -123,11 +126,14 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap):
         base.update(uncertainty_status='incomplete_scenarios',
                     uncertainty_failed_scenarios=sum(any(tuple(p) in invalid for p in q) for q in cases))
         return base
-    fixed_results = fixed_scenario_costs(graph, cases, speeds, max_snap) if fixed else None
+    kw={'cancel':cancel} if cancel is not None else {}
+    fixed_results = fixed_scenario_costs(graph, cases, speeds, max_snap,**kw) if fixed else None
     for q in cases:
+        check_cancelled(cancel)
         count+=1
         try:
-            r = next(fixed_results) if fixed else solve(graph,q,max_snap,preferred=point,evaluate_preferred=True,trace=False,speeds=speeds)
+            r = next(fixed_results) if fixed else solve(graph,q,max_snap,preferred=point,evaluate_preferred=True,trace=False,speeds=speeds,**kw)
+        except SearchSuperseded: raise
         except ValueError as exc:
             failures+=1
             _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d failed: %s',count,exc)
@@ -187,7 +193,8 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None):
+    check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
     if base['uncertainty_status']!='unknown': return base
@@ -206,11 +213,13 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     temporal=optimal_temporal=0.;lo=hi=ref
     seen={}
     for q in cases:
+        check_cancelled(cancel)
         key=tuple(map(tuple,q))
         if key not in seen:
             try:
                 result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
-                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'))
+                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}))
+            except SearchSuperseded: raise
             except ValueError: result=None
             seen[key]=result
         result=seen[key]

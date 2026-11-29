@@ -373,14 +373,16 @@ def preserve_way_prefix(raw, old_ways):
             + [el for el in ways.values() if el['id'] not in old_ids]}
 
 
-def from_osm(raw, previous=None, incremental=False):
+def from_osm(raw, previous=None, incremental=False, *, cancel=None):
+    check_cancelled(cancel)
     started=time.monotonic()
     _LOGGER.debug("GRAPH begin: elements=%d", len(raw["elements"]))
     nodes={}
     barriers=set()
     ways=[]
     node_records={}
-    for el in raw['elements']:
+    for i,el in enumerate(raw['elements']):
+        if i&255==0: check_cancelled(cancel)
         if el['type']=='node':
             nodes[el['id']]=(el['lat'],el['lon'])
             if incremental: node_records[el['id']]=el
@@ -425,6 +427,7 @@ def from_osm(raw, previous=None, incremental=False):
             for (node,_),virtual in barrier_terminals.items(): nodes[virtual]=nodes[node]
             ways=ways[len(old_ways):]
     for way in ways:
+        check_cancelled(cancel)
         t=way.get('tags',{})
         if not way_allowed(way):
             stats["rejected_ways"]+=1
@@ -435,7 +438,8 @@ def from_osm(raw, previous=None, incremental=False):
         if not (fwd or back):
             stats["no_direction"]+=1
             continue
-        for u,v in zip(way.get('nodes',[]),way.get('nodes',[])[1:]):
+        for i,(u,v) in enumerate(zip(way.get('nodes',[]),way.get('nodes',[])[1:])):
+            if i&255==0: check_cancelled(cancel)
             if u==v:
                 stats["duplicate_node_segments"]+=1
                 continue
@@ -470,7 +474,8 @@ def from_osm(raw, previous=None, incremental=False):
                     edges[j]=Edge(u,v,e.length,f,b)
     else:
         unique = {}
-        for edge in edges:
+        for i,edge in enumerate(edges):
+            if i&255==0: check_cancelled(cancel)
             u, v = sorted((edge.u, edge.v))
             forward, backward = (edge.forward, edge.backward) if edge.u == u else (edge.backward, edge.forward)
             old = unique.get((u, v))
@@ -481,7 +486,7 @@ def from_osm(raw, previous=None, incremental=False):
     from .connector import ConnectorGuard
     graph.connector_guard=ConnectorGuard(raw,'walking',coords=nodes,
         previous=getattr(previous,'connector_guard',None) if delta else None,
-        old_nodes=old_nodes if delta else None,new_ways=ways if delta else None)
+        old_nodes=old_nodes if delta else None,new_ways=ways if delta else None,cancel=cancel)
     if incremental:
         complete=not stats['missing_node_segments']
         graph._osm_build_state=(node_records,all_ways,barrier_terminals,next_virtual,complete)
@@ -491,6 +496,7 @@ def from_osm(raw, previous=None, incremental=False):
             graph._osm_parent_token=getattr(previous,'_osm_token',None)
             graph._osm_append_only=(graph.edges[:len(previous.edges)]==previous.edges)
         _LOGGER.debug('GRAPH incremental: previous_edges=%d new_ways=%d',len(previous.edges),len(ways))
+    check_cancelled(cancel)
     return graph
 
 
@@ -814,7 +820,7 @@ def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=Non
             'individual_seconds': times, 'distance_m': max(lengths),
             'individual_m': lengths, 'snap_m': offsets, 'settled': len(settled)}
 
-def fixed_scenario_costs(graph, cases, speeds, max_snap=100):
+def fixed_scenario_costs(graph, cases, speeds, max_snap=100, *, cancel=None):
     """Yield fixed-target scenario results in original order.
 
     For each distinct anchor, split the graph at all queried mobile points
@@ -839,12 +845,13 @@ def fixed_scenario_costs(graph, cases, speeds, max_snap=100):
             (tuple(p), None) for i, p in enumerate(q) if i != anchor)
     answers = {}
     for q in cases:
+        check_cancelled(cancel)
         target = tuple(q[anchor])
         if target not in answers:
             points = list(batches[target])
             view, starts, offsets = snap(graph, points, max_snap, trace=False)
             wanted = set(starts[1:])
-            settled = reverse_distances(view, starts[0], wanted)
+            settled = reverse_distances(view, starts[0], wanted, cancel) if cancel is not None else reverse_distances(view, starts[0], wanted)
             answers[target] = {p: (0. if i == 0 else settled.get(node, inf)
                                    + offsets[i] + offsets[0], offsets[i])
                                for i, (p, node) in enumerate(zip(points, starts))}

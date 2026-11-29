@@ -219,3 +219,16 @@ class SourceShutdownTests(unittest.IsolatedAsyncioTestCase):
             await c.async_stop_sources()
             self.assertEqual(c._http_generation,generation)
             self.assertEqual(calls,[1])
+
+class BuildCancellationTests(unittest.TestCase):
+    def test_graph_builds_and_sensitivity_cancel_before_work(self):
+        from tile_test.routing import from_osm
+        from tile_test.driving import driving_profile
+        from tile_test.uncertainty import estimate, estimate_mixed
+        from tile_test.cancellation import SearchSuperseded
+        cancel=lambda:True
+        for fn,args in ((from_osm,({'elements':[]},)),(driving_profile,({'elements':[]},)),
+                        (estimate,(None,None,None,None,None,None,None)),
+                        (estimate_mixed,(None,None,None,None,None,None,None,None))):
+            with self.subTest(fn=fn.__name__),self.assertRaises(SearchSuperseded):
+                fn(*args,cancel=cancel)

@@ -9,7 +9,7 @@ from email.utils import parsedate_to_datetime
 from math import isfinite, ceil, floor, inf
 from functools import partial
 from threading import Event
-from .cancellation import SearchSuperseded
+from .cancellation import SearchSuperseded, check_cancelled
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
@@ -1509,12 +1509,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return 'car' in modes and 'walking' not in modes
 
     @staticmethod
-    def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None, *, car_only=False):
+    def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None, *, car_only=False, cancel=None):
+        check_cancelled(cancel)
         started=time.monotonic()
         previous=previous or {}
         shared_state=getattr(graph,'_osm_build_state',None) if incremental and not car_only else None
-        profiles={'car':driving_profile(raw,previous.get('car'),incremental,shared_state=shared_state)}
+        profiles={'car':driving_profile(raw,previous.get('car'),incremental,shared_state=shared_state,cancel=cancel)}
         if not car_only: profiles['walking']=walking_profile(graph,previous.get('walking'))
+        check_cancelled(cancel)
         built=time.monotonic()
         nodes={}
         for profile in profiles.values(): nodes.update(profile.graph.nodes)
@@ -1528,10 +1530,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         _LOGGER.debug('PROFILES build elapsed=%.3fs open_index=%.3fs car_edges=%d incremental=%s car_only=%s',
                       built-started,time.monotonic()-built,len(profiles['car'].graph.edges),
                       getattr(profiles['car'],'_incremental',False),car_only)
+        check_cancelled(cancel)
         return profiles,index
 
     async def activate(self, records):
         """Build an exact sparse-union graph, never a fictitious rectangle."""
+        cancel=self.search_cancel_probe()
+        check_cancelled(cancel)
         coverage = TileCoverage(frozenset(records))
         signature = [[*k, records[k]['timestamp']] for k in sorted(records)]
         car_only=self.car_only_graph()
@@ -1568,6 +1573,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if builder is None: builder=self._merge_builder=MergeBuilder()
             merge=partial(builder.merge,records,coverage.bbox,self.settings['endpoint'],cold_merge=merge_records)
             cache=await self.hass.async_add_executor_job(merge)
+        check_cancelled(cancel)
         merged=time.monotonic()
         # Source labels alone do not establish append safety. Require clean
         # old/new maps and retained cells, then compare exact OSM records.
@@ -1595,10 +1601,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 profiles_cache=(graph,profiles,index)
             self.log('GRAPH prepared disk snapshot restored kind=%s',desired)
         else:
-            graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental))
+            graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental,cancel=cancel))
             walked=time.monotonic()
             if 'car' in self.physical_modes():
-                profiles,index=await self.hass.async_add_executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only))
+                profiles,index=await self.hass.async_add_executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only,cancel=cancel))
                 if car_only: graph=profiles['car'].graph
                 profiles_cache=(graph,profiles,index)
         perf=getattr(self,'_search_perf',None)
@@ -1608,6 +1614,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             perf['walking_incremental_builds']+=int(hasattr(graph,'_osm_parent_token'))
             perf['car_incremental_builds']+=int(bool(profiles_cache and getattr(profiles_cache[1]['car'],'_incremental',False)))
         self.log('GRAPH activation merge=%.3fs walking=%.3fs profiles=%.3fs',merged-started,walked-merged,time.monotonic()-walked)
+        check_cancelled(cancel)
         # Commit only after all required operations succeeded.
         # TileDisk owns durable raw data. The active snapshot only needs
         # source metadata and identifiers after constructing the graph.
@@ -3100,7 +3107,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         cached=getattr(self,'_profiles_cache',None)
         car_only=self.car_only_graph()
         if cached is None or cached[0] is not self.graph or (not car_only and 'walking' not in cached[1]):
+            cancel=self.search_cancel_probe()
             def build():
+                check_cancelled(cancel)
                 disk=getattr(self,'prepared_disk',None)
                 if car_only and disk is not None and not self.map_conflicting():
                     restored=disk.load(self.active_records,'car')
@@ -3110,7 +3119,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
                 state=getattr(self.graph,'_osm_build_state',None)
                 if state: raw=preserve_way_prefix(raw,state[1])
-                return self.build_profiles(raw,self.graph,coverage,None,bool(state),car_only=car_only)
+                return self.build_profiles(raw,self.graph,coverage,None,bool(state),car_only=car_only,cancel=cancel)
             profiles,index=await self.hass.async_add_executor_job(build)
             self._profiles_cache=(self.graph,profiles,index)
         else:
@@ -3418,7 +3427,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(estimate_mixed,profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe()),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+            except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')
                 data.update(uncertainty_status='error',uncertainty_method='gps_mixed_static_scenarios')
@@ -3457,7 +3467,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         started=time.monotonic()
         self.log('UNCERTAINTY begin: accuracy_m=%r',accuracy)
         try:
-            data=await self.hass.async_add_executor_job(estimate,self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
+            data=await self.hass.async_add_executor_job(partial(estimate,cancel=self.search_cancel_probe()),self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
+        except SearchSuperseded: raise
         except Exception:
             _LOGGER.exception('GPS uncertainty calculation failed; keeping valid nominal result')
             data=empty_estimate(accuracy, fixed=0 in speeds)

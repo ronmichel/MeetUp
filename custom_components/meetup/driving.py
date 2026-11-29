@@ -202,11 +202,13 @@ def walking_profile(graph, previous=None):
     return profile
 
 
-def driving_profile(raw, previous=None, incremental=False, *, shared_state=None):
+def driving_profile(raw, previous=None, incremental=False, *, shared_state=None, cancel=None):
+    check_cancelled(cancel)
     nodes={e['id']:(e['lat'],e['lon']) for e in raw['elements'] if e['type']=='node'}
     blocked={e['id'] for e in raw['elements'] if e['type']=='node' and car_blocked(e.get('tags',{}))}
     rules=defaultdict(list); excluded=set(); unsupported=0
-    for el in raw['elements']:
+    for i,el in enumerate(raw['elements']):
+        if i&255==0: check_cancelled(cancel)
         if el['type']!='relation': continue
         t=el.get('tags',{}); members=el.get('members',[])
         if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:vehicle') or any(x.strip() in ('motorcar','motor_vehicle','vehicle') for x in t.get('except','').split(';')): continue
@@ -246,6 +248,7 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
             stops=set(previous.stops); used=set(previous.graph.nodes); eligible=set(previous.target_edges)
     complete=True
     for el in all_ways[len(state[1]) if delta else 0:]:
+        check_cancelled(cancel)
         if el['id'] in excluded: continue
         t=el.get('tags',{})
         if not car_allowed(t): continue
@@ -254,7 +257,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
         forward_cost=3.6/speed_kmh(t,'forward') if f else 0.
         backward_cost=3.6/speed_kmh(t,'backward') if b else 0.
         can_stop=stop_allowed(t)
-        for u,v in zip(el['nodes'],el['nodes'][1:]):
+        for i,(u,v) in enumerate(zip(el['nodes'],el['nodes'][1:])):
+            if i&255==0: check_cancelled(cancel)
             if u not in nodes or v not in nodes:
                 complete=False; continue
             if u==v or u in blocked or v in blocked: continue
@@ -269,7 +273,7 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
     from .connector import ConnectorGuard
     profile.graph.connector_guard=ConnectorGuard(raw,'car',coords=nodes,
         previous=getattr(previous.graph,'connector_guard',None) if delta else None,
-        old_nodes=old_nodes if delta else None,new_ways=all_ways[len(old_ways):] if delta else None)
+        old_nodes=old_nodes if delta else None,new_ways=all_ways[len(old_ways):] if delta else None,cancel=cancel)
     profile.target_edges=frozenset(eligible)
     if incremental:
         profile._osm_build_state=(node_records,all_ways,frozenset(excluded),complete)
@@ -277,6 +281,7 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None)
         profile.graph.reuse_geometry(previous.graph)
         reuse_profile_indexes(profile,previous,start,arc_start)
         profile._incremental=True
+    check_cancelled(cancel)
     return profile
 
 

@@ -26,7 +26,9 @@ def obstacle_signature(el):
 
 
 class ConnectorGuard:
-    def __init__(self, raw, mode, *, coords=None, previous=None, old_nodes=None, new_ways=None):
+    def __init__(self, raw, mode, *, coords=None, previous=None, old_nodes=None, new_ways=None, cancel=None):
+        from .cancellation import check_cancelled
+        check_cancelled(cancel)
         from .routing import Graph, Edge, distance, blocked
         if mode == 'car':
             from .driving import car_blocked
@@ -45,7 +47,8 @@ class ConnectorGuard:
         else:
             edges=[]; kinds=[]; used=set(); elements=raw['elements']
         self.complete=True
-        for el in elements:
+        for i,el in enumerate(elements):
+            if i&255==0: check_cancelled(cancel)
             tags=el.get('tags',{})
             if el['type']=='node' and node_blocked(tags):
                 u=el['id']; edges.append(Edge(u,u,0.)); kinds.append('point'); used.add(u)
@@ -56,6 +59,7 @@ class ConnectorGuard:
                         self.complete=False; continue
                     if u!=v:
                         edges.append(Edge(u,v,distance(coords[u],coords[v]))); kinds.append(kind); used.update((u,v))
+        check_cancelled(cancel)
         self.graph=Graph({u:coords[u] for u in used},edges)
         if append: self.graph.reuse_geometry(previous.graph)
         self.kinds=tuple(kinds); self.mode=mode

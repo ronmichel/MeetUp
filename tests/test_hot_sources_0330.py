@@ -82,8 +82,7 @@ class HotSourceRuntime(unittest.IsolatedAsyncioTestCase):
             def subscribe(hass,ids,callback):
                 subscriptions.append(tuple(ids))
                 return lambda:removed.append(tuple(ids))
-            module=sys.modules[type(c).__module__]
-            with patch.object(module,'async_track_state_change_event',subscribe):
+            with patch.dict(type(c)._bind_sources.__globals__,{'async_track_state_change_event':subscribe}):
                 c._bind_sources()
                 c.request_source_settings({**settings,'tracker_1':''})
                 data=await c._async_update_data()
@@ -113,8 +112,9 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
             mod=importlib.import_module('tile_test.select')
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
-            c.person_count=3;c._pending_source_settings=None;c._configured_settings=dict(c.settings)
+            c.person_count=3;c._pending_source_settings=None
             entry=types.SimpleNamespace(entry_id='test',title='MeetUp',runtime_data=c,data=dict(c.settings),options={})
+            c._configured_settings=mod.entry_settings(entry.data,entry.options)
             sources={'zone.example','zone.new','person.a','person.b','device_tracker.new','device_tracker.meetup'}
             states=types.SimpleNamespace(async_all=lambda domain:[types.SimpleNamespace(entity_id=x) for x in sources if x.startswith(domain+'.')])
             def update(e,**kwargs): e.options=kwargs['options']
@@ -147,10 +147,10 @@ class DynamicNames(unittest.TestCase):
         entity=sensor.IndividualTime(c,entry,0)
         entity.entity_id='sensor.meetup_travel_time_old'
         entity.hass=object()
-        module=sys.modules[sensor.MeetingEntity.__module__]
+        registry_module=sensor.MeetingEntity.sync_source_name.__globals__['er']
         registry=Mock();registry.async_get.return_value=types.SimpleNamespace(original_name='Travel time person.old',name='My custom name')
         c.trackers[0]='person.new'
-        with patch.object(module.er,'async_get',return_value=registry,create=True),patch.object(type(entity),'name',property(lambda self:'Travel time '+self._attr_translation_placeholders['tracker']),create=True):
+        with patch.object(registry_module,'async_get',return_value=registry,create=True),patch.object(type(entity),'name',property(lambda self:'Travel time '+self._attr_translation_placeholders['tracker']),create=True):
             self.assertTrue(entity.sync_source_name())
             self.assertFalse(entity.sync_source_name())
         registry.async_update_entity.assert_called_once_with('sensor.meetup_travel_time_old',original_name='Travel time person.new')

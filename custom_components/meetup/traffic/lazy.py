@@ -145,6 +145,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             if obs and result is not None:
                 incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
                 if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+                        and not solve_kwargs.get('optimize_car_snaps')
                         and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                         and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
                         and incumbent['travel_seconds']<=initial['travel_seconds']+tolerance

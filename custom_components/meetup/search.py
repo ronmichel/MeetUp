@@ -158,7 +158,7 @@ class TileCoverage:
         escape = min((c.lower_cost for c in candidates), default=inf)
         clearances = [min((c.clearance_m[i] for c in candidates), default=inf)
                       if self.contains(p) else 0. for i, p in enumerate(points)]
-        snap_ok = all(d > o + SAFETY_M for d, o in zip(clearances, result['snap_m']))
+        snap_ok = all(d > o + SAFETY_M for d, o in zip(clearances, result.get('snap_domain_m',result['snap_m'])))
         safety_seconds = SAFETY_M/min(v for v in travel_speeds(points,speeds) if v)
         geometric_escape = escape
         # Global attachment bounds cannot be assigned to particular cells.
@@ -223,7 +223,7 @@ def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progre
     # and the anchor; connected starts retain their ordinary route priority.
     progress = fixed_progress or {}
     missing = progress.get('unreachable', ()) if result is None else ()
-    offsets = result.get('snap_m') if result else progress.get('snap_m')
+    offsets = result.get('snap_domain_m',result.get('snap_m')) if result else progress.get('snap_m')
     if missing:
         candidates = [replace(c, lower_cost=min(c.source_lower_seconds[i] for i in missing))
                       if c.source_lower_seconds else c for c in candidates]
@@ -244,7 +244,7 @@ def relevant_candidates(candidates, result, speeds, tolerance):
     threshold = result['optimal_travel_seconds'] - tolerance
     ranked = []
     for c in candidates:
-        snap_needed = any(d <= o + SAFETY_M for d, o in zip(c.clearance_m, result['snap_m']))
+        snap_needed = any(d <= o + SAFETY_M for d, o in zip(c.clearance_m, result.get('snap_domain_m',result['snap_m'])))
         lower = c.lower_cost
         bottleneck = 0.
         if 0 in speeds and c.source_lower_seconds:

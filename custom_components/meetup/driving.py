@@ -776,24 +776,30 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['snap_candidate_counts']=candidate_counts
         result['snap_target_candidate_counts']=target_counts
         result['snap_connector_model']='mapped_obstacle_filtered_straight_walk'
-        if anchor is not None:
+        if anchor is not None or best_arrivals is not None:
             starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n
-            for i in mobile:
-                root,target=final_snaps.get(i,(None,None))
+            for k,i in enumerate(mobile):
+                if anchor is not None:
+                    root,target=final_snaps.get(i,(None,None))
+                    start_m,end_m=finals[i][2],finals[i][5]
+                else:
+                    _,_,start_m,state,tail=best_arrivals[k]
+                    root=roots[i].get(state) if state is not None else (tail[0],tail[2]) if tail is not None else None
+                    target=None;end_m=0.
                 if not optimized(i): continue
                 def coordinate(snap):
                     if snap is None: return None
                     j,f=snap;e=profiles[modes[i]].graph.edges[j]
                     return interpolate(profiles[modes[i]].graph.nodes[e.u],profiles[modes[i]].graph.nodes[e.v],f)
                 starts[i]=coordinate(root);targets[i]=coordinate(target)
-                walk_start[i]=connector(i,finals[i][2]);walk_end[i]=connector(i,finals[i][5])
+                walk_start[i]=connector(i,start_m);walk_end[i]=connector(i,end_m)
                 # Only the chosen attachments are part of the upper witness.
                 selected=[v for v in (root,target) if v is not None]
                 result['traffic_snap_positions'][i]=selected
                 result['traffic_snap_edges'][i]=sorted({j for j,f in selected})
             result.update(car_start_snap=starts,car_target_snap=targets,car_start_walk_seconds=walk_start,car_target_walk_seconds=walk_end,
                           car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(times,walk_start,walk_end))])
-    if result is not None and preferred_arrivals is not None:
+    if result is not None and preferred_arrivals is not None and not optimize_car_snaps:
         ptimes,pdist,poffsets,ppaths=[],[],[],[]
         for i,(t,metres,offset,state,tail) in zip(mobile,preferred_arrivals):
             ptimes.append(t); pdist.append(metres); poffsets.append(offset); ppaths.append(path(i,state,tail))
@@ -886,4 +892,5 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             if anchor is not None and result is None and (alternative or optimize_car_snaps):
                 bounds['fixed_unreachable_sealed']=any(i not in finals and vals[i]==inf for i in mobile)
         else: bounds={'skip_reason':'snap_not_covered','nodes':len(index.nodes)}
+    if optimize_car_snaps: bounds['snap_domain_m']=radii
     return result,bounds

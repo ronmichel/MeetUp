@@ -88,13 +88,14 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     ambiguity={k:o for k,o in obs.items() if o.state=='ambiguous' and isfinite(o.hi)}
     intervals={**green,**ambiguity}
     uses_interval=nominal is not None and any((j,f) in intervals for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
-    upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources) else None
+    optimized=bool(args.get('optimize_car_snaps'))
+    upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources,require_nearest=not optimized) else None
     if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
         _LOG.debug('TRAFFIC proof upper_s=0 lower_s=0 total_s=%.3f reused_nominal=True',time.monotonic()-proof_started)
         return upper,nominal,nominal_bounds,False
     allowed={k for k,o in obs.items() if known_arc(o)}
-    snaps_ready=known_snaps(nominal,profile,obs,sources)
-    if upper is None and allowed and snaps_ready and not args.get('alternative'):
+    snaps_ready=known_snaps(nominal,profile,obs,sources,require_nearest=not optimized)
+    if upper is None and allowed and (optimized or snaps_ready) and (optimized or not args.get('alternative')):
         try:
             upper_costs={**costs,**{k:o.hi for k,o in intervals.items()}}
             upper_pieces={k:v for k,v in pieces.items() if k not in intervals}
@@ -108,11 +109,22 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 upper_pieces[k]=tuple((lo,hi,base/.75 if any(l<=(lo+hi)/2<=h for l,h in o.raster_fill)
                     else next(rate for l,h,rate in v if l<=(lo+hi)/2<=h)) for lo,hi in zip(cuts,cuts[1:]))
             upper_started=time.monotonic()
-            candidate,_=solve_profiles(**{**base_args,'index':None},car_times=upper_costs,car_pieces=upper_pieces,
+            upper_args={**base_args,'index':None}
+            if optimized:
+                radii=args.get('snap_radii') or (args['max_snap'],)*len(args['points'])
+                anchor=args['modes'].index('stationary') if 'stationary' in args['modes'] else None
+                eligibility=position_allowed(profile,upper_costs,upper_pieces)
+                upper_args['snap_options']={}
+                for i in sources:
+                    if anchor is not None and args['points'][i]==args['points'][anchor]: continue
+                    for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
+                        options=choices(profile,args['points'][slot],radii[slot],True,target=target,endpoint_edges=profile.by_edge,position_filter=eligibility)
+                        upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
+            candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
                                        verified_stop_filter=lambda j,f:known_open(obs,profile,j,f))
             upper_seconds=time.monotonic()-upper_started
-            if witness(candidate,args,profile,obs,sources): upper=candidate
+            if witness(candidate,args,profile,obs,sources,require_nearest=not optimized): upper=candidate
         except SnapError:
             pass
     # Remove raster estimates and closures from the relaxation. Closures
@@ -137,7 +149,13 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
         if anchor is not None and args['points'][i]==args['points'][anchor]: continue
         for target,p in [(False,args['points'][i])]+([(True,args['points'][anchor])] if anchor is not None else []):
             eligible=position_allowed(profile,costs,pieces) if closed else None
-            try: current=choices(profile,p,args['max_snap'],target=target,position_filter=eligible,endpoint_edges=closed)
+            radius=(args.get('snap_radii') or (args['max_snap'],)*len(args['points']))[anchor if target else i]
+            if optimized:
+                # An optimistic superset of the same modeled attachment domain.
+                # Preserve closure boundaries even when reopening the road.
+                snap_options[i,target]=choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge,extra_fractions=getattr(eligible,'boundaries',None))
+                continue
+            try: current=choices(profile,p,radius,target=target,position_filter=eligible,endpoint_edges=closed)
             except ValueError: current=[]
             # A verified nearest path guarantees that unknown later closures
             # cannot trigger disconnected-snap recovery in this fixed graph.
@@ -147,7 +165,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 continue
             relaxed=True
             snap_options[i,target]=choices(profile,p,args['max_snap'],True,target=target,endpoint_edges=profile.by_edge,extra_fractions=getattr(eligible,"boundaries",None))
-    if upper is not None and not relaxed:
+    if upper is not None and not relaxed and not optimized:
         # The known open nearest snaps have a feasible verified route; known
         # closures may therefore constrain the lower traversal domain too.
         lower_costs.update({k:inf for k,v in costs.items() if v==inf})
@@ -156,7 +174,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 # If ambiguity lowered all finite costs to base, keep that
                 # lower estimate while retaining the confirmed closed range.
                 lower_pieces[k]=v if k in lower_pieces else tuple((lo,hi,inf if rate==inf else base_times[k]) for lo,hi,rate in v)
-    if not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):
+    if not optimized and not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):
         low,low_bounds=nominal,nominal_bounds
     else:
         if upper is None: base_args['alternative']=True

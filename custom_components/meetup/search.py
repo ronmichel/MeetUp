@@ -204,6 +204,12 @@ def partial_snap_needed(candidate, progress):
     return any(candidate.clearance_m[i] <= offsets[i] + SAFETY_M for i in sources)
 
 
+def result_snap_needed(candidate, result):
+    """Prioritize the complete snap domain, not just the selected offset."""
+    offsets=result.get('snap_domain_m',result.get('snap_m'))
+    return offsets is not None and any(d<=o+SAFETY_M for d,o in zip(candidate.clearance_m,offsets))
+
+
 def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progress=None):
     """Snap coverage first, then the geometric ellipse bound.
 
@@ -224,13 +230,12 @@ def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progre
     # and the anchor; connected starts retain their ordinary route priority.
     progress = fixed_progress or {}
     missing = progress.get('unreachable', ()) if result is None else ()
-    offsets = result.get('snap_domain_m',result.get('snap_m')) if result else progress.get('snap_m')
     if missing:
         candidates = [replace(c, lower_cost=min(c.source_lower_seconds[i] for i in missing))
                       if c.source_lower_seconds else c for c in candidates]
     def priority(c):
         snap_needed = (partial_snap_needed(c, progress) if result is None else
-                       offsets is not None and any(d <= o + SAFETY_M for d, o in zip(c.clearance_m, offsets)))
+                       result_snap_needed(c,result))
         return (not snap_needed, c.lower_cost, c.key or (0, 0))
     return sorted(candidates, key=priority)
 
@@ -246,7 +251,7 @@ def relevant_candidates(candidates, result, speeds, tolerance):
     free=gps_free_seconds(result,speeds)
     ranked = []
     for c in candidates:
-        snap_needed = any(d <= o + SAFETY_M for d, o in zip(c.clearance_m, result.get('snap_domain_m',result['snap_m'])))
+        snap_needed = result_snap_needed(c,result)
         snap_needed |= bool(result.get('gps_snap_network_pending'))
         lower = max(0.,c.lower_cost-max(free))
         bottleneck = 0.
@@ -287,7 +292,7 @@ def rank_graph_frontier(candidates, scores, result, speeds, tolerance, fixed_pro
     threshold=result['optimal_travel_seconds']-tolerance if result else inf
     def key(c):
         if result:
-            snap=any(d<=o+SAFETY_M for d,o in zip(c.clearance_m,result['snap_m']))
+            snap=result_snap_needed(c,result)
         else: snap=partial_snap_needed(c,progress)
         if snap: return (0,0,0,c.lower_cost,c.key or (0,0))
         sources=[i for i,v in enumerate(speeds) if v]

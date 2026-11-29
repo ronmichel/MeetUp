@@ -30,7 +30,7 @@ from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk
-from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed
+from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
 from .tile_grid import OSM_ZOOM, MAX_TILE_AREA_KM2, CACHE_SCHEMA, segment_xyz_tiles
@@ -2226,7 +2226,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 pool = [first]
             # Do not let a cache hit override a higher-priority snap repair.
             if result and not (self.boundary_details or {}).get('snap_covered'):
-                pool = [c for c in eligible if any(d <= o + SAFETY_M for d,o in zip(c.clearance_m,priority_result['snap_m']))] or [first]
+                pool = [c for c in eligible if result_snap_needed(c,priority_result)] or [first]
             if step == MAX_SEARCH_STEPS:
                 reason = "Local search step limit reached; continuing next refresh"
                 break

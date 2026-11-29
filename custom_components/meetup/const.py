@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.33'
+VERSION = '0.3.34'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2

@@ -124,14 +124,14 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             ({'traffic_enabled':[True,False],'traffic_reason':'unobserved_or_ambiguous_path'},'traffic_matching_incomplete'),
             ({'traffic_enabled':[True,False],'traffic_joint_model_within_tolerance':True},'estimate'),
             ({'traffic_enabled':[True,False]},'estimate'),
-            ({},'optimization_not_certified'),
+            ({},'estimate'),
         ]
         for fields,expected in cases:
             with self.subTest(expected=expected):
                 raw=example(**{'traffic_enabled':[False,False],**fields})
                 out=mod.publication_data(raw)
                 self.assertEqual(out['status'],expected);self.assertIn(expected,STATUSES)
-                model='estimate' if any(raw['traffic_enabled']) and out['route_available'] else 'provisional'
+                model='estimate' if out['route_available'] else 'provisional'
                 self.assertEqual(out['model_status'],model);self.assertEqual(raw['status'],'provisional')
                 self.assertEqual(out.get('reason'),raw.get('reason'))
 

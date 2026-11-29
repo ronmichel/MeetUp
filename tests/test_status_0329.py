@@ -19,7 +19,8 @@ class StatusTests(unittest.TestCase):
         out=self.publish(raw)
         self.assertEqual(out['status'],'within_tolerance')
         self.assertEqual(out['model_status'],'within_tolerance')
-        self.assertTrue(out['within_tolerance'])
+        self.assertTrue(out['within_tolerance']);self.assertTrue(out['boundary_checked'])
+        self.assertEqual(out['traffic_model_gap_seconds'],5.)
         self.assertFalse(out['estimate']);self.assertFalse(out['traffic_estimated'])
         self.assertTrue(out['traffic_live_estimate']);self.assertFalse(out['traffic_verified'])
         self.assertEqual((out['lower_bound_seconds'],out['upper_bound_seconds'],out['optimality_gap_seconds']),(115.,120.,5.))
@@ -56,3 +57,13 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(out['travel_seconds'],110.)
         self.assertEqual(out['upper_bound_seconds'],120.)
         self.assertEqual(out['optimality_gap_seconds'],8.)
+
+    def test_static_model_and_actionable_status_are_separate(self):
+        static=example(traffic_enabled=[False,False],status='within_tolerance',within_tolerance=True)
+        out=self.publish(static)
+        self.assertEqual(out['model_status'],'within_tolerance');self.assertFalse(out['estimate'])
+        out=self.publish(example(traffic_enabled=[False,False],search_pending=True,reason='Overpass cooldown active',overpass_block_reason='cooldown'))
+        self.assertEqual(out['status'],'waiting_for_overpass');self.assertEqual(out['model_status'],'estimate')
+        self.assertTrue(out['estimate']);self.assertFalse(out['within_tolerance'])
+        out=self.publish(example(traffic_enabled=[False,False]))
+        self.assertEqual(out['status'],'estimate')

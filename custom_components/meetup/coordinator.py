@@ -453,10 +453,15 @@ def classify_published_model(out):
     Only a visible, current joint certificate may promote the HA result.
     """
     if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode')=='co_located':
-        if out.get('route_available') and out.get('status') in ('optimal_model','within_tolerance'):
+        visible=bool(out.get('route_available'))
+        if visible and out.get('status') in ('optimal_model','within_tolerance'):
+            out.update(estimate=False,model_status=out['status'])
+        elif visible and (out.get('model_status')=='provisional' or out.get('status')=='provisional'):
+            out.update(estimate=True,model_status='estimate',within_tolerance=False)
+            if out.get('status') in ('optimization_not_certified','provisional'):
+                out['status']='estimate'
+        else:
             out['estimate']=False
-        elif out.get('route_available') and out.get('model_status')=='provisional':
-            out['estimate']=True
         return
     visible=bool(out.get('route_available'))
     lower=out.get('traffic_joint_lower_seconds');upper=out.get('traffic_incumbent_seconds')
@@ -478,12 +483,15 @@ def classify_published_model(out):
         classification='optimal_model' if gap<=1e-8 else 'within_tolerance'
         out.update(status=classification,model_status=classification,
                    lower_bound_seconds=lower,upper_bound_seconds=upper,optimality_gap_seconds=gap,
-                   bound_scope='traffic_snapshot_joint_model',
-                   reason='Traffic snapshot model certified; live travel times may differ')
+                   traffic_model_gap_seconds=gap,boundary_checked=True,
+                   bound_scope='traffic_snapshot_joint_model')
+        if not out.get('map_cache_expired'):
+            out['reason']='Traffic snapshot model certified; live travel times may differ'
     elif visible:
         out['model_status']='estimate'
         if out.get('status') in ('traffic_model_estimate','traffic_model_within_tolerance',
-                                  'traffic_optimality_unproven','optimization_not_certified','provisional'):
+                                  'traffic_optimality_unproven','optimization_not_certified','provisional',
+                                  'within_tolerance','optimal_model'):
             out['status']='estimate'
 
 
@@ -2611,6 +2619,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 'schedule_reference_timestamp': data['schedule_reference_timestamp']}
                 if 'schedule_reference_timestamp' in data else None)
             data = publication_data(data)
+            self.log('MODEL status=%s estimate=%s within_tolerance=%s lower_s=%s upper_s=%s gap_s=%s tolerance_s=%s traffic_live_estimate=%s',
+                     data.get('model_status',data.get('status')),data.get('estimate'),data.get('within_tolerance'),
+                     data.get('lower_bound_seconds'),data.get('upper_bound_seconds'),data.get('optimality_gap_seconds'),
+                     data.get('optimization_tolerance_seconds'),data.get('traffic_live_estimate'))
             self.queue_prepared_snapshot(data)
             self.log('END refresh: elapsed=%.3fs status=%s mode=%s sources=%s travel_s=%s gps_age=%s quality=%s pending=%s reason=%r', time.monotonic()-start, data.get('status'), data.get('calculation_mode'), data.get('effective_person_count'), data.get('travel_seconds'), data.get('gps_age_status'), data.get('position_quality'), data.get('search_pending'), data.get('reason'))
             self.detail('RESULT data=%r', data)

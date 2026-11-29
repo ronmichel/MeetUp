@@ -446,6 +446,47 @@ def apply_green_eta(data, result, groups, *, expanded=False):
                 traffic_green_upper_individual_seconds=groups.expand(pessimistic))
 
 
+def classify_published_model(out):
+    """Classify the optimization proof, independently of live-data certainty.
+
+    Internal traffic results stay provisional for retry and memo decisions.
+    Only a visible, current joint certificate may promote the HA result.
+    """
+    if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode')=='co_located':
+        if out.get('route_available') and out.get('status') in ('optimal_model','within_tolerance'):
+            out['estimate']=False
+        elif out.get('route_available') and out.get('model_status')=='provisional':
+            out['estimate']=True
+        return
+    visible=bool(out.get('route_available'))
+    lower=out.get('traffic_joint_lower_seconds');upper=out.get('traffic_incumbent_seconds')
+    tolerance=out.get('optimization_tolerance_seconds')
+    valid_bounds=all(type(v) in (int,float) and isfinite(v) and v>=0 for v in (lower,upper,tolerance))
+    certified=bool(visible and out.get('traffic_model_within_tolerance')
+                   and out.get('traffic_joint_model_within_tolerance') and valid_bounds
+                   and lower<=upper+1e-8 and upper-lower<=tolerance+1e-8
+                   and not any(out.get(k) for k in ('traffic_snap_relaxed','traffic_static_map_pending',
+                       'traffic_snapshot_expired','traffic_result_hidden','gps_snapshot_superseded',
+                       'mode_change_pending','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
+                   and out.get('traffic_reason') not in ('osm_first','snapshot_expired','expired','no_api_key','auth_disabled','http_401','http_403'))
+    out['traffic_model_within_tolerance']=certified
+    out['within_tolerance']=certified
+    out['estimate']=out['traffic_estimated']=visible and not certified
+    out['traffic_live_estimate']=visible
+    if certified:
+        gap=max(0.,upper-lower)
+        classification='optimal_model' if gap<=1e-8 else 'within_tolerance'
+        out.update(status=classification,model_status=classification,
+                   lower_bound_seconds=lower,upper_bound_seconds=upper,optimality_gap_seconds=gap,
+                   bound_scope='traffic_snapshot_joint_model',
+                   reason='Traffic snapshot model certified; live travel times may differ')
+    elif visible:
+        out['model_status']='estimate'
+        if out.get('status') in ('traffic_model_estimate','traffic_model_within_tolerance',
+                                  'traffic_optimality_unproven','optimization_not_certified','provisional'):
+            out['status']='estimate'
+
+
 def publication_data(data):
     """Round display-only diagnostics, leaving decisions and schedule raw.
 
@@ -462,6 +503,9 @@ def publication_data(data):
     if displayed != out.get('status'):
         out['model_status'] = out.get('status')
         out['status'] = displayed
+    classify_published_model(out)
+    # Minute bounds must use the same raw certificate as the seconds bounds.
+    raw_bounds={key:out.get(key) for key in ('lower_bound_seconds','upper_bound_seconds')}
     for key in ('lower_bound_seconds','upper_bound_seconds','optimality_gap_seconds',
                 'boundary_escape_lower_seconds','boundary_geometric_lower_seconds','boundary_graph_lower_seconds','search_next_lower_seconds','search_next_relevant_lower_seconds','traffic_lower_seconds','traffic_local_lower_seconds','traffic_model_gap_seconds','traffic_joint_lower_seconds','traffic_incumbent_seconds','traffic_local_gap_seconds','traffic_green_upper_seconds','traffic_optimistic_boundary_seconds','traffic_rematch_lower_seconds','traffic_outside_lower_seconds'):
         value = out.get(key)
@@ -483,7 +527,7 @@ def publication_data(data):
         ('upper_bound_minutes', 'upper_bound_seconds', ceil),
     ):
         if seconds_key in out:
-            seconds = data[seconds_key]
+            seconds = raw_bounds[seconds_key]
             if seconds is None or not isfinite(seconds):
                 out[key] = None
             else:

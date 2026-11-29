@@ -122,8 +122,8 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             ({'traffic_enabled':[True,False],'traffic_reason':'http_429'},'waiting_for_traffic_retry'),
             ({'traffic_enabled':[True,False],'traffic_reason':'auth_disabled'},'traffic_auth_failed'),
             ({'traffic_enabled':[True,False],'traffic_reason':'unobserved_or_ambiguous_path'},'traffic_matching_incomplete'),
-            ({'traffic_enabled':[True,False],'traffic_joint_model_within_tolerance':True},'traffic_model_within_tolerance'),
-            ({'traffic_enabled':[True,False]},'traffic_model_estimate'),
+            ({'traffic_enabled':[True,False],'traffic_joint_model_within_tolerance':True},'estimate'),
+            ({'traffic_enabled':[True,False]},'estimate'),
             ({},'optimization_not_certified'),
         ]
         for fields,expected in cases:
@@ -131,7 +131,8 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                 raw=example(**{'traffic_enabled':[False,False],**fields})
                 out=mod.publication_data(raw)
                 self.assertEqual(out['status'],expected);self.assertIn(expected,STATUSES)
-                self.assertEqual(out['model_status'],'provisional');self.assertEqual(raw['status'],'provisional')
+                model='estimate' if any(raw['traffic_enabled']) and out['route_available'] else 'provisional'
+                self.assertEqual(out['model_status'],model);self.assertEqual(raw['status'],'provisional')
                 self.assertEqual(out.get('reason'),raw.get('reason'))
 
     async def test_real_solver_switch_traffic_off_on_missing_key_and_recovery(self):
@@ -156,6 +157,9 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             c.data=await c._async_update_data()
             self.assertTrue(c.data['route_available']);self.assertGreater(c.data['travel_seconds'],static*3.9)
             self.assertNotIn('traffic_result_hidden',c.data);self.assertNotIn('mode_change_pending',c.data)
+            self.assertIn(c.data['status'],('optimal_model','within_tolerance'))
+            self.assertTrue(c.data['within_tolerance']);self.assertFalse(c.data['estimate'])
+            self.assertTrue(c.data['traffic_live_estimate']);self.assertFalse(c.data['traffic_verified'])
             c.set_traffic(0,False);self.assertNotIn('travel_seconds',c.data)
             c.data=await c._async_update_data()
             self.assertAlmostEqual(c.data['travel_seconds'],static,places=6)

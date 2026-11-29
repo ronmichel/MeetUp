@@ -158,6 +158,7 @@
           "search_area_exhausted": "Search area limit reached",
           "no_common_path": "No common path",
           "provisional": "Provisional",
+          "estimate": "Estimate",
           "within_tolerance": "Within tolerance",
           "optimal_model": "Optimal in model",
           "co_located": "Already together",
@@ -189,7 +190,7 @@
           "traffic_matching_incomplete": "Traffic matching incomplete or ambiguous",
           "traffic_optimality_unproven": "Traffic route modeled – optimality not proven",
           "traffic_model_estimate": "Traffic model estimate; live optimum not verified",
-          "traffic_model_within_tolerance": "Traffic model within tolerance (estimate)",
+          "traffic_model_within_tolerance": "Traffic model within tolerance",
           "optimization_not_certified": "Optimality not certified"
         }
       },

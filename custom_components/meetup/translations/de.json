@@ -158,6 +158,7 @@
           "search_area_exhausted": "Suchflächenlimit erreicht",
           "no_common_path": "Keine gemeinsame Route",
           "provisional": "Vorläufig",
+          "estimate": "Schätzung",
           "within_tolerance": "Innerhalb der Toleranz",
           "optimal_model": "Optimal im Modell",
           "co_located": "Bereits beieinander",
@@ -189,7 +190,7 @@
           "traffic_matching_incomplete": "Verkehrsdaten teilweise oder mehrdeutig zugeordnet",
           "traffic_optimality_unproven": "Verkehrsroute modelliert – Optimalität noch nicht nachgewiesen",
           "traffic_model_estimate": "Verkehrsschätzung – reales Optimum nicht bestätigt",
-          "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz (Schätzung)",
+          "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz",
           "optimization_not_certified": "Optimalität nicht nachgewiesen"
         }
       },

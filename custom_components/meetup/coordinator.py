@@ -672,6 +672,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def start(self):
+        self._sources_stopped=False
         self._mode_started = True
         self.log('EVENT registering state listeners: %r', self.trackers)
         self._bind_sources()
@@ -679,6 +680,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def stop_sources(self):
+        if getattr(self,'_sources_stopped',False): return
+        self._sources_stopped=True
         self._mode_started=False
         if getattr(self,'_source_unsubscribe',None) is not None:
             self._source_unsubscribe()
@@ -686,6 +689,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_generation+=1
         cancel=getattr(self,'_search_cancel',None)
         if cancel is not None: cancel.set()
+        self._http_generation=getattr(self,'_http_generation',0)+1
+        self._shutdown_tasks=[]
+        for name in ('_mode_refresh_task','_http_task','_prepared_task'):
+            task=getattr(self,name,None)
+            if task is not None and not task.done():
+                self._shutdown_tasks.append(task)
+                task.cancel()
+
+    async def async_stop_sources(self):
+        self.stop_sources()
+        # A cancelled Overpass request still persists its accounting in its
+        # finally block. Drain it before a new coordinator loads the ledger.
+        tasks=getattr(self,'_shutdown_tasks',())
+        if tasks: await asyncio.gather(*tasks,return_exceptions=True)
 
     @callback
     def _bind_sources(self):
@@ -2645,6 +2662,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self):
         async with self._maintenance_lock:
+            if getattr(self,'_sources_stopped',False):
+                raise asyncio.CancelledError
             self.apply_source_settings()
             self._search_cancel=Event()
             # Freeze the modes for every awaited step of this calculation.
@@ -3046,6 +3065,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _queue_mode_refresh(self):
+        if not self._mode_started: return
         if self._mode_refresh_task is None or self._mode_refresh_task.done():
             self._mode_refresh_task = self.config_entry.async_create_background_task(
                 self.hass, self._refresh_modes(), 'travel mode changed')
@@ -3053,10 +3073,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _refresh_modes(self):
         # Coalesce rapid changes without mutating the in-flight solver inputs.
         # A change during a refresh requires another pass, even if no GPS moved.
-        while True:
+        while self._mode_started:
             generation = self._mode_generation
             await self.async_refresh()
-            if generation == self._mode_generation:
+            if not self._mode_started or generation == self._mode_generation:
                 return
 
     def speed_metadata(self):

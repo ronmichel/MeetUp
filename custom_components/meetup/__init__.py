@@ -51,6 +51,7 @@ async def async_setup_entry(hass, entry):
         # HA may never call async_unload_entry on a failed/cancelled setup.
         # Release just this registration; in-flight shared clients retain
         # their ledger owner through the existing deferred-release mechanism.
+        await coordinator.async_stop_sources()
         from .traffic.client import release_client
         release_client(hass,getattr(coordinator,'traffic_client',None),entry.entry_id)
         release=getattr(getattr(coordinator,"tile_disk",None),"release",None)
@@ -74,7 +75,7 @@ async def async_unload_entry(hass, entry):
     result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if result:
         coordinator=getattr(entry,'runtime_data',None)
-        if coordinator is not None and hasattr(coordinator,'stop_sources'): coordinator.stop_sources()
+        if coordinator is not None and hasattr(coordinator,'async_stop_sources'): await coordinator.async_stop_sources()
         disk=getattr(coordinator,'prepared_disk',None)
         if disk is not None:
             await hass.async_add_executor_job(disk.invalidate)
@@ -94,12 +95,20 @@ async def async_remove_entry(hass, entry):
     for suffix in ('', '.xyz13'):
         await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}{suffix}').async_remove()
     await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.budget').async_remove()
+    last=not any(other.entry_id!=entry.entry_id for other in hass.config_entries.async_entries(DOMAIN))
+    shared=hass.data.get('meetup_osm_disks',{})
+    # Never remove a shared cache while any other config entry exists, even
+    # if disabled. Retain registry objects but reset their cached disk stats.
     def remove_tiles():
-        root=Path(hass.config.path('.storage',f'{DOMAIN}.{entry.entry_id}.tiles'))
-        try:
-            if root.exists():
-                shutil.rmtree(root)
-        except OSError:
-            _LOGGER.warning("Unable to remove tile cache %s", root, exc_info=True)
+        roots=[Path(hass.config.path('.storage',f'{DOMAIN}.{entry.entry_id}.tiles'))]
+        if last and not any(disk.protected() for disk in shared.values()):
+            roots.append(Path(hass.config.path('.storage',f'{DOMAIN}.shared.tiles')))
+        for root in roots:
+            try:
+                if root.exists(): shutil.rmtree(root)
+            except OSError:
+                _LOGGER.warning("Unable to remove tile cache %s", root, exc_info=True)
+        if len(roots)>1:
+            for disk in shared.values(): disk._stats=None
     await hass.async_add_executor_job(remove_tiles)
     _LOGGER.debug('REMOVE complete')

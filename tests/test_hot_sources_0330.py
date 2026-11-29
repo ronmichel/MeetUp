@@ -189,3 +189,33 @@ class StoredSourcePreferences(unittest.IsolatedAsyncioTestCase):
             c.trackers[0]='person.new'
             self.assertEqual(c.requested_modes()[0],'car')
             self.assertTrue(c.requested_traffic()[0])
+
+class SourceShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_drains_cancelled_workers_and_prevents_mode_loop(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            c._mode_started=True
+            started=asyncio.Event();finished=asyncio.Event();calls=[]
+            async def worker():
+                try:
+                    started.set()
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0)
+                    finished.set()
+            c._http_task=asyncio.create_task(worker())
+            await started.wait()
+            async def refresh():
+                calls.append(1)
+                c._mode_started=False
+                c._mode_generation+=1
+            c.async_refresh=refresh
+            await c._refresh_modes()
+            self.assertEqual(calls,[1])
+            await c.async_stop_sources()
+            self.assertTrue(finished.is_set())
+            self.assertTrue(c._http_task.cancelled())
+            generation=c._http_generation
+            await c.async_stop_sources()
+            self.assertEqual(c._http_generation,generation)
+            self.assertEqual(calls,[1])

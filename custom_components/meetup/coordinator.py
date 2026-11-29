@@ -3387,7 +3387,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                      and prev.get('traffic_status') not in ('pending','unavailable',None))
             self._traffic_pause=bool(unchanged and same_speeds and same_groups
                                      and not self.settings.get('traffic_refresh_stationary',False)
-                                     and (due or getattr(self,'_traffic_was_paused',False) or settled))
+                                     and (getattr(self,'_traffic_was_paused',False) or settled))
             if due:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):

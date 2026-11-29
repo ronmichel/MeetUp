@@ -278,6 +278,32 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
     async def test_expiry_pauses_when_disabled(self):
         await self.check_expiry_at_publication(False)
 
+    async def test_unfinished_stationary_search_reloads_expired_traffic(self):
+        # An unfinished initial search is not a settled stationary route.
+        # Expiry alone must not lock it into the persistent cache-only state.
+        for reason in ('osm_first','refresh_limit','snapshot_expired'):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as td:
+                a,b=BASE,east(BASE,200)
+                c=init_modes(gps_tests.GPSTests().make(td,[a,b],[5,5]),2)
+                c.trackers=c.trackers[:2]
+                c.settings.update(traffic_refresh_stationary=False)
+                c.set_mode(0,'car',True);c.set_mode(1,'stationary',True);c.set_traffic(0,True)
+                tile=xyz(a)
+                c.traffic_client=FakeClient({('vector',tile):(Feature((a,b),'residential',.25,9.,False,True),)})
+                k=point_tile(a)
+                c.tile_disk.write(k,fixtures.record(k,raw([a,b],[((1,2),{'maxspeed':'36'})])['elements'],when=time.time()))
+                first=await c._async_update_data()
+                self.assertTrue(first['route_available'])
+                self.assertEqual(len(c.traffic_client.calls),1)
+                c.last_result={**c.last_result,'traffic_reason':reason,'traffic_pending':True}
+                c._traffic_expiry=time.monotonic()-1
+                c.traffic_client.cache.clear()
+                c.next_fetch=time.time()+300
+                second=await c._async_update_data()
+                self.assertEqual(len(c.traffic_client.calls),2)
+                self.assertFalse(c._traffic_pause)
+                self.assertTrue(second['route_available'])
+
     async def test_area_limit_not_proof_of_no_route(self):
         pts=[pos(.4,.3),pos(.4,.7)]
         data=fixtures.CoordinatorTests.road(pts+[pos(-.2,.3),pos(1.2,.7)],[(1,3),(2,4)])

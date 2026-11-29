@@ -84,6 +84,7 @@ class Client:
         self._purge_handle=None
         self._released=False
         self._release_task=None
+        self._inflight={}  # one HTTP request per tile; account-wide concurrency cap
         self.lifetimes={}  # bounded format-level TTL statistics, no geometry
 
     def get(self,kind,tile,limit=300):
@@ -161,10 +162,66 @@ class Client:
 
     async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None):
         if metrics is not None: metrics["network_seconds"]=0.
-        async with self.lock:
-            entry,status=await self._prepare(kind,tile,settings,cache_only,deadline)
-            if status is not None: return entry,status
-            return await self._download(kind,tile,settings,deadline,metrics)
+        item=(kind,tile)
+        entry,status,task,owned=await self._launch(item,settings,cache_only,deadline,metrics)
+        if status is not None: return entry,status
+        try:
+            return await self._await_download(item,task,owned,settings,deadline)
+        finally:
+            if owned and not task.done():
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
+    async def _launch(self,item,settings,cache_only,deadline,metrics,allow_network=lambda:True):
+        """Authorize one request under the ledger lock; never wait for HTTP there."""
+        kind,tile=item
+        while True:
+            if self._released or not allow_network(): return None,'cache_only',None,False
+            # All cache mutations run synchronously on this event loop.
+            # Hits need not wait even for a slow durable ledger reservation.
+            hit=self.get(kind,tile,settings.get('traffic_ttl',300))
+            if hit: return hit,'cache_hit',None,False
+            if cache_only: return None,'cache_only',None,False
+            async with self.lock:
+                if self._released or not allow_network(): return None,'cache_only',None,False
+                hit=self.get(kind,tile,settings.get('traffic_ttl',300))
+                if hit: return hit,'cache_hit',None,False
+                existing=self._inflight.get(item)
+                if existing is not None and not existing.done():
+                    return None,None,existing,False
+                active=[task for task in self._inflight.values() if not task.done()]
+                if len(active)<3:
+                    entry,status=await self._prepare(kind,tile,settings,False,deadline,allow_network)
+                    if status is not None: return entry,status,None,False
+                    task=asyncio.create_task(self._download(kind,tile,settings,deadline,metrics))
+                    self._inflight[item]=task
+                    def finished(done):
+                        if self._inflight.get(item) is done: self._inflight.pop(item,None)
+                    task.add_done_callback(finished)
+                    return None,None,task,True
+            # The global cap is also enforced across multiple config entries.
+            # A wait never holds the ledger lock or consumes a reservation.
+            timeout=None if deadline is None else max(0.,deadline-self.clock())
+            if timeout==0.: return None,'time_limit',None,False
+            done,_=await asyncio.wait(active,timeout=timeout,return_when=asyncio.FIRST_COMPLETED)
+            if not done: return None,'time_limit',None,False
+
+    async def _await_download(self,item,task,owned,settings,deadline):
+        if owned: return await task
+        # A joined request is not charged to the caller's HTTP budget. It
+        # cannot cancel another entry's HTTP request on timeout/unload.
+        timeout=None if deadline is None else max(0.,deadline-self.clock())
+        done,_=await asyncio.wait((task,),timeout=timeout)
+        if not done: return None,'time_limit'
+        if task.cancelled(): return None,'cache_only'
+        entry,status=task.result()
+        if entry is None: return None,status
+        limit=settings.get('traffic_ttl',300)
+        hit=self.get(*item,limit)
+        if hit is None:
+            hit=entry.limited(limit)
+            if hit.expires<=self.clock(): return None,'time_limit'
+        return hit,'cache_hit'
 
     async def _prepare(self,kind,tile,settings,cache_only,deadline,allow_network=lambda:True):
         """Serialize cache lookup, rate spacing and durable quota reservation."""
@@ -269,31 +326,28 @@ class Client:
         share=remaining/len(items)
         pending=[];results={}
         terminal={'auth_disabled','http_401','http_403','ledger_error','time_limit'}
-        async with self.lock:
-            try:
-                for item in items:
-                    if not allow_network(): break
-                    if any(task.done() and task.result()[1] in terminal for _,task,_ in pending): break
-                    kind,tile=item
-                    deadline=self.clock()+share
-                    entry,status=await self._prepare(kind,tile,settings,False,deadline,allow_network)
-                    if status is not None:
-                        results[item]=(entry,status,0.)
-                        if status in terminal: break
-                        continue
-                    metrics={}
-                    task=asyncio.create_task(self._download(kind,tile,settings,deadline,metrics))
-                    pending.append((item,task,metrics))
-                    # Let the HTTP request begin before preparing the next one.
-                    await asyncio.sleep(0)
-                for item,task,metrics in pending:
-                    entry,status=await task
-                    results[item]=(entry,status,metrics.get('network_seconds',0.))
-            finally:
-                # No orphaned HTTP tasks may outlive the account lock.
-                for _,task,_ in pending:
-                    if not task.done(): task.cancel()
-                if pending: await asyncio.gather(*(task for _,task,_ in pending),return_exceptions=True)
+        try:
+            for item in items:
+                if not allow_network(): break
+                if any(task.done() and not task.cancelled() and task.result()[1] in terminal for _,task,_,_,_ in pending): break
+                deadline=self.clock()+share
+                metrics={}
+                entry,status,task,owned=await self._launch(item,settings,False,deadline,metrics,allow_network)
+                if status is not None:
+                    results[item]=(entry,status,0.)
+                    if status in terminal: break
+                    continue
+                pending.append((item,task,metrics,owned,deadline))
+                # Let the HTTP request begin before preparing the next one.
+                await asyncio.sleep(0)
+            for item,task,metrics,owned,deadline in pending:
+                entry,status=await self._await_download(item,task,owned,settings,deadline)
+                results[item]=(entry,status,metrics.get('network_seconds',0.) if owned else 0.)
+        finally:
+            for _,task,_,owned,_ in pending:
+                if owned and not task.done(): task.cancel()
+            tasks=[task for _,task,_,owned,_ in pending if owned]
+            if tasks: await asyncio.gather(*tasks,return_exceptions=True)
         return [(kind,tile,*results[kind,tile]) for kind,tile in items if (kind,tile) in results]
 
 
@@ -314,13 +368,19 @@ def release_client(hass,client,entry_id=None):
     client.update_limits()
     if client.refs: return
     client._released=True
-    if client.lock.locked():
-        # Keep the same ledger owner through an in-flight HTTP request or
-        # reservation. A reload with this key must not create a second client.
+    if client.lock.locked() or client._inflight:
+        # Retain the ledger owner until all reservations AND HTTP work drain.
+        # Do not hold the account lock while waiting for network completion.
         if client._release_task is None or client._release_task.done():
             async def finish():
-                async with client.lock:
-                    if not client.refs: _discard_client(hass,client)
+                while True:
+                    async with client.lock:
+                        if client.refs: return
+                        active=[t for t in client._inflight.values() if not t.done()]
+                        if not active:
+                            _discard_client(hass,client)
+                            return
+                    await asyncio.gather(*(asyncio.shield(t) for t in active),return_exceptions=True)
             client._release_task=asyncio.create_task(finish())
         return
     _discard_client(hass,client)

@@ -132,7 +132,7 @@ def schema(values, count, excluded=(), errors=None, *, include_sources=True):
     expert[vol.Optional('traffic_api_key', description={'suggested_value':values.get('traffic_api_key','')})] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
     expert[vol.Required('traffic_strategy', default=values.get('traffic_strategy',DEFAULTS['traffic_strategy']))] = selector.SelectSelector(selector.SelectSelectorConfig(options=['raster_first','hybrid','vector','raster'],mode=selector.SelectSelectorMode.DROPDOWN,translation_key='traffic_strategy'))
     expert[vol.Required('traffic_refresh_stationary', default=values.get('traffic_refresh_stationary',False))] = bool
-    fields[vol.Required('expert')] = section(vol.Schema(expert), {'collapsed': not (errors and (errors.get('base') in ('invalid_number','invalid_traffic','invalid_pbf_path','invalid_endpoint') or EXPERT.intersection(errors)))})
+    fields[vol.Required('expert')] = section(vol.Schema(expert), {'collapsed': not (errors and (errors.get('base') in ('invalid_number','invalid_traffic','invalid_pbf_path','invalid_endpoint','conflicting_traffic_reset_day') or EXPERT.intersection(errors)))})
     return vol.Schema(fields)
 
 
@@ -147,7 +147,7 @@ def validate_sources(data,count,excluded=(),*,allow_unassigned=False):
     return {}
 
 
-def validate(data, excluded=(), *, count=None, allow_unassigned=False):
+def validate(data, excluded=(), *, count=None, allow_unassigned=False, entries=(), entry_id=None):
     """Return field-specific errors; validate submitted selectors server-side."""
     try:
         count = person_count(data) if count is None else person_count({'person_count':count})
@@ -192,6 +192,14 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False):
             data[key] = typ(parsed)
         except (TypeError, ValueError, OverflowError):
             return {key: 'invalid_speed'} if key.startswith('speed_') else ({'base': 'invalid_number'} if key in EXPERT else {key: 'invalid_number'})
+    # Same credential means the same durable TomTom account ledger.
+    api_key=data.get('traffic_api_key','')
+    if api_key:
+        for entry in entries:
+            if entry.entry_id==entry_id: continue
+            other=entry_settings(entry.data,entry.options)
+            if other.get('traffic_api_key')==api_key and other.get('traffic_reset_day',1)!=data['traffic_reset_day']:
+                return {'base':'conflicting_traffic_reset_day'}
     return {}
 
 
@@ -227,7 +235,7 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if any(key in user_input for key in (*self._sources,'name','person_count')):
                 errors={'base':'invalid_person_count'}
             else:
-                errors=validate(values,excluded,count=count,allow_unassigned=True)
+                errors=validate(values,excluded,count=count,allow_unassigned=True,entries=self.hass.config_entries.async_entries(DOMAIN))
             if not errors:
                 return self.async_create_entry(title=self._user_base['name'],data={**values,**self._user_base})
         return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)
@@ -281,7 +289,7 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
             if any(key in user_input for key in (*self._sources,'name','person_count')):
                 errors={'base':'invalid_person_count'}
             else:
-                errors=validate(values,excluded,count=count,allow_unassigned=True)
+                errors=validate(values,excluded,count=count,allow_unassigned=True,entries=self.hass.config_entries.async_entries(DOMAIN),entry_id=self.config_entry.entry_id)
             if not errors:
                 return self.async_create_entry(title='',data=values)
         return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)

@@ -33,6 +33,33 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         finally:
             if c._purge_handle: c._purge_handle.cancel()
 
+    async def test_other_entry_cache_hits_and_singleflight_during_http(self):
+        from test_traffic import Tile
+        started=asyncio.Event();release=asyncio.Event()
+        class Slow(Response):
+            async def __aenter__(self):
+                started.set();await release.wait();return self
+        c=Client(Session([Slow(b'')]),fixtures.FakeStore(),'test')
+        item=('vector',(13,4350,2840));cached=('vector',(13,4351,2840))
+        c.cache[cached]=Tile((),time.monotonic()+100)
+        task=asyncio.create_task(c.fetch(*item,{}))
+        joined=None
+        try:
+            await asyncio.wait_for(started.wait(),2)
+            self.assertFalse(c.lock.locked())
+            self.assertEqual((await asyncio.wait_for(c.fetch(*cached,{}),.2))[1],'cache_hit')
+            joined=asyncio.create_task(c.fetch(*item,{}))
+            await asyncio.sleep(0)
+            self.assertEqual(len(c.session.calls),1)
+            release.set()
+            self.assertEqual((await task)[1],'downloaded')
+            self.assertEqual((await joined)[1],'cache_hit')
+            self.assertEqual(c.used['vector'],1)
+        finally:
+            release.set()
+            await asyncio.gather(task,*([joined] if joined is not None else []),return_exceptions=True)
+            if c._purge_handle: c._purge_handle.cancel()
+
     async def test_auth_failure_before_next_launch(self):
         c=Client(Session([Response(b'',403)]),fixtures.FakeStore(),'test')
         items=[('vector',(13,4350+i,2840)) for i in range(3)]

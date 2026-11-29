@@ -414,7 +414,8 @@ class Matcher:
     def match_segment(self,f,c,d,cancel=None):
         g=self.profile.graph;assignments=[]
         hits=[]
-        for j in self.candidates(c,d,margin=.0005):
+        for i,j in enumerate(self.candidates(c,d,margin=.0005)):
+            if i&255==0: check_cancelled(cancel)
             e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v];road=self.road[j]
             if not compatible_class(f,road): continue
             for arc in self.profile.by_edge[j]:
@@ -422,7 +423,8 @@ class Matcher:
                 if match: hits.append((j,arc.forward,match))
         # Preserve the original complete ambiguity test, including nearby
         # parallel edges of the opposite direction and shared-node rules.
-        for j,forward,(lo,hi,error) in hits:
+        for i,(j,forward,(lo,hi,error)) in enumerate(hits):
+            if i&63==0: check_cancelled(cancel)
             edge=g.edges[j];a,b=g.nodes[edge.u],g.nodes[edge.v]
             middle=interpolate(a,b,(lo+hi)/2);competing=False
             for k,other,(l,h,err) in hits:

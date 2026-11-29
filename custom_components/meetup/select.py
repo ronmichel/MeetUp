@@ -1,6 +1,7 @@
 """One stable, native HA select per coordinate slot."""
 from homeassistant.components.select import SelectEntity
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
 from .const import DEFAULT_SPEED, entry_settings, is_zone_source
@@ -38,7 +39,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
     def options(self):
         selected=self.coordinator.requested_trackers()
         excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
-        candidates={s.entity_id for s in self.hass.states.async_all(DOMAINS)}
+        candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
         own=selected[self.i]
         if own: candidates.add(own)  # unavailable sources remain selectable
         return [UNASSIGNED,*sorted(candidates-excluded|({own} if own else set()))]
@@ -54,8 +55,12 @@ class SourceSelect(MeetingEntity,SelectEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
-        self.async_on_remove(async_track_state_added_domain(self.hass,DOMAINS,lambda event:self._handle_coordinator_update()))
-        self.async_on_remove(async_track_state_removed_domain(self.hass,DOMAINS,lambda event:self._handle_coordinator_update()))
+        self.async_on_remove(async_track_state_added_domain(self.hass,DOMAINS,self._source_list_changed))
+        self.async_on_remove(async_track_state_removed_domain(self.hass,DOMAINS,self._source_list_changed))
+
+    @callback
+    def _source_list_changed(self,event):
+        self._handle_coordinator_update()
 
     async def async_select_option(self,option):
         if option not in self.options:
@@ -66,12 +71,14 @@ class SourceSelect(MeetingEntity,SelectEntity):
         key=f'tracker_{self.i+1}';speed=f'speed_{self.i+1}'
         if settings.get(key,'')==entity: return
         settings[key]=entity
+        # Keep the mobile walking preference when a slot temporarily uses a zone.
+        mobile_speed=entry.options.get(speed,entry.data.get(speed,DEFAULT_SPEED)) or DEFAULT_SPEED
         if not is_zone_source(entity) and not settings.get(speed):
-            settings[speed]=DEFAULT_SPEED
+            settings[speed]=mobile_speed
         if validate_sources(settings,len(self.coordinator.trackers),excluded_trackers(self.hass),allow_unassigned=True):
             raise HomeAssistantError('Invalid or duplicate coordinate source')
         # Persist through the normal options listener, which applies this change
         # in-place. No RestoreEntity race and no separate helper configuration.
-        options={**entry.options,key:entity,speed:settings.get(speed,DEFAULT_SPEED)}
+        options={**entry.options,key:entity,speed:mobile_speed if is_zone_source(entity) else settings.get(speed,DEFAULT_SPEED)}
         self.hass.config_entries.async_update_entry(entry,options=options)
         self.coordinator.request_source_settings(entry_settings(entry.data,options))

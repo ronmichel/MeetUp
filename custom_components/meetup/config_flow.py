@@ -260,6 +260,7 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
             return await self.async_step_settings()
         # Accept an already-open older options form, but source changes are
         # normally made using the native select entities.
+        self._native_source_form=False
         errors=validate_sources(values,count,excluded,allow_unassigned=True)
         if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
             errors=errors or {'base':'invalid_person_count'}

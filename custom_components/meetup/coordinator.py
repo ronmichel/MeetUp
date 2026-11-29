@@ -680,7 +680,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     @callback
     def stop_sources(self):
         self._mode_started=False
-        if self._source_unsubscribe is not None:
+        if getattr(self,'_source_unsubscribe',None) is not None:
             self._source_unsubscribe()
             self._source_unsubscribe=None
         self._mode_generation+=1
@@ -689,7 +689,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _bind_sources(self):
-        if self._source_unsubscribe is not None:
+        if getattr(self,'_source_unsubscribe',None) is not None:
             self._source_unsubscribe()
             self._source_unsubscribe=None
         if self._mode_started:

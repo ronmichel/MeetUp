@@ -46,7 +46,9 @@
               "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
               "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)",
-              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)"
+              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
+              "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
+              "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
             }
           }
         }
@@ -114,7 +116,9 @@
               "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
               "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
               "pbf_max_area": "Maximum local search area (PBF)",
-              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)"
+              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
+              "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
+              "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
             }
           }
         },

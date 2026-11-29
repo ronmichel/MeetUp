@@ -791,6 +791,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     if result is not None and optimize_car_snaps:
         result['snap_strategy']='time_optimized'
         result['snap_domain_m']=list(radii)
+        result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]
         result['snap_candidate_counts']=candidate_counts
         result['snap_target_candidate_counts']=target_counts
         result['snap_connector_model']='mapped_obstacle_filtered_straight_walk'
@@ -817,7 +818,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 result['traffic_snap_edges'][i]=sorted({j for j,f in selected})
             result.update(car_start_snap=starts,car_target_snap=targets,car_start_walk_seconds=walk_start,car_target_walk_seconds=walk_end,
                           car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(times,walk_start,walk_end))])
-    if result is not None and preferred_arrivals is not None and not optimize_car_snaps:
+    if result is not None and preferred_arrivals is not None:
         ptimes,pdist,poffsets,ppaths=[],[],[],[]
         for i,(t,metres,offset,state,tail) in zip(mobile,preferred_arrivals):
             ptimes.append(t); pdist.append(metres); poffsets.append(offset); ppaths.append(path(i,state,tail))

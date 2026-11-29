@@ -193,7 +193,7 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
@@ -202,7 +202,8 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     cases=list(scenarios(points,accuracy))
     base['uncertainty_scenarios_planned']=len(cases)
     unique={tuple(p) for q in cases for p in q}
-    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=max_snap+2}
+    required=max(snap_radii or (max_snap,))
+    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=required+2}
     if invalid:
         base['uncertainty_status']='incomplete_scenarios'
         base['uncertainty_failed_scenarios']=sum(any(tuple(p) in invalid for p in q) for q in cases)
@@ -218,7 +219,7 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
         if key not in seen:
             try:
                 result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
-                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}))
+                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}),**({'optimize_car_snaps':True,'connector_speeds':connector_speeds,'snap_radii':snap_radii} if optimize_car_snaps else {}))
             except SearchSuperseded: raise
             except ValueError: result=None
             seen[key]=result

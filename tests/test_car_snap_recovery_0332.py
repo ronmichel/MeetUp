@@ -128,3 +128,23 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(r['car_target_walk_seconds'][0],210/ (6./3.6),delta=.1)
             self.assertEqual((r['latitude'],r['longitude']),target)
             self.assertEqual(len(c.calls),1)
+
+    async def test_zone_only_expansion_does_not_imply_gps_uncertainty(self):
+        import tempfile
+        from test_mode_switches import init_modes
+        import test_tiles as fixtures
+        from tile_test.tiles import tile_bbox
+        key=point_tile(BASE);south,west,n,e=tile_bbox(key)
+        a=((south+n)/2,(west+e)/2);b=east(a,600);target=north(b,210)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td,raw([a,b],[((1,2),{'maxspeed':'36'})]),limit=100)
+            init_modes(c,2);c.trackers=['person.driver','zone.target']
+            c.settings.update(tracker_1='person.driver',tracker_2='zone.target',car_target_recovery_m=250)
+            c.set_mode(0,'car',True)
+            c.gps_accuracy=[0.,0.]
+            r,_,reason=await c.search_tiles([a,target])
+            self.assertIsNotNone(r,reason)
+            self.assertTrue(r['snap_recovery_expanded'])
+            self.assertFalse(r['snap_recovery_uncertain'])
+            self.assertEqual(r['snap_domain_m'],[100.,250.])
+            self.assertEqual(r['car_connector_speed_kmh'],[5.,None])

@@ -2,7 +2,7 @@
 Only compatible-class, nearly collinear, uniquely attributable line portions apply.
 Raster is deliberately an approximate fallback, never a closure authority.
 """
-from collections import defaultdict, Counter
+from collections import defaultdict, Counter, OrderedDict
 from heapq import heappush, heappop
 import logging
 import time
@@ -223,6 +223,12 @@ class Matcher:
     def __init__(self,profile,zoom=13,previous=None):
         self.profile=profile;self.zoom=zoom
         self.tiles={};self.road={}
+        # RAM-only geometry assignments, never speed observations or raw tiles.
+        self.geometry_cache=OrderedDict()
+        self.geometry_cache_bytes=0
+        self.geometry_cache_limit=8*1024*1024
+        self.geometry_cache_entries=16384
+        self.geometry_hits=0;self.geometry_misses=0
         self.base_times=profile.base_times
         for a in profile.arcs: self.road[a.edge]=a.road
         # Index OSM edges once, with a small margin for ambiguous parallel ways.
@@ -325,57 +331,77 @@ class Matcher:
     def cost_overlay(self,obs,pieces):
         costs={key:o.estimate for key,o in obs.items() if o.estimate!=self.base_times[key]}
         return costs,{key:v for key,v in pieces.items() if key in costs}
-    def vector_intervals(self,tiles):
-        """Map each feature segment to all plausible OSM edges, refusing ties.
-        Geometrically ambiguous matches remain separate from overlapping observations.
+    def feature_geometry(self,f):
+        """Cache only exact geometry/class/direction/closure-policy matches.
+
+        A Matcher belongs to one immutable car profile. Do not transfer these
+        assignments to another graph: even an added parallel edge may create
+        ambiguity. Closure matching deliberately uses a stricter policy.
+        A digest avoids retaining provider polylines/OpenLR or speed values.
         """
+        key=sha256(repr((f.points,f.category,f.two_way,f.closed)).encode()).digest()
+        cached=self.geometry_cache.get(key)
+        if cached is not None:
+            self.geometry_hits+=1
+            self.geometry_cache.move_to_end(key)
+            return cached[0]
+        self.geometry_misses+=1
+        g=self.profile.graph;assignments=[]
+        for c,d in zip(f.points,f.points[1:]):
+            hits=[]
+            for j in self.candidates(c,d,margin=.0005):
+                e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v];road=self.road[j]
+                if not compatible_class(f,road): continue
+                for arc in self.profile.by_edge[j]:
+                    match=segment_overlap(a,b,c,d,arc.forward,limit=12. if road not in ('motorway','trunk') else 18.,clip=not f.closed)
+                    if match: hits.append((j,arc.forward,match))
+            # Preserve the original complete ambiguity test, including nearby
+            # parallel edges of the opposite direction and shared-node rules.
+            for j,forward,(lo,hi,error) in hits:
+                edge=g.edges[j];a,b=g.nodes[edge.u],g.nodes[edge.v]
+                middle=interpolate(a,b,(lo+hi)/2);competing=False
+                for k,other,(l,h,err) in hits:
+                    if k==j: continue
+                    ek=g.edges[k];aa,bb=g.nodes[ek.u],g.nodes[ek.v]
+                    if set((ek.u,ek.v))&set((edge.u,edge.v)): continue
+                    xx,yy=xy(middle,aa);vx,vy=xy(bb,aa);den=vx*vx+vy*vy
+                    t=(xx*vx+yy*vy)/den if den else -1
+                    if l<=t<=h and hypot(xx-t*vx,yy-t*vy)<25 and err<=error+5:
+                        competing=True;break
+                assignments.append((j,forward,lo,hi,error,competing))
+        result=tuple(assignments)
+        # Conservative estimated object footprint, plus a hard entry cap.
+        weight=320+240*len(result)
+        if weight<=self.geometry_cache_limit and self.geometry_cache_entries>0:
+            while self.geometry_cache and (self.geometry_cache_bytes+weight>self.geometry_cache_limit or len(self.geometry_cache)>=self.geometry_cache_entries):
+                _,(_,old_weight)=self.geometry_cache.popitem(last=False)
+                self.geometry_cache_bytes-=old_weight
+            self.geometry_cache[key]=(result,weight);self.geometry_cache_bytes+=weight
+        return result
+
+    def vector_intervals(self,tiles):
+        """Apply current observation values to cached geometric assignments."""
         intervals=defaultdict(list); ambiguous={}; features=0
-        g=self.profile.graph
         for tile,entry in tiles.items():
             closure_log_count=0
             for f in entry.data:
                 trace=f.closed and _LOG.isEnabledFor(logging.DEBUG) and closure_log_count<100
                 accepted=set();rejected=set();max_error=0.
                 features+=1
-                for c,d in zip(f.points,f.points[1:]):
-                    candidates=self.candidates(c,d,margin=.0005)
-                    hits=[]
-                    for j in candidates:
-                        e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v]
-                        road=self.road[j]
-                        if not compatible_class(f,road): continue
-                        for arc in self.profile.by_edge[j]:
-                            match=segment_overlap(a,b,c,d,arc.forward,limit=12. if road not in ('motorway','trunk') else 18.,clip=not f.closed)
-                            if match: hits.append((j,arc.forward,match,arc))
-                    # Parallel same-direction OSM roads with overlapping projected
-                    # traffic coverage are not distinguishable by proximity alone.
-                    for j,forward,(lo,hi,error),arc in hits:
-                        a,b=g.nodes[g.edges[j].u],g.nodes[g.edges[j].v]
-                        middle=interpolate(a,b,(lo+hi)/2)
-                        competing=False
-                        for k,other,(l,h,err),_ in hits:
-                            if k==j: continue
-                            ek=g.edges[k];aa,bb=g.nodes[ek.u],g.nodes[ek.v]
-                            if set((ek.u,ek.v))&set((g.edges[j].u,g.edges[j].v)): continue
-                            xx,yy=xy(middle,aa);vx,vy=xy(bb,aa);den=vx*vx+vy*vy
-                            t=(xx*vx+yy*vy)/den if den else -1
-                            if l<=t<=h and hypot(xx-t*vx,yy-t*vy)<25 and err<=error+5:
-                                competing=True;break
-                        key=(j,forward)
-                        fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
-                        if competing:
-                            # No assignment. Retain the worst finite possibility
-                            # only as an upper interval hypothesis.
-                            bound=fac if fac is not None and isfinite(fac) else inf
-                            ambiguous[key]=max(ambiguous.get(key,1.),bound)
-                            if trace: rejected.add(key)
-                            continue
-                        if fac is None or (not isfinite(fac) and fac!=inf):
-                            ambiguous[key]=inf
-                            continue
-                        intervals[key].append((lo,hi,fac))
-                        if trace:
-                            accepted.add(key);max_error=max(max_error,error)
+                for j,forward,lo,hi,error,competing in self.feature_geometry(f):
+                    key=(j,forward);arc=self.profile.arc_by_key[key]
+                    fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
+                    if competing:
+                        bound=fac if fac is not None and isfinite(fac) else inf
+                        ambiguous[key]=max(ambiguous.get(key,1.),bound)
+                        if trace: rejected.add(key)
+                        continue
+                    if fac is None or (not isfinite(fac) and fac!=inf):
+                        ambiguous[key]=inf
+                        continue
+                    intervals[key].append((lo,hi,fac))
+                    if trace:
+                        accepted.add(key);max_error=max(max_error,error)
                 if trace:
                     closure_log_count+=1
                     ref=sha256(str(f.openlr).encode()).hexdigest()[:10] if f.openlr else None
@@ -440,6 +466,7 @@ class Matcher:
             _LOG.debug('TRAFFIC matching overlay hit tiles=%d elapsed=%.3fs',len(entries),time.monotonic()-start)
             return shared['overlay']
         hits=0;misses=0;features=0
+        geometry_hits,geometry_misses=self.geometry_hits,self.geometry_misses
         available_tiles=vectors.keys()|rasters.keys()
         tokens={t:e.token for t,e in vectors.items()}
         previous=memo.get('vectors') if memo is not None else None
@@ -587,6 +614,7 @@ class Matcher:
         if owner is not None:
             shared['overlay_signature']=signature;shared['overlay']=output
         _LOG.debug('TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
+        _LOG.debug('TRAFFIC geometry cache hits=%d misses=%d entries=%d estimated_bytes=%d',self.geometry_hits-geometry_hits,self.geometry_misses-geometry_misses,len(self.geometry_cache),self.geometry_cache_bytes)
         _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
         if _LOG.isEnabledFor(logging.DEBUG):
             logged=0;total_closed=sum(o.estimate==inf for o in obs.values())

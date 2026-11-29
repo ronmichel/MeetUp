@@ -159,3 +159,33 @@ class DynamicNames(unittest.TestCase):
         registry.async_update_entity.assert_called_once_with('sensor.meetup_travel_time_old',original_name='Travel time person.new')
         self.assertEqual(entity._attr_unique_id,'test_person_1')
         self.assertEqual(entity.entity_id,'sensor.meetup_travel_time_old')
+
+class StoredSourcePreferences(unittest.IsolatedAsyncioTestCase):
+    async def test_zone_options_roundtrip_preserves_walking_preference(self):
+        flow,_,_=load_ui()
+        data={'person_count':2,'tracker_1':'zone.example','tracker_2':'person.example',
+              'endpoint':'https://example.org/api','speed_1':7.5}
+        opts=flow.MeetUpOptionsFlow()
+        opts.hass=None;opts.config_entry=types.SimpleNamespace(data=data,options={})
+        opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
+        with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',return_value='settings'):
+            await opts.async_step_init()
+            result=await opts.async_step_settings({'endpoint':'https://example.org/api','speed_2':6.})
+        self.assertEqual(result['data']['speed_1'],7.5)
+        self.assertEqual(flow.entry_settings(data,result['data'])['speed_1'],7.5)
+        self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{'base':'all_zone_sources'})
+        self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':''},2,allow_unassigned=True),{})
+
+    async def test_zone_and_unassigned_restore_mobile_preferences(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            c.restore_mode(0,'car',True)
+            c.restore_mode(0,'stationary',False)
+            c.set_traffic(0,True,restore=True)
+            self.assertEqual(c.requested_modes()[0],'stationary')
+            self.assertFalse(c.requested_traffic()[0])
+            c.trackers[0]=''
+            self.assertEqual(c.requested_modes()[0],'car')
+            c.trackers[0]='person.new'
+            self.assertEqual(c.requested_modes()[0],'car')
+            self.assertTrue(c.requested_traffic()[0])

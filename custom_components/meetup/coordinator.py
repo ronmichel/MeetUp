@@ -651,7 +651,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # state takes precedence. Walking itself always has a positive speed.
         self.stationary_modes = [v == 0 and not is_zone_source(t) for v,t in zip(configured_speeds(self.settings),configured_trackers(self.settings))]
         for i, stationary in enumerate(self.stationary_modes, 1):
-            if stationary or self.source_is_zone(i-1):
+            if stationary:
                 self.settings[f'speed_{i}'] = DEFAULT_SPEED
         self._mode_defaults = tuple(self.stationary_modes)
         self._restored_modes = {}
@@ -2988,7 +2988,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def set_traffic(self,index,enabled,*,restore=False):
-        if self.requested_source_is_zone(index): return
+        if not restore and self.requested_source_is_zone(index): return
         if not hasattr(self,'traffic_modes'): self.traffic_modes=[False]*len(self.requested_modes());self._traffic_explicit=set()
         if restore and index in self._traffic_explicit: return
         if not restore:
@@ -2996,7 +2996,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if enabled and self.requested_modes()[index]!='car': return
         if self.traffic_modes[index]==bool(enabled): return
         self.traffic_modes[index]=bool(enabled)
-        self._mode_changed()
+        if not self.requested_source_is_zone(index): self._mode_changed()
 
     def conflict_fields(self):
         fields=('tile_conflict_keys','tile_missing_ref_keys')
@@ -3013,17 +3013,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
         return lambda: self._mode_listeners.discard(listener)
 
     @callback
-    def _select_mode(self, index, mode):
-        if self.requested_source_is_zone(index): return
-        if self.requested_modes()[index] == mode:
+    def _select_mode(self, index, mode, *, restore=False):
+        if not restore and self.requested_source_is_zone(index): return
+        if (self.car_modes[index],self.stationary_modes[index]) == (mode=='car',mode=='stationary'):
             return
         self.car_modes[index] = mode == 'car'
         self.stationary_modes[index] = mode == 'stationary'
-        self._mode_changed()
+        if not self.requested_source_is_zone(index): self._mode_changed()
 
     @callback
     def restore_mode(self, index, mode, state):
-        if self.requested_source_is_zone(index): return
         # Restore the pair independent of entity registration order. In the
         # event of inconsistent restored states, Stationary wins over Car.
         if index in self._explicit_modes:
@@ -3034,7 +3033,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         car = values.get('car')
         selected = ('stationary' if stationary is True else 'car' if car is True
                     else 'stationary' if stationary is None and self._mode_defaults[index] else 'walking')
-        self._select_mode(index, selected)
+        self._select_mode(index, selected, restore=True)
 
     @callback
     def set_mode(self, index, mode, enabled):

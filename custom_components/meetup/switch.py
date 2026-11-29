@@ -28,16 +28,22 @@ class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
     def is_on(self):
         return self.coordinator.requested_modes()[self.i] == self.mode
 
+    @property
+    def extra_state_attributes(self):
+        modes=getattr(self.coordinator,'car_modes' if self.mode=='car' else 'stationary_modes',())
+        return {'mode_preference':bool(modes[self.i]) if len(modes)>self.i else False}
+
     def coordinator_state(self):
-        return (self.available, self.is_on)
+        return (self.available, self.is_on, self.extra_state_attributes)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        if self.available:
-            previous = await self.async_get_last_state()
-            state = previous.state if previous is not None else None
-            self.coordinator.restore_mode(self.i, self.mode,
-                                          state == 'on' if state in ('on', 'off') else None)
+        previous = await self.async_get_last_state()
+        state = previous.state if previous is not None else None
+        preference=getattr(previous,'attributes',{}).get('mode_preference')
+        if type(preference) is not bool:
+            preference=state=='on' if state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]) else None
+        self.coordinator.restore_mode(self.i,self.mode,preference)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature = self.coordinator_state()
@@ -78,12 +84,11 @@ class TrafficMode(ModeSwitch):
 
     async def async_added_to_hass(self):
         await MeetingEntity.async_added_to_hass(self)
-        if not is_zone_source(self.coordinator.trackers[self.i]):
-            previous=await self.async_get_last_state()
-            state=previous.state if previous is not None else None
-            preference=getattr(previous,'attributes',{}).get('traffic_preference')
-            if type(preference) is bool: self.coordinator.set_traffic(self.i,preference,restore=True)
-            elif state in ('on','off'): self.coordinator.set_traffic(self.i,state=='on',restore=True)
+        previous=await self.async_get_last_state()
+        state=previous.state if previous is not None else None
+        preference=getattr(previous,'attributes',{}).get('traffic_preference')
+        if type(preference) is bool: self.coordinator.set_traffic(self.i,preference,restore=True)
+        elif state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]): self.coordinator.set_traffic(self.i,state=='on',restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature=self.coordinator_state()

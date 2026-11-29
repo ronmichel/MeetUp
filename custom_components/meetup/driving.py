@@ -322,6 +322,20 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
+def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,extra_fractions=None,hint=None):
+    """Finite model: safe projections, all endpoints, closure boundaries and
+    an optional previously used attachment that is still accessible today."""
+    prior=defaultdict(set)
+    if hint is not None and distance(p,hint)<=radius+.05:
+        for j,f,_ in radius_snaps(profile.graph,hint,.05):
+            prior[j].add(f)
+    def fractions(j):
+        return prior[j]|set(extra_fractions(j) if extra_fractions is not None else
+                            position_filter.boundaries(j) if hasattr(position_filter,'boundaries') else ())
+    return choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge,
+                   position_filter=position_filter,extra_fractions=fractions)
+
+
 class CostOverlay:
     """Validated, immutable costs scoped to exactly one car profile.
 
@@ -420,7 +434,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -435,6 +449,18 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     # No provider/HTTP calls are made here. Enforce the global speed cap
     # so even supplied costs cannot invalidate geographic lower bounds.
     snap_options=snap_options or {}
+    snap_hints=snap_hints or {}
+    radii=tuple(snap_radii) if snap_radii is not None else (max_snap,)*n
+    foot=tuple(connector_speeds) if connector_speeds is not None else tuple(CONNECTOR_KMH/3.6 if m=='car' else v for m,v in zip(modes,speeds))
+    if len(radii)!=n or len(foot)!=n or any(not isfinite(r) or r<0 for r in radii) or any(m=='car' and (not isfinite(v) or not 0<v<=speeds[i]) for i,(m,v) in enumerate(zip(modes,foot))):
+        raise ValueError('Invalid snap radius or walking connector speed')
+    def optimized(i): return optimize_car_snaps and modes[i]=='car'
+    start_walk=tuple(car_start_walk) if car_start_walk is not None else (True,)*n
+    if len(start_walk)!=n: raise ValueError('Invalid mixed routing preferences')
+    def start_connector(i,d):
+        # Without mixed access, a GPS offset is not a physical walking leg.
+        # Charge the optimistic car-cap correction to preserve geometric bounds.
+        return d/speeds[i] if optimized(i) and not start_walk[i] else connector(i,d)
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
     traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
     if overlay is None:
@@ -542,13 +568,36 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             if not isfinite(cost): continue
             l,r=(lo,hi) if canonical else (1-hi,1-lo)
             li.append((cost-slope*x,slope,l,r,state,a.edge,a.forward,start,metres,offset,canonical,a.length))
-    def connector(i,d): return d/(CONNECTOR_KMH/3.6 if modes[i]=='car' else speeds[i])
-    def offer(i,state,t,metres,offset,link):
+    def connector(i,d): return d/(foot[i] if modes[i]=='car' else speeds[i])
+    roots=[{} for _ in points]; final_snaps={}; candidate_counts=[0]*n; target_counts=[0]*n
+    if optimize_car_snaps and fixed_progress is not None:
+        fixed_progress.update(snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts)
+    def attachment_options(i,target,position_filter,endpoint_edges):
+        slot=anchor if target else i
+        key=(i,target)
+        if key in snap_options: return snap_options[key]
+        profile=profiles[modes[i]]
+        hint=snap_hints.get((i,target))
+        if optimized(i) and (target or start_walk[i] or (recover_car_start and radii[i]>max_snap)):
+            found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
+        elif target and optimize_zone_target:
+            found=choices(profile,points[slot],radii[slot],True,target=True,position_filter=position_filter,endpoint_edges=range(len(profile.graph.edges)))
+        else:
+            found=choices(profile,points[slot],radii[slot],alternative if not optimized(i) else False,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)
+        if hint is not None and optimized(i):
+            # History is only a deterministic tie-order hint. Every current
+            # candidate is still independently checked and evaluated.
+            found=sorted(found,key=lambda c:(c[2],distance(hint,interpolate(profile.graph.nodes[profile.graph.edges[c[0]].u],profile.graph.nodes[profile.graph.edges[c[0]].v],c[1])),c[0],c[1]))
+        return found
+    def offer(i,state,t,metres,offset,link,root=None):
         if t < pending[i].get(state,inf):
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
+            if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
             heappush(heap,(t+remaining(i,state[0]),i,state,t))
-    def finish(i,t,metres,offset,state,tail,target_offset):
-        if t < finals.get(i,(inf,))[0]: finals[i]=(t,metres,offset,state,tail,target_offset)
+    def finish(i,t,metres,offset,state,tail,target_offset,root=None,target=None):
+        if t < finals.get(i,(inf,))[0]:
+            finals[i]=(t,metres,offset,state,tail,target_offset)
+            final_snaps[i]=(root if root is not None else roots[i].get(state),target)
     for i in mobile:
         profile=profiles[modes[i]]
         if anchor is not None and tuple(points[i])==tuple(points[anchor]):
@@ -556,22 +605,24 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             continue
         endpoint_edges=closed_edges if modes[i]=='car' and i in traffic_sources else ()
         position_filter=position_allowed(profile,car_times,car_pieces) if endpoint_edges else None
-        try: start=snap_options[(i,False)] if (i,False) in snap_options else choices(profile,points[i],max_snap,alternative,position_filter=position_filter,endpoint_edges=endpoint_edges)
+        try: start=attachment_options(i,False,position_filter,endpoint_edges)
         except ValueError as exc: raise SnapError(i,f'{modes[i]}: {exc}') from exc
         if not start: raise SnapError(i,'No accessible road with unobstructed mapped connector within configured snap radius for '+modes[i])
+        candidate_counts[i]=len(start)
         offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
         if anchor is not None:
-            try: target=snap_options[(i,True)] if (i,True) in snap_options else choices(profile,points[anchor],max_snap,alternative,target=True,position_filter=position_filter,endpoint_edges=endpoint_edges)
+            try: target=attachment_options(i,True,position_filter,endpoint_edges)
             except ValueError: target=[]
             if not target: raise SnapError(anchor,'No accessible target road with unobstructed mapped connector within configured snap radius for '+modes[i])
+            target_counts[i]=len(target)
             offsets[anchor]=max(offsets[anchor],target[0][2]); target_choices[i]=defaultdict(list); snap_edges[i].update(j for j,_,_ in target); snap_positions[i].extend((j,f) for j,f,_ in target)
             for j,t,d in target:
                 e=profile.graph.edges[j]
-                if t<=1e-9: target_choices[i][e.u].append((None,0.,d))
-                elif t>=1-1e-9: target_choices[i][e.v].append((None,0.,d))
+                if t<=1e-9: target_choices[i][e.u].append((None,0.,d,j,t))
+                elif t>=1-1e-9: target_choices[i][e.v].append((None,0.,d,j,t))
                 else:
                     for a in profile.by_edge[j]:
-                        if isfinite(partial_cost(i,a,0. if a.forward else 1.,t)): target_choices[i][a.u].append((a,t if a.forward else 1-t,d))
+                        if isfinite(partial_cost(i,a,0. if a.forward else 1.,t)): target_choices[i][a.u].append((a,t if a.forward else 1-t,d,j,t))
             # Direct same-segment start-to-target path, including one-way.
             by_target=defaultdict(list)
             for j,t,d in target: by_target[j].append((t,d))
@@ -581,19 +632,19 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         f=(t-s) if a.forward else (s-t)
                         cost=partial_cost(i,a,s,t) if f>=0 else inf
                         if isfinite(cost):
-                            finish(i,connector(i,d+td)+cost,d+td+f*a.length,d,None,(j,a.forward,s,t),td)
+                            finish(i,start_connector(i,d)+connector(i,td)+cost,d+td+f*a.length,d,None,(j,a.forward,s,t),td,root=(j,s),target=(j,t))
         for j,s,d in start:
             e=profile.graph.edges[j]
             if s<=1e-9 or s>=1-1e-9:
                 node=e.u if s<=1e-9 else e.v
-                offer(i,profile.state(node),connector(i,d),d,d,None)
+                offer(i,profile.state(node),start_connector(i,d),d,d,None,root=(j,s))
             else:
                 for a in profile.by_edge[j]:
                     cost=partial_cost(i,a,s,1. if a.forward else 0.)
                     if not isfinite(cost): continue
                     f=1-s if a.forward else s
-                    offer(i,profile.state(a.v,a.way,a.u),connector(i,d)+cost,d+f*a.length,d,
-                          (None,(j,a.forward,s,1. if a.forward else 0.)))
+                    offer(i,profile.state(a.v,a.way,a.u),start_connector(i,d)+cost,d+f*a.length,d,
+                          (None,(j,a.forward,s,1. if a.forward else 0.)),root=(j,s))
     iterations=0
     while heap:
         iterations+=1
@@ -613,10 +664,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     score=(t,sum(arrivals[k][node][0] for k in mobile),profile.graph.nodes[node],node)
                     if best_node is None or score<best_score: best_score=score; best=t; best_node=node
         if anchor is not None:
-            for a,f,d in target_choices[i].get(node,()):
+            for a,f,d,j,fraction in target_choices[i].get(node,()):
                 if a is None or profile.allowed(state,a):
                     finish(i,t+(partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0)+connector(i,d),lengths[i][state]+(f*a.length if a else 0)+d,
-                           start_offset[i][state],state,(a.edge,a.forward,0. if a.forward else 1.,f if a.forward else 1-f) if a else None,d)
+                           start_offset[i][state],state,(a.edge,a.forward,0. if a.forward else 1.,f if a.forward else 1-f) if a else None,d,target=(j,fraction))
         for a in profile.adjacency.get(node,()):
             if profile.allowed(state,a) and isfinite(weight(i,a)):
                 nd=t+weight(i,a)
@@ -691,7 +742,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         # without first going to an endpoint or changing direction.
                         for f,d in source_snaps[i].get(j,()):
                             at=f if canonical else 1-f
-                            t=connector(i,d)
+                            t=start_connector(i,d)
                             add_lines(li,i,a,canonical,f,t,None,d,d)
                 if not li: break
                 lines.append(li)
@@ -745,6 +796,41 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 'distance_m':max(ds),'individual_m':ds,'snap_m':offsets,'settled':sum(map(len,settled)),
                 'meeting_candidate_model':'shared_local_road_segments' if anchor is None else 'fixed_gps_target',
                 'route_paths':paths,'traffic_snap_edges':[sorted(e) for e in snap_edges],'traffic_snap_positions':snap_positions,'snap_strategy':'alternative_local' if alternative else 'nearest'}
+    if result is not None and optimize_car_snaps:
+        result['zone_target_mixed']=bool(optimize_zone_target and anchor is not None)
+        result['snap_strategy']='time_optimized'
+        result['snap_domain_m']=list(radii)
+        result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]
+        result['snap_candidate_counts']=candidate_counts
+        result['snap_target_candidate_counts']=target_counts
+        result['snap_connector_model']='mapped_obstacle_filtered_straight_walk'
+        if anchor is not None or best_arrivals is not None:
+            starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n;correction=[0.]*n
+            for k,i in enumerate(mobile):
+                if anchor is not None:
+                    root,target=final_snaps.get(i,(None,None))
+                    start_m,end_m=finals[i][2],finals[i][5]
+                else:
+                    _,_,start_m,state,tail=best_arrivals[k]
+                    root=roots[i].get(state) if state is not None else (tail[0],tail[2]) if tail is not None else None
+                    target=None;end_m=0.
+                if not optimized(i): continue
+                def coordinate(snap):
+                    if snap is None: return None
+                    j,f=snap;e=profiles[modes[i]].graph.edges[j]
+                    return interpolate(profiles[modes[i]].graph.nodes[e.u],profiles[modes[i]].graph.nodes[e.v],f)
+                starts[i]=coordinate(root);targets[i]=coordinate(target)
+                walk_start[i]=start_connector(i,start_m) if start_walk[i] else 0.
+                correction[i]=start_connector(i,start_m) if not start_walk[i] else 0.
+                walk_end[i]=connector(i,end_m)
+                # Only the chosen attachments are part of the upper witness.
+                selected=[v for v in (root,target) if v is not None]
+                result['traffic_snap_positions'][i]=selected
+                result['traffic_snap_edges'][i]=sorted({j for j,f in selected})
+            result.update(car_start_snap=starts,car_target_snap=targets,car_start_walk_seconds=walk_start,car_target_walk_seconds=walk_end,
+                          car_start_snap_correction_seconds=correction,car_start_walk_enabled=[bool(start_walk[i] and modes[i]=='car') for i in range(n)],
+                          car_start_recovery=bool(recover_car_start),
+                          car_drive_seconds=[max(0.,t-a-b-c) if modes[i]=='car' else 0. for i,(t,a,b,c) in enumerate(zip(times,walk_start,walk_end,correction))])
     if result is not None and preferred_arrivals is not None:
         ptimes,pdist,poffsets,ppaths=[],[],[],[]
         for i,(t,metres,offset,state,tail) in zip(mobile,preferred_arrivals):
@@ -754,11 +840,12 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                              'distance_m':max(pdist),'individual_m':pdist,'snap_m':poffsets,'route_paths':ppaths}
     if anchor is not None and fixed_progress is not None:
         fixed_progress.update(unreachable=tuple(i for i in mobile if i not in finals),
-                              snap_m=tuple(offsets), anchor=anchor)
+                              snap_m=tuple(radii if optimize_car_snaps else offsets), anchor=anchor)
+        if optimize_car_snaps: fixed_progress.update(snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts,reachable_states=[len(v) for v in settled])
     bounds={'skip_reason':'not_evaluated'}
-    if index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (not alternative or result is None))):
+    if index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (optimize_car_snaps or not alternative or result is None))):
         clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
-        if all(d>o+SAFETY_M for d,o in zip(clearance,([max_snap]*n if alternative or snap_options or optimistic_boundary else offsets))):
+        if all(d>o+SAFETY_M for d,o in zip(clearance,(radii if optimize_car_snaps or alternative or snap_options or optimistic_boundary else offsets))):
             scores={c.key:[inf]*n for c in candidates if c.key is not None}
             if anchor is None:
                 vals=index.mobile(points,speeds,[{k:v[0] for k,v in ar.items()} for ar in arrivals],cutoff,scores=scores)
@@ -778,7 +865,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         for local in index.rank_targets(p,scores): local[i]=min(local[i],t)
                     vals.append(best_attachment)
                 pair_checks=0
-                if astar and fixed_two_sided and result is not None and all(x>max_snap+SAFETY_M for x in clearance):
+                if astar and fixed_two_sided and result is not None and all(x>r+SAFETY_M for x,r in zip(clearance,radii)):
                     from .graph_bounds import fixed_attachment_pair_bound
                     for i in mobile:
                         H=horizon(i)
@@ -805,7 +892,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                                 reverse[node]=cost
                                 heappush(queue,(f,cost,node))
                         for node,choices_at_node in target_choices[i].items():
-                            for a,f,d in choices_at_node:
+                            for a,f,d,j,fraction in choices_at_node:
                                 cost=partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0.
                                 backward_offer(node,cost+connector(i,d))
                         last=[]
@@ -826,7 +913,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # Static nearest-snap mixed proof only; no traffic rematching,
             # alternative snap assumptions or incomplete snap-radius domain.
             if (anchor is None and result is not None and not car_times and not alternative
-                    and not snap_options and not optimistic_boundary
+                    and not snap_options and not optimistic_boundary and not optimize_car_snaps
                     and all(x>max_snap+SAFETY_M for x in clearance)):
                 from .graph_bounds import strengthen_mixed_mobile
                 vals,domains=strengthen_mixed_mobile(index,profiles,modes,speeds,arrivals,start_choices,cutoff,vals,result['travel_seconds'])
@@ -834,7 +921,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     'sealed_walking_domains':domains,'fixed_astar':astar,'fixed_pair_checks':pair_checks if anchor is not None else 0}
             if optimistic_boundary:
                 bounds.update(optimistic_boundary=True, snap_domain='full_radius', cost_scope='frozen_matched_costs')
-            if anchor is not None and result is None and alternative:
+            if anchor is not None and result is None and (alternative or optimize_car_snaps):
                 bounds['fixed_unreachable_sealed']=any(i not in finals and vals[i]==inf for i in mobile)
         else: bounds={'skip_reason':'snap_not_covered','nodes':len(index.nodes)}
+    if optimize_car_snaps: bounds['snap_domain_m']=radii
     return result,bounds

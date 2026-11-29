@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.31 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.32 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,36 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Time-optimized car snap recovery (0.3.32)
+
+The per-source **Allow mixed routing** switch (off by default, available only in car mode) controls walking access to the car. When enabled, car routes minimize walking access time plus directed driving and fixed-target walking egress time. When disabled, the ordinary GPS snap is used, with a small optimistic car-cap distance correction, not a walking leg. Target attachment remains independent of this switch. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
+configured walking speed for both connectors. The target coordinate remains
+unchanged. Every permitted normal-radius attachment competes on total time.
+The finite candidate domain comprises mapped edge projections, endpoints,
+applicable closure boundaries and independently revalidated previous successful
+attachments. This is a model of unobstructed mapped straight-distance walking
+connectors, not a separate pedestrian-network itinerary or a guarantee of
+parking or the continuous optimum at every point along a road.
+
+If the normal-domain route is infeasible, the mobile radius is increased by
+reported GPS accuracy, capped by `car_gps_recovery_m` (default 500 m,
+range 0–1000 m). The independent fixed-target radius can grow to
+`car_target_recovery_m` (default 500 m, range 0–3000 m); zero disables that
+extension and the normal radius is never reduced. Both are advanced settings.
+Recovery also applies when traffic closures disconnect the normal model, with
+the same pinned traffic observations and quota. Unreachable normal snaps do
+not by themselves prove disconnection. Geographic certification covers the
+entire modeled snap domain; the traffic upper witness uses the actual chosen
+attachments. An expanded mobile attachment is an estimate, whereas an exact
+fixed zone with an extended target domain can still be model-certified.
+
+The status sensor exposes `car_start_snap`, `car_target_snap`,
+`car_start_walk_seconds`, `car_drive_seconds`,
+`car_target_walk_seconds`, `car_connector_speed_kmh`,
+`snap_domain_m`, `snap_recovery_expanded`, `snap_recovery_uncertain`
+and candidate/reachable-state counts. Coordinates are not included in exported
+safe diagnostics. Larger domains can require additional map and traffic work.
 
 ## Source lifecycle hardening (0.3.31)
 

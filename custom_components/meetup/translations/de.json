@@ -46,7 +46,9 @@
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)",
-              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)"
+              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)",
+              "car_target_recovery_m": "Erweiterter Ziel-Snap-Radius für Auto (0 = keine Erweiterung)",
+              "car_gps_recovery_m": "Maximaler zusätzlicher GPS-Snap-Radius für Auto (0 = aus)"
             }
           }
         }
@@ -114,7 +116,9 @@
               "overpass_fallbacks": "Overpass-Ersatzserver (auto, off = aus, oder durch Leerzeichen/Kommas getrennte URLs)",
               "pbf_index_dir": "PBF-Indexverzeichnis (!clear = automatisch /media/meetup oder /config/meetup_cache)",
               "pbf_max_area": "Maximale lokale Suchfläche (PBF)",
-              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)"
+              "traffic_geometry_cache_mib": "Geometriecache (0 = aus; geschätztes RAM-Limit)",
+              "car_target_recovery_m": "Erweiterter Ziel-Snap-Radius für Auto (0 = keine Erweiterung)",
+              "car_gps_recovery_m": "Maximaler zusätzlicher GPS-Snap-Radius für Auto (0 = aus)"
             }
           }
         },
@@ -224,6 +228,9 @@
       },
       "traffic_mode": {
         "name": "Verkehrsinformationen verwenden {tracker}"
+      },
+      "mixed_routing_mode": {
+        "name": "Gemischtes Routing erlauben ({tracker})"
       }
     },
     "select": {

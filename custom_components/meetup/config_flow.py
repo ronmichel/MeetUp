@@ -19,6 +19,8 @@ NUMBER_FIELDS = (
     ('movement', 0, 100, int, 'm'),
     ('optimization_tolerance', 0, 300, int, 's'),
     ('max_snap', 5, 500, int, 'm'),
+    ('car_target_recovery_m', 0, 3000, int, 'm'),
+    ('car_gps_recovery_m', 0, 1000, int, 'm'),
     ('max_area', 4, 1000, int, 'km²'),
     ('pbf_max_area', 64, 4096, int, 'km²'),
     ('cache_days', 1, 30, int, 'd'),
@@ -34,7 +36,7 @@ NUMBER_FIELDS = (
     ('traffic_zoom', 12, 14, int, None),
     ('traffic_geometry_cache_mib', 0, 128, int, 'MiB'),
 )
-EXPERT = frozenset({'max_snap', 'max_area', 'pbf_max_area', 'cache_days', 'max_gps_age_seconds',
+EXPERT = frozenset({'max_snap', 'car_target_recovery_m', 'car_gps_recovery_m', 'max_area', 'pbf_max_area', 'cache_days', 'max_gps_age_seconds',
                     'daily_requests', 'daily_mib', 'max_response_mib', 'cache_max_mib', 'pbf_path', 'pbf_index_dir', 'overpass_fallbacks',
                     'traffic_vector_limit','traffic_raster_limit','traffic_reset_day','traffic_ttl','traffic_zoom','traffic_geometry_cache_mib','traffic_strategy','traffic_api_key','traffic_refresh_stationary'})
 

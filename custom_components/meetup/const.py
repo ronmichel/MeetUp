@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.31'
+VERSION = '0.3.32'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -9,7 +9,7 @@ DEFAULT_SPEED = 5.0
 MIB = 1024 * 1024
 PLATFORMS = ['sensor', 'device_tracker', 'switch', 'select']
 ATTRIBUTION = '© OpenStreetMap contributors — https://www.openstreetmap.org/copyright'
-DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':10,'max_snap':100,'max_area':64,'cache_days':7,'max_gps_age_seconds':0,'daily_requests':24,'daily_mib':10,'max_response_mib':32,'cache_max_mib':0,'endpoint':'https://overpass-api.de/api/interpreter'}
+DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':10,'max_snap':100,'car_target_recovery_m':500,'car_gps_recovery_m':500,'max_area':64,'cache_days':7,'max_gps_age_seconds':0,'daily_requests':24,'daily_mib':10,'max_response_mib':32,'cache_max_mib':0,'endpoint':'https://overpass-api.de/api/interpreter'}
 
 DEFAULTS.update(pbf_path='', pbf_index_dir='', pbf_max_area=1024, overpass_fallbacks='auto')
 
@@ -17,6 +17,7 @@ DEFAULTS.update(traffic_api_key='', traffic_strategy='raster_first', traffic_vec
 
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
 DETAILS = (
+    'snap_recovery_stage', 'snap_recovery_expanded', 'snap_recovery_uncertain', 'car_connector_speed_kmh', 'snap_domain_m', 'snap_candidate_counts', 'snap_target_candidate_counts', 'mixed_routing_enabled', 'car_start_walk_enabled', 'car_start_snap_correction_seconds', 'car_start_recovery', 'zone_target_mixed', 'zone_target_candidates', 'zone_target_walk_seconds', 'zone_start_alternative', 'car_start_walk_seconds', 'car_target_walk_seconds', 'car_drive_seconds', 'car_snap_search_stage', 'car_snap_search_radii_m', 'car_snap_search_candidate_counts', 'car_snap_search_target_counts', 'car_snap_search_reached_states', 'car_start_snap', 'car_target_snap',
     'boundary_fixed_pair_checks', 'boundary_sealed_walking_domains', 'graph_activations', 'graph_build_seconds', 'walking_incremental_builds', 'car_incremental_builds', 'mixed_solver_seconds', 'local_search_cache_hits', 'local_search_pbf_tiles_generated',
     'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
     'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',

@@ -78,6 +78,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     check_cancelled(cancel)
     profile=matcher.profile;result=initial;bounds=initial_bounds
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
+    _LOG.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
     graph_points=profile.graph.nodes.values()
     # Bounds of the actual graph (including OSM ways overhanging map tiles).
@@ -145,6 +146,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             if obs and result is not None:
                 incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
                 if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+                        and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
                         and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                         and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
                         and incumbent['travel_seconds']<=initial['travel_seconds']+tolerance

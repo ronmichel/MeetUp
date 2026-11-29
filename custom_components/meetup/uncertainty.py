@@ -2,7 +2,7 @@
 import logging
 from itertools import combinations
 from math import asin, atan2, ceil, cos, degrees, isfinite, radians, sin
-from .routing import R, distance, solve, nearest, travel_speeds, fixed_scenario_costs
+from .routing import R, distance, solve, solve_zone, nearest, travel_speeds, fixed_scenario_costs
 from .cancellation import check_cancelled, SearchSuperseded
 
 _LOGGER=logging.getLogger(__name__)
@@ -72,13 +72,47 @@ def empty_estimate(accuracy, *, fixed=False):
           'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_status':'unknown'}
 
 
+def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None):
+    """Batch all scenario starts sharing an exact zone into one reverse search."""
+    anchor=speeds.index(0)
+    batches={}
+    for q in cases:
+        target=tuple(q[anchor])
+        batches.setdefault(target,{target:None}).update((tuple(p),None) for i,p in enumerate(q) if i!=anchor)
+    answers={}
+    for q in cases:
+        check_cancelled(cancel)
+        target=tuple(q[anchor])
+        if target not in answers:
+            positions=list(batches[target])
+            if len(positions)==1:
+                answers[target]={target:(0.,0.,0.)}
+            else:
+                result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel)
+                if result is None:
+                    yield None
+                    return
+                answers[target]={p:(result['individual_m'][i],result['snap_m'][i] if i else 0.,
+                                   result.get('zone_target_walk_seconds',[0.]*len(positions))[i])
+                                 for i,p in enumerate(positions)}
+        lengths=[answers[target][tuple(p)] for p in q]
+        times=[d/v if v else 0. for (d,_,_),v in zip(lengths,speeds)]
+        offsets=[offset for _,offset,_ in lengths]
+        offsets[anchor]=max(end for _,_,end in lengths)
+        yield {'latitude':target[0],'longitude':target[1],'travel_seconds':max(times),
+               'individual_seconds':times,'snap_m':offsets}
+
+
 def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, cancel=None):
     check_cancelled(cancel)
     speeds = travel_speeds(points, speeds)
     if len(accuracy) != len(points):
         raise ValueError('Scenario accuracy count mismatch')
     fixed = 0 in speeds
+    zone=fixed and selected.get('snap_strategy')=='zone_target_optimized'
+    target_radius=selected['snap_domain_m'][speeds.index(0)] if zone else max_snap
     base = empty_estimate(accuracy, fixed=fixed)
+    if zone: base['uncertainty_method']='gps_zone_attachment_scenarios'
     if any(a is None for a in accuracy):
         base['uncertainty_status']='missing_gps_accuracy'
         return base
@@ -102,6 +136,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
     min_time=max_time=ref
     cases=list(scenarios(points,accuracy))
     base["uncertainty_scenarios_planned"]=len(cases)
+    zone_targets={tuple(q[speeds.index(0)]) for q in cases} if zone else set()
     unique={tuple(p) for q in cases for p in q}
     # Check each distinct location once; invalid coverage makes the entire
     # estimate unavailable regardless of successful remaining scenarios.
@@ -115,6 +150,11 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
         if not coverage.contains(p) or clearances[p] <= 0:
             invalid.add(p)
             continue
+        if zone:
+            # A complete domain is needed; a farther target may be optimal.
+            radius=max(max_snap,target_radius) if p in zone_targets else max_snap
+            if clearances[p]<=radius: invalid.add(p)
+            continue
         try:
             _, _, offset = nearest(graph, p,max_distance=max_snap)
         except ValueError:
@@ -127,7 +167,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
                     uncertainty_failed_scenarios=sum(any(tuple(p) in invalid for p in q) for q in cases))
         return base
     kw={'cancel':cancel} if cancel is not None else {}
-    fixed_results = fixed_scenario_costs(graph, cases, speeds, max_snap,**kw) if fixed else None
+    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,alternative=selected.get('zone_start_alternative',False),**kw) if zone else fixed_scenario_costs(graph, cases, speeds, max_snap,**kw)) if fixed else None
     for q in cases:
         check_cancelled(cancel)
         count+=1
@@ -193,7 +233,7 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
@@ -202,7 +242,8 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     cases=list(scenarios(points,accuracy))
     base['uncertainty_scenarios_planned']=len(cases)
     unique={tuple(p) for q in cases for p in q}
-    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=max_snap+2}
+    required=max(snap_radii or (max_snap,))
+    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=required+2}
     if invalid:
         base['uncertainty_status']='incomplete_scenarios'
         base['uncertainty_failed_scenarios']=sum(any(tuple(p) in invalid for p in q) for q in cases)
@@ -218,7 +259,7 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
         if key not in seen:
             try:
                 result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
-                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}))
+                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}),**({'optimize_car_snaps':True,'connector_speeds':connector_speeds,'snap_radii':snap_radii,'car_start_walk':car_start_walk,'recover_car_start':recover_car_start,'optimize_zone_target':optimize_zone_target} if optimize_car_snaps else {}))
             except SearchSuperseded: raise
             except ValueError: result=None
             seen[key]=result

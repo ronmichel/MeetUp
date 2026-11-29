@@ -55,8 +55,7 @@ https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 
 ## Time-optimized car snap recovery (0.3.32)
 
-Car routes minimize the sum of the driver's walking access time, directed
-driving time and (for a fixed target) walking egress time, using the driver's
+The per-source **Allow mixed routing** switch (off by default, available only in car mode) controls walking access to the car. When enabled, car routes minimize walking access time plus directed driving and fixed-target walking egress time. When disabled, the ordinary GPS snap is used, with a small optimistic car-cap distance correction, not a walking leg. Target attachment remains independent of this switch. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
 configured walking speed for both connectors. The target coordinate remains
 unchanged. Every permitted normal-radius attachment competes on total time.
 The finite candidate domain comprises mapped edge projections, endpoints,

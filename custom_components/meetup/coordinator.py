@@ -3582,11 +3582,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.uncertainty_result=data
             self.log('UNCERTAINTY mixed elapsed=%.3fs status=%s',self._uncertainty_elapsed,data['uncertainty_status'])
             return data
-        if result.get('snap_strategy') == 'zone_target_optimized':
-            # Nearest-only sensitivity would evaluate a different target domain.
-            data=empty_estimate(accuracy,fixed=True)
-            data['uncertainty_status']='alternative_snap'
-            return data
         if result.get('snap_strategy') == 'alternative_local':
             # Ordinary GPS scenarios use nearest-only snapping; mixing the
             # two models would produce a misleading uncertainty estimate.
@@ -3595,7 +3590,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return data
         # Keep graph identity in the memo, not just id(graph), which can be reused.
         speeds = self.routing_speeds(points)
-        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'])
+        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'))
         if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
             self.log('UNCERTAINTY reusing estimate')
             return self.uncertainty_result

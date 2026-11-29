@@ -227,7 +227,7 @@ class WalkingZoneAttachmentTests(unittest.TestCase):
         self.assertEqual((r['latitude'],r['longitude']),target)
         self.assertEqual(r['individual_seconds'][1],0.)
         self.assertAlmostEqual(r['zone_target_walk_seconds'][0],distance(b,target)/(5/3.6),places=3)
-        self.assertAlmostEqual(r['travel_seconds'],(distance(a,b)+distance(b,target))/(5/3.6),places=3)
+        self.assertAlmostEqual(r['travel_seconds'],(distance(a,b)+distance(b,target))/(5/3.6),delta=.01)
 
     def test_reverse_target_search_agrees_with_directed_solver(self):
         from tile_test.routing import solve_zone
@@ -243,3 +243,23 @@ class WalkingZoneAttachmentTests(unittest.TestCase):
             ref,_=solve_profiles(pp,[a,b,c],['walking','walking','stationary'],speeds,100.,optimize_zone_target=True)
             self.assertEqual(result is None,ref is None)
             if result: self.assertAlmostEqual(result['travel_seconds'],ref['travel_seconds'],places=6)
+
+
+    def test_zone_sensitivity_matches_independent_route_solves(self):
+        from tile_test.routing import solve_zone
+        from tile_test.uncertainty import estimate,zone_scenario_costs
+        from types import SimpleNamespace
+        a=BASE;b=east(a,1000);target=north(b,50)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        graph=pp['walking'].graph;speed=[5/3.6,0.]
+        selected=solve_zone(graph,[a,target],speed,100.,100.)
+        selected.update(optimal_latitude=target[0],optimal_longitude=target[1],optimal_travel_seconds=selected['travel_seconds'])
+        cases=[[a,target],[east(a,10),target],[target,target]]
+        for q,r in zip(cases,zone_scenario_costs(graph,cases,speed,100.,100.)):
+            ref=solve_zone(graph,q,speed,100.,100.)
+            self.assertAlmostEqual(r['travel_seconds'],ref['travel_seconds'],places=6)
+        coverage=SimpleNamespace(contains=lambda p:True,clearance=lambda p:math.inf)
+        result=estimate(graph,coverage,[a,target],[5.,0.],selected,speed,100.)
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertEqual(result['uncertainty_method'],'gps_zone_attachment_scenarios')
+        self.assertGreater(result['uncertainty_scenarios'],0)

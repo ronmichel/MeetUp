@@ -118,7 +118,11 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 for i in sources:
                     if anchor is not None and args['points'][i]==args['points'][anchor]: continue
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
-                        options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
+                        mixed=(args.get('car_start_walk') or (True,)*len(args['points']))[i]
+                        if target or mixed or args.get('recover_car_start'):
+                            options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
+                        else:
+                            options=choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,endpoint_edges={j for (j,f),v in upper_costs.items() if v==inf})
                         upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
             candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},

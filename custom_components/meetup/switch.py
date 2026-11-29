@@ -9,7 +9,7 @@ from .const import is_zone_source
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     async_add_entities([cls(c, entry, i) for i in range(len(c.trackers))
-                        for cls in (CarMode, StationaryMode, TrafficMode)])
+                        for cls in (CarMode, StationaryMode, TrafficMode, MixedRouting)])
 
 
 class ModeRestoreData(ExtraStoredData):
@@ -48,7 +48,7 @@ class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
     def extra_restore_state_data(self):
         # HA omits extra_state_attributes for unavailable entities; the
         # RestoreEntity extra-data channel preserves the latent preference.
-        key='traffic_preference' if self.mode=='traffic' else 'mode_preference'
+        key={'traffic':'traffic_preference','mixed_routing':'mixed_routing_preference'}.get(self.mode,'mode_preference')
         return ModeRestoreData(self.extra_state_attributes[key])
 
     async def _restore_preference(self,key):
@@ -119,3 +119,36 @@ class TrafficMode(ModeSwitch):
 
     async def async_turn_off(self,**kwargs):
         self.coordinator.set_traffic(self.i,False)
+
+
+class MixedRouting(ModeSwitch):
+    """Allow physical walking to a car attachment; fixed targets are independent."""
+    mode = 'mixed_routing'
+    _attr_icon = 'mdi:walk'
+
+    @property
+    def available(self):
+        return super().available and self.coordinator.requested_modes()[self.i]=='car'
+
+    @property
+    def is_on(self):
+        return self.coordinator.requested_mixed_routing()[self.i]
+
+    @property
+    def extra_state_attributes(self):
+        modes=getattr(self.coordinator,'mixed_routing_modes',())
+        return {'mixed_routing_preference':bool(modes[self.i]) if len(modes)>self.i else False}
+
+    async def async_added_to_hass(self):
+        await MeetingEntity.async_added_to_hass(self)
+        preference=await self._restore_preference('mixed_routing_preference')
+        if type(preference) is bool: self.coordinator.set_mixed_routing(self.i,preference,restore=True)
+        self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
+        self.async_write_ha_state()
+        self._last_coordinator_signature=self.coordinator_state()
+
+    async def async_turn_on(self,**kwargs):
+        self.coordinator.set_mixed_routing(self.i,True)
+
+    async def async_turn_off(self,**kwargs):
+        self.coordinator.set_mixed_routing(self.i,False)

@@ -434,7 +434,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -455,6 +455,12 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     if len(radii)!=n or len(foot)!=n or any(not isfinite(r) or r<0 for r in radii) or any(m=='car' and (not isfinite(v) or not 0<v<=speeds[i]) for i,(m,v) in enumerate(zip(modes,foot))):
         raise ValueError('Invalid snap radius or walking connector speed')
     def optimized(i): return optimize_car_snaps and modes[i]=='car'
+    start_walk=tuple(car_start_walk) if car_start_walk is not None else (True,)*n
+    if len(start_walk)!=n: raise ValueError('Invalid mixed routing preferences')
+    def start_connector(i,d):
+        # Without mixed access, a GPS offset is not a physical walking leg.
+        # Charge the optimistic car-cap correction to preserve geometric bounds.
+        return d/speeds[i] if optimized(i) and not start_walk[i] else connector(i,d)
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
     traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
     if overlay is None:
@@ -572,10 +578,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if key in snap_options: return snap_options[key]
         profile=profiles[modes[i]]
         hint=snap_hints.get((i,target))
-        if optimized(i):
+        if optimized(i) and (target or start_walk[i] or recover_car_start):
             found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
         else:
-            found=choices(profile,points[slot],max_snap,alternative,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)
+            found=choices(profile,points[slot],radii[slot],alternative if not optimized(i) else False,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)
         if hint is not None and optimized(i):
             # History is only a deterministic tie-order hint. Every current
             # candidate is still independently checked and evaluated.
@@ -624,18 +630,18 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         f=(t-s) if a.forward else (s-t)
                         cost=partial_cost(i,a,s,t) if f>=0 else inf
                         if isfinite(cost):
-                            finish(i,connector(i,d+td)+cost,d+td+f*a.length,d,None,(j,a.forward,s,t),td,root=(j,s),target=(j,t))
+                            finish(i,start_connector(i,d)+connector(i,td)+cost,d+td+f*a.length,d,None,(j,a.forward,s,t),td,root=(j,s),target=(j,t))
         for j,s,d in start:
             e=profile.graph.edges[j]
             if s<=1e-9 or s>=1-1e-9:
                 node=e.u if s<=1e-9 else e.v
-                offer(i,profile.state(node),connector(i,d),d,d,None,root=(j,s))
+                offer(i,profile.state(node),start_connector(i,d),d,d,None,root=(j,s))
             else:
                 for a in profile.by_edge[j]:
                     cost=partial_cost(i,a,s,1. if a.forward else 0.)
                     if not isfinite(cost): continue
                     f=1-s if a.forward else s
-                    offer(i,profile.state(a.v,a.way,a.u),connector(i,d)+cost,d+f*a.length,d,
+                    offer(i,profile.state(a.v,a.way,a.u),start_connector(i,d)+cost,d+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)),root=(j,s))
     iterations=0
     while heap:
@@ -734,7 +740,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         # without first going to an endpoint or changing direction.
                         for f,d in source_snaps[i].get(j,()):
                             at=f if canonical else 1-f
-                            t=connector(i,d)
+                            t=start_connector(i,d)
                             add_lines(li,i,a,canonical,f,t,None,d,d)
                 if not li: break
                 lines.append(li)
@@ -796,7 +802,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['snap_target_candidate_counts']=target_counts
         result['snap_connector_model']='mapped_obstacle_filtered_straight_walk'
         if anchor is not None or best_arrivals is not None:
-            starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n
+            starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n;correction=[0.]*n
             for k,i in enumerate(mobile):
                 if anchor is not None:
                     root,target=final_snaps.get(i,(None,None))
@@ -811,13 +817,17 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     j,f=snap;e=profiles[modes[i]].graph.edges[j]
                     return interpolate(profiles[modes[i]].graph.nodes[e.u],profiles[modes[i]].graph.nodes[e.v],f)
                 starts[i]=coordinate(root);targets[i]=coordinate(target)
-                walk_start[i]=connector(i,start_m);walk_end[i]=connector(i,end_m)
+                walk_start[i]=start_connector(i,start_m) if start_walk[i] else 0.
+                correction[i]=start_connector(i,start_m) if not start_walk[i] else 0.
+                walk_end[i]=connector(i,end_m)
                 # Only the chosen attachments are part of the upper witness.
                 selected=[v for v in (root,target) if v is not None]
                 result['traffic_snap_positions'][i]=selected
                 result['traffic_snap_edges'][i]=sorted({j for j,f in selected})
             result.update(car_start_snap=starts,car_target_snap=targets,car_start_walk_seconds=walk_start,car_target_walk_seconds=walk_end,
-                          car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(times,walk_start,walk_end))])
+                          car_start_snap_correction_seconds=correction,car_start_walk_enabled=[bool(start_walk[i] and modes[i]=='car') for i in range(n)],
+                          car_start_recovery=bool(recover_car_start),
+                          car_drive_seconds=[max(0.,t-a-b-c) if modes[i]=='car' else 0. for i,(t,a,b,c) in enumerate(zip(times,walk_start,walk_end,correction))])
     if result is not None and preferred_arrivals is not None:
         ptimes,pdist,poffsets,ppaths=[],[],[],[]
         for i,(t,metres,offset,state,tail) in zip(mobile,preferred_arrivals):

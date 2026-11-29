@@ -228,6 +228,9 @@
       },
       "traffic_mode": {
         "name": "Use traffic information {tracker}"
+      },
+      "mixed_routing_mode": {
+        "name": "Allow mixed routing ({tracker})"
       }
     },
     "select": {

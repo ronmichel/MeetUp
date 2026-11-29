@@ -105,3 +105,26 @@ class CarSnapRecoveryTests(unittest.TestCase):
             if r:
                 self.assertAlmostEqual(r['travel_seconds'],reference['travel_seconds'],places=7)
                 self.assertAlmostEqual(r['travel_seconds'],sum(r[k][0] for k in ('car_start_walk_seconds','car_drive_seconds','car_target_walk_seconds')),places=7)
+
+
+class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expanded_gps_and_target_domain_and_budget(self):
+        import tempfile
+        from test_mode_switches import init_modes
+        import test_tiles as fixtures
+        from tile_test.tiles import tile_bbox
+        key=point_tile(BASE);south,west,n,e=tile_bbox(key)
+        a=((south+n)/2,(west+e)/2);b=east(a,600)
+        start=north(a,155);target=north(b,210)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td,raw([a,b],[((1,2),{'maxspeed':'36'})]),limit=100)
+            init_modes(c,2);c.set_mode(0,'car',True);c.set_mode(1,'stationary',True)
+            c.settings['speed_1']=6.;c.gps_accuracy=[100.,0.]
+            r,checked,reason=await c.search_tiles([start,target])
+            self.assertIsNotNone(r,reason)
+            self.assertTrue(r['snap_recovery_expanded'])
+            self.assertEqual(r['snap_domain_m'],[200.,500.])
+            self.assertAlmostEqual(r['car_start_walk_seconds'][0],155/ (6./3.6),delta=.1)
+            self.assertAlmostEqual(r['car_target_walk_seconds'][0],210/ (6./3.6),delta=.1)
+            self.assertEqual((r['latitude'],r['longitude']),target)
+            self.assertEqual(len(c.calls),1)

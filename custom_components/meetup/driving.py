@@ -564,6 +564,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             li.append((cost-slope*x,slope,l,r,state,a.edge,a.forward,start,metres,offset,canonical,a.length))
     def connector(i,d): return d/(foot[i] if modes[i]=='car' else speeds[i])
     roots=[{} for _ in points]; final_snaps={}; candidate_counts=[0]*n; target_counts=[0]*n
+    if optimize_car_snaps and fixed_progress is not None:
+        fixed_progress.update(snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts)
     def attachment_options(i,target,position_filter,endpoint_edges):
         slot=anchor if target else i
         key=(i,target)

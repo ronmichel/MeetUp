@@ -17,6 +17,7 @@ DEFAULTS.update(traffic_api_key='', traffic_strategy='raster_first', traffic_vec
 
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
 DETAILS = (
+    'snap_recovery_stage', 'snap_recovery_expanded', 'snap_domain_m', 'snap_candidate_counts', 'snap_target_candidate_counts', 'car_start_walk_seconds', 'car_target_walk_seconds', 'car_drive_seconds', 'car_snap_search_stage', 'car_snap_search_radii_m', 'car_snap_search_candidate_counts', 'car_snap_search_target_counts', 'car_snap_search_reached_states', 'car_start_snap', 'car_target_snap',
     'boundary_fixed_pair_checks', 'boundary_sealed_walking_domains', 'graph_activations', 'graph_build_seconds', 'walking_incremental_builds', 'car_incremental_builds', 'mixed_solver_seconds', 'local_search_cache_hits', 'local_search_pbf_tiles_generated',
     'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
     'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',

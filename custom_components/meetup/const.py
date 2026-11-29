@@ -13,7 +13,7 @@ DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':
 
 DEFAULTS.update(pbf_path='', pbf_index_dir='', pbf_max_area=1024, overpass_fallbacks='auto')
 
-DEFAULTS.update(traffic_api_key='', traffic_strategy='hybrid', traffic_vector_limit=190000, traffic_raster_limit=190000, traffic_reset_day=1, traffic_zoom=13, traffic_ttl=300, traffic_refresh_stationary=False, traffic_geometry_cache_mib=32)
+DEFAULTS.update(traffic_api_key='', traffic_strategy='raster_first', traffic_vector_limit=190000, traffic_raster_limit=190000, traffic_reset_day=1, traffic_zoom=13, traffic_ttl=300, traffic_refresh_stationary=False, traffic_geometry_cache_mib=32)
 
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
 DETAILS = (

@@ -1,6 +1,6 @@
 """Mutually exclusive per-person travel mode controls."""
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from .entity import MeetingEntity
 from .sensor import source_name
 from .const import is_zone_source
@@ -10,6 +10,14 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     async_add_entities([cls(c, entry, i) for i in range(len(c.trackers))
                         for cls in (CarMode, StationaryMode, TrafficMode)])
+
+
+class ModeRestoreData(ExtraStoredData):
+    def __init__(self,preference):
+        self.preference=bool(preference)
+
+    def as_dict(self):
+        return {'preference':self.preference}
 
 
 class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
@@ -36,14 +44,27 @@ class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
     def coordinator_state(self):
         return (self.available, self.is_on, self.extra_state_attributes)
 
+    @property
+    def extra_restore_state_data(self):
+        # HA omits extra_state_attributes for unavailable entities; the
+        # RestoreEntity extra-data channel preserves the latent preference.
+        key='traffic_preference' if self.mode=='traffic' else 'mode_preference'
+        return ModeRestoreData(self.extra_state_attributes[key])
+
+    async def _restore_preference(self,key):
+        saved=await self.async_get_last_extra_data()
+        if saved is not None:
+            value=saved.as_dict().get('preference')
+            if type(value) is bool: return value
+        previous=await self.async_get_last_state()
+        value=getattr(previous,'attributes',{}).get(key)
+        if type(value) is bool: return value
+        state=previous.state if previous is not None else None
+        return state=='on' if state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]) else None
+
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        previous = await self.async_get_last_state()
-        state = previous.state if previous is not None else None
-        preference=getattr(previous,'attributes',{}).get('mode_preference')
-        if type(preference) is not bool:
-            preference=state=='on' if state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]) else None
-        self.coordinator.restore_mode(self.i,self.mode,preference)
+        self.coordinator.restore_mode(self.i,self.mode,await self._restore_preference('mode_preference'))
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature = self.coordinator_state()
@@ -84,11 +105,8 @@ class TrafficMode(ModeSwitch):
 
     async def async_added_to_hass(self):
         await MeetingEntity.async_added_to_hass(self)
-        previous=await self.async_get_last_state()
-        state=previous.state if previous is not None else None
-        preference=getattr(previous,'attributes',{}).get('traffic_preference')
+        preference=await self._restore_preference('traffic_preference')
         if type(preference) is bool: self.coordinator.set_traffic(self.i,preference,restore=True)
-        elif state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]): self.coordinator.set_traffic(self.i,state=='on',restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature=self.coordinator_state()

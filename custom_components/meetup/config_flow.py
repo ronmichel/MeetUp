@@ -128,7 +128,7 @@ def schema(values, count, excluded=(), errors=None, *, include_sources=True):
     expert[vol.Optional('pbf_index_dir', description={'suggested_value':values.get('pbf_index_dir','')})] = str
     expert[vol.Optional('overpass_fallbacks', description={'suggested_value':values.get('overpass_fallbacks','auto') or 'off'})] = str
     expert[vol.Optional('traffic_api_key', description={'suggested_value':values.get('traffic_api_key','')})] = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
-    expert[vol.Required('traffic_strategy', default=values.get('traffic_strategy','hybrid'))] = selector.SelectSelector(selector.SelectSelectorConfig(options=['raster_first','hybrid','vector','raster'],mode=selector.SelectSelectorMode.DROPDOWN,translation_key='traffic_strategy'))
+    expert[vol.Required('traffic_strategy', default=values.get('traffic_strategy',DEFAULTS['traffic_strategy']))] = selector.SelectSelector(selector.SelectSelectorConfig(options=['raster_first','hybrid','vector','raster'],mode=selector.SelectSelectorMode.DROPDOWN,translation_key='traffic_strategy'))
     expert[vol.Required('traffic_refresh_stationary', default=values.get('traffic_refresh_stationary',False))] = bool
     fields[vol.Required('expert')] = section(vol.Schema(expert), {'collapsed': not (errors and (errors.get('base') in ('invalid_number','invalid_traffic','invalid_pbf_path','invalid_endpoint') or EXPERT.intersection(errors)))})
     return vol.Schema(fields)
@@ -174,7 +174,7 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False):
     if not isinstance(index_dir,str) or '..' in PurePath(index_dir).parts or any(ord(c)<32 for c in index_dir): return {'base':'invalid_pbf_path'}
     key=data.get('traffic_api_key','')
     if not isinstance(key,str) or len(key)>256 or any(c.isspace() or ord(c)<32 for c in key): return {'base':'invalid_traffic'}
-    if data.get('traffic_strategy','hybrid') not in ('raster_first','hybrid','vector','raster') or type(data.get('traffic_refresh_stationary',False)) is not bool: return {'base':'invalid_traffic'}
+    if data.get('traffic_strategy',DEFAULTS['traffic_strategy']) not in ('raster_first','hybrid','vector','raster') or type(data.get('traffic_refresh_stationary',False)) is not bool: return {'base':'invalid_traffic'}
     for key, lo, hi, typ, _ in number_fields(count):
         if key.startswith('speed_') and is_zone_source(data.get('tracker_'+key.split('_')[1])):
             value=data.get(key,DEFAULT_SPEED)

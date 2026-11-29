@@ -232,3 +232,19 @@ class BuildCancellationTests(unittest.TestCase):
                         (estimate_mixed,(None,None,None,None,None,None,None,None))):
             with self.subTest(fn=fn.__name__),self.assertRaises(SearchSuperseded):
                 fn(*args,cancel=cancel)
+
+class RasterFirstDefaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_configured_default_prefetches_raster_and_keeps_explicit_hybrid(self):
+        from tile_test.const import entry_settings
+        from test_traffic import FakeClient,Matcher,Run,route,solve_profiles
+        from test_traffic_refresh import two_tiles
+        settings=entry_settings({'person_count':2},{})
+        self.assertEqual(settings['traffic_strategy'],'raster_first')
+        self.assertEqual(entry_settings({'person_count':2},{'traffic_strategy':'hybrid'})['traffic_strategy'],'hybrid')
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args)
+        client=FakeClient({('vector',a):(fs[0],),('vector',b):(fs[1],)})
+        async def execute(fn,*args):return fn(*args)
+        await route(client,settings,Run.start(),Matcher(args['profiles']['car']),execute,args,initial,bounds,{0})
+        self.assertEqual({t for k,t in client.calls if k=='raster'},{a,b})
+        for tile in (a,b):
+            self.assertLess(client.calls.index(('raster',tile)),client.calls.index(('vector',tile)))

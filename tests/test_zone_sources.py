@@ -177,6 +177,7 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
         restore=types.ModuleType('homeassistant.helpers.restore_state')
         switch.SwitchEntity=type('SwitchEntity',(),{})
         restore.RestoreEntity=type('RestoreEntity',(),{})
+        restore.ExtraStoredData=type('ExtraStoredData',(),{})
         with patch.dict(sys.modules,{'homeassistant.components.switch':switch,
                                      'homeassistant.helpers.restore_state':restore,
                                      'tile_test.entity':entity,'tile_test.sensor':sensor}):
@@ -203,3 +204,13 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
             c.trackers[0]='person.replacement'
             self.assertTrue(entities[0].available)
             self.assertTrue(entities[1].available)
+            c.set_mode(0,'car',True);c.set_traffic(0,True)
+            c.trackers[0]='zone.example'
+            self.assertFalse(entities[0].available);self.assertFalse(entities[2].available)
+            for entity in (entities[0],entities[2]):
+                saved=entity.extra_restore_state_data
+                self.assertEqual(saved.as_dict(),{'preference':True})
+                entity.async_get_last_extra_data=AsyncMock(return_value=saved)
+                entity.async_get_last_state=AsyncMock(return_value=types.SimpleNamespace(state='unavailable',attributes={}))
+                self.assertTrue(await entity._restore_preference('traffic_preference' if entity.mode=='traffic' else 'mode_preference'))
+                entity.async_get_last_state.assert_not_awaited()

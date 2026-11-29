@@ -209,11 +209,11 @@ class Client:
         network_finished=False
         try:
             timeout=8. if deadline is None else min(8.,max(.1,deadline-self.clock()))
-            async with self.session.get(url,params=params,headers={'TomTom-Api-Key':self._key},timeout=ClientTimeout(total=timeout),allow_redirects=False) as r:
+            async with self.session.get(url,params=params,headers={'TomTom-Api-Key':self._key},timeout=ClientTimeout(total=timeout,ceil_threshold=60),allow_redirects=False) as r:
                 code=r.status
                 if code!=200:
                     if code in (401,403): self.disabled=True
-                    self.backoff[kind]=self.clock()+(300 if code==429 else 60)
+                    self.backoff[kind]=max(self.backoff.get(kind,0),self.clock()+(300 if code==429 else 60))
                     _LOG.warning('TRAFFIC HTTP %s format=%s tile=%s used=%s',code,kind,tile,self.used.get(kind))
                     return None,'http_'+str(code)
                 data=bytearray()
@@ -245,7 +245,7 @@ class Client:
             # entries never re-enter the shared cache.
             return limited,'downloaded'
         except Exception as exc:
-            self.backoff[kind]=self.clock()+60
+            self.backoff[kind]=max(self.backoff.get(kind,0),self.clock()+60)
             # Never print exception text, response body, request headers or key.
             _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s',kind,tile,type(exc).__name__)
             return None,'fetch_error'

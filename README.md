@@ -3,7 +3,7 @@
 ![MeetUp](custom_components/meetup/brand/icon.png)
 
 MeetUp calculates a time-optimal common meeting point for two to four Home Assistant
-`person` or `device_tracker` entities on pedestrian paths or car-accessible roads from OpenStreetMap. Each
+`person`, `device_tracker` or `zone` entities on pedestrian paths or car-accessible roads from OpenStreetMap. Each
 person has native Car and Stationary switches (mutually exclusive), plus an optional per-car
 Use traffic information switch. Routing stays local on OSM; optional TomTom Flow observations
 modify directed car travel time estimates.
@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.29 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.30 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -39,12 +39,12 @@ current entry schema uses version 1 for new installations. Remove any previous v
 2. Copy `custom_components/meetup/` from the archive into your Home Assistant
    configuration directory's `custom_components/` folder.
 3. Restart Home Assistant. Add the integration by searching for **MeetUp**.
-4. Choose the name and **2, 3 or 4 people** in the first step, then select exactly
-   that many distinct trackers, their individual speeds, and the search/update
-   settings in the second step. The count is immutable for this entry. Create
-   another entry if you want a different count. The options form retains the
-   fixed count, but allows replacing trackers and changing speeds, tolerances,
-   intervals, cache and network limits. New entity IDs are assigned by HA.
+4. Choose a name and **2, 3 or 4 coordinate sources**, then configure routing settings.
+   No source needs to be selected during setup. The count is immutable for this entry.
+5. Open the MeetUp device and assign each **Coordinate source** select entity to a
+   distinct `person.*`, `device_tracker.*` or `zone.*`. The `__unassigned__` option
+   clears a slot. MeetUp waits until all configured sources are available.
+   The options form changes speeds, tolerances, intervals, cache and network limits.
 
 Local branding is supported by Home Assistant 2026.3 and later: the included
 `brand/icon.png` (256×256) and `brand/icon@2x.png` (512×512) are transparent PNGs
@@ -52,6 +52,44 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Dynamic sources and traffic performance (0.3.30)
+
+Each coordinate slot has a native Home Assistant `select` entity, not a separate
+`input_select` helper. The selected value is an entity ID, and the source's friendly
+name is exposed as an attribute. Source assignments survive restarts and may be
+changed in either the device UI or an automation using `select.select_option`.
+Switching between zones, people and device trackers does not reload the entry.
+Existing selections are retained when upgrading; no configuration migration is needed.
+
+Sensor and switch unique IDs remain tied to the slot, rather than the selected source.
+Their integration-provided names follow the selected source's friendly name; a
+user-defined name or entity ID is not overwritten. A zone always represents its
+exact centre and is stationary, regardless of the saved mobile mode. Returning to
+a mobile source restores the slot's mobile preferences. Duplicate sources and
+MeetUp's own generated positions are excluded; unassigned or unavailable sources
+cannot produce a misleading meeting result.
+
+A source or speed change invalidates the current route, schedule and proof, but
+retains usable map tiles, compiled profiles, shared traffic data and compatible
+geometric matching. Worker loops check a cancellation token. Partially evaluated
+traffic overlays are not published. Completed exact segment assignments may be
+reused; new observations still respect their HTTP TTL and closure/speed values.
+
+The configurable geometry cache defaults to 32 MiB (0 disables it; maximum
+128 MiB), with a separate 65,536-entry cap. These are estimated cache bytes, not
+a process-wide RAM limit. Compact records preserve full floating-point fractions.
+Only segments with an unchanged candidate domain and exact directed OSM edges
+transfer across graph rebuilds. Existing batch hits are protected from eviction
+during matching. New diagnostics report cache hits, misses, evictions, transferred
+segments, nominal and upper/lower proof solve times.
+
+Up to three already-required first-choice traffic tiles can overlap their HTTP
+requests. The shared account lock, durable quota reservation, 250 ms request-start
+spacing, per-search request cap and aggregate network-time accounting are retained.
+Low remaining budgets and fallback formats use sequential requests; the pipeline
+does not authorize extra tiles. Real-world acceleration depends on latency,
+cache reuse and graph size.
 
 ## Reliability and performance audit (0.3.26)
 
@@ -130,8 +168,8 @@ remain valid, with distinct fixed targets reported as conflicts.
 
 Choose a Home Assistant `zone.*` alongside `person.*` or `device_tracker.*`.
 The configured centre is a fixed target, regardless of occupancy, radius,
-or time since the last zone update. The setup/options flow selects sources
-first, then shows walking speeds only for mobile sources. Zone mode switches
+or time since the last zone update. As of 0.3.30 the native source selects change these assignments live.
+The options form shows walking speeds only for mobile or unassigned sources. Zone mode switches
 are unavailable and cannot change the fixed mode; their IDs are retained
 for compatibility if a mobile source is selected later. Even sub-threshold
 zone-centre edits trigger a new calculation. If the centre changes again during

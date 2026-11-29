@@ -731,6 +731,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_key=None
         self.uncertainty_result=None
         self._mode_result_memo={}
+        self._mode_snapshots={}
         self._walking_search_memo={}
         self._local_recovery_memo=None
         self._routing_context=None

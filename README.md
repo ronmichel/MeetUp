@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.27 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.28 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -847,13 +847,13 @@ frozen search. If the TTL passes before publication, `traffic_refresh_due`
 and `traffic_tiles_past_ttl` report the scheduling event without replacing the
 actual traffic result classification. The next normal refresh starts with
 fresh tiles only. With stationary refresh disabled, an unchanged, previously
-settled search (or one with expired observations) stays cache-only, even when
+settled search stays cache-only, even when
 its OSM graph is rebuilt. If fresh traffic is unavailable, the route is hidden
 and the cache-only status is reported. Movement beyond the configured threshold,
 a change of routing group or travel mode, or enabling stationary refresh permits
-new requests. An initial incomplete search can still acquire relevant data.
+new requests. An initial incomplete search can still acquire relevant data, even if previously downloaded observations have expired.
 A superseding travel-mode change still discards the calculation. These rules
-apply from v0.3.27.
+apply from v0.3.28.
 
 
 The ledger and RAM cache are shared across entries with the same API key. The
@@ -1427,7 +1427,7 @@ Map data © OpenStreetMap contributors — https://www.openstreetmap.org/copyrig
 Never commit or share raw Home Assistant logs, configuration, `.storage`, local OSM extracts, caches, traffic responses, API keys, or GPS histories. Debug logs and diagnostic scripts may expose coordinates, tile IDs, entity names and local paths. Review and redact any shared output. Test fixtures are synthetic and do not require live credentials.
 
 ## Traffic snapshot lifetime (0.3.25)
-A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries. New requests respect the stationary-refresh setting as described above (v0.3.27). No artificial TTL extension or persistent traffic cache is introduced.
+A search freezes the traffic tile versions it acquires, even if their HTTP TTL expires while matching, routing or expanding the map. Expiry of the shared HTTP cache is unchanged. `traffic_refresh_due` and `traffic_tiles_past_ttl` describe scheduling, not an invalid route or a loss of conditional model quality. The next refresh can reuse only currently fresh entries. New requests respect the stationary-refresh setting as described above (v0.3.28). No artificial TTL extension or persistent traffic cache is introduced.
 
 Vector matching is reused after a graph change only when every candidate grid cell, candidate geometry, road class and directed arc is exactly unchanged. A newly added competing road invalidates the affected tile. Raster matching and aggregate overlays are rebuilt. Car-only/zone scenarios also avoid building unused walking profiles with traffic enabled.
 
@@ -1436,3 +1436,8 @@ The traffic network time budget counts time spent in fetches, not CPU matching/r
 Static all-snap, closure-free attachment bounds are used to distinguish a geographically sealed search from an unresolved local matching gap. Only when the outside lower bound excludes a route improving the verified incumbent by the requested tolerance may map expansion stop on this basis. The local result remains provisional. Fixed-target A* accepts validated frozen traffic costs, including closed and piecewise arcs, and uses the same conservative speed cap.
 
 Finite ambiguous vector hypotheses on fully evaluated edge tiles use a conservative interval from static cost to the worst plausible observed whole-edge rate. No speed is assigned to the ambiguous road. Unknown speeds and possible closures retain an unbounded upper cost. An upper witness may traverse a bounded ambiguous edge at its pessimistic cost, explicitly reported by `traffic_ambiguity_upper_used`. This is conditional on the existing geometric/OSM model, not an OpenLR decode or a guarantee about real traffic. Matcher grid cells are also reused with copy-on-write after an exact geometry-prefix check.
+
+
+### Incomplete local PBF extracts (v0.3.28)
+
+If a way references a missing node whose position is unknown, the index cannot certify the extent of that way. A globally uncertain extract reports `osm_pbf_status: incomplete_extract` and logs a warning once per source version. Local tile extraction is skipped and Overpass remains the fallback. Use an extract containing complete ways (or repair the missing references) to restore certified local coverage. No configuration or index migration is necessary.

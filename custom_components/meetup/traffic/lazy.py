@@ -257,6 +257,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 missing=primary_missing
         run.iterations+=1
         fetched=0
+        terminal_failure=False
         for tile in missing:
             if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
             vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
@@ -272,9 +273,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             _LOG.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
             for kind in kinds:
                 if (kind,tile) in attempted: continue
+                if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
                 attempted.add((kind,tile))
-                if run.requests>=run.max_requests or not allow_network(): break
-                if run.remaining<=0.: break
                 started=client.clock()
                 run.deadline=started+run.remaining
                 metrics={}
@@ -293,11 +293,16 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         blocked="refresh_limit";run.remaining=0.;break
                     run.snapshot.setdefault((kind,tile),entry);fetched+=1;break
                 blocked=status
-                if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit'): break
-            if client.disabled: break
+                if status=='time_limit':
+                    # A deadline rejection may consume zero HTTP seconds.
+                    # No other tile can make the remaining budget usable.
+                    run.remaining=0.
+                if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit'):
+                    terminal_failure=True;break
+            if terminal_failure or client.disabled or run.remaining<=0.: break
         _LOG.debug('TRAFFIC lazy iteration=%d missing=%d fetched=%d total_requests=%d status=%s',run.iterations,len(missing),fetched,run.requests,blocked)
         if not fetched:
-            if (halo_fetch or deferred_nonprimary) and not client.disabled: continue  # try other formats/paths after failure
+            if (halo_fetch or deferred_nonprimary) and not terminal_failure and run.remaining>0. and not client.disabled: continue  # try other formats/paths after failure
             break
         # Even if auth failed after some successful requests, evaluate the
         # new pinned tiles before publishing; no further HTTP if disabled.

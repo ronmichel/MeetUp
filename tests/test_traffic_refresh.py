@@ -116,6 +116,48 @@ class SnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(result['travel_seconds'],initial['travel_seconds']*2)
         self.assertEqual(run.remaining,15.)
 
+    async def test_terminal_fetch_failure_does_not_attempt_other_tiles(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args)
+        for reason in ('time_limit','auth_disabled','http_401','http_403','ledger_error'):
+            with self.subTest(reason=reason):
+                m=Matcher(args['profiles']['car']);client=ClockClient()
+                run=Run.start();run.remaining=.2
+                async def reject(kind,tile,settings,**kwargs):
+                    client.calls.append((kind,tile))
+                    kwargs['metrics']['network_seconds']=0.
+                    return None,reason
+                client.fetch=reject
+                _,_,meta,_=await route(client,{'traffic_strategy':'vector'},run,m,self.execute,args,initial,bounds,{0})
+                self.assertEqual(len(client.calls),1)
+                self.assertEqual(run.attempted_tiles,set(client.calls))
+                self.assertEqual(meta['traffic_reason'],reason)
+                if reason=='time_limit':
+                    self.assertEqual(run.remaining,0.)
+                    # The exhausted refresh must not try untouched tiles again.
+                    await route(client,{'traffic_strategy':'vector'},run,m,self.execute,args,initial,bounds,{0})
+                    self.assertEqual(len(client.calls),1)
+
+    async def test_budget_exhaustion_still_evaluates_downloaded_snapshot(self):
+        args,a,b,fs=two_tiles();initial,bounds=solve_profiles(**args)
+        m=Matcher(args['profiles']['car']);client=ClockClient({('vector',a):(fs[0],),('vector',b):(fs[1],)})
+        run=Run.start()
+        fetch=client.fetch
+        async def limited(kind,tile,settings,**kwargs):
+            if not client.calls:
+                entry,status=await fetch(kind,tile,settings,**kwargs)
+                kwargs['metrics']['network_seconds']=14.8
+                return entry,status
+            client.calls.append((kind,tile))
+            kwargs['metrics']['network_seconds']=0.
+            return None,'time_limit'
+        client.fetch=limited
+        result,_,meta,_=await route(client,{'traffic_strategy':'vector'},run,m,self.execute,args,initial,bounds,{0})
+        self.assertEqual(len(client.calls),2)
+        self.assertEqual(run.remaining,0.)
+        self.assertEqual(len(run.snapshot),1)
+        self.assertEqual(meta['traffic_vector_tiles_used'],1)
+        self.assertGreater(result['travel_seconds'],initial['travel_seconds'])
+
     async def test_route_metrics_count_traversed_lengths_not_snap_arcs(self):
         a,b=BASE,east(BASE,200);pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]));m=Matcher(pp['car'])
         from tile_test.routing import interpolate, distance

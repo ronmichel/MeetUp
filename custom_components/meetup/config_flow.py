@@ -141,6 +141,7 @@ def validate_sources(data,count,excluded=(),*,allow_unassigned=False):
         return {'base':'invalid_tracker'}
     if len(set(trackers))!=len(trackers): return {'base':'duplicate_trackers'}
     if any(t in excluded for t in trackers): return {'base':'self_tracking'}
+    if len(trackers)==count and all(is_zone_source(t) for t in trackers): return {'base':'all_zone_sources'}
     return {}
 
 
@@ -176,7 +177,8 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False):
     if data.get('traffic_strategy','hybrid') not in ('raster_first','hybrid','vector','raster') or type(data.get('traffic_refresh_stationary',False)) is not bool: return {'base':'invalid_traffic'}
     for key, lo, hi, typ, _ in number_fields(count):
         if key.startswith('speed_') and is_zone_source(data.get('tracker_'+key.split('_')[1])):
-            data[key]=0.
+            value=data.get(key,DEFAULT_SPEED)
+            data[key]=float(value) if type(value) in (int,float) and lo<=value<=hi else DEFAULT_SPEED
             continue
         value = data.get(key, default_for(key, count))
         try:
@@ -213,20 +215,6 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._sources={f'tracker_{i}':'' for i in range(1,count+1)}
                 return await self.async_step_settings()
         return self.async_show_form(step_id='user', data_schema=setup_schema(values), errors=errors)
-
-    async def async_step_persons(self, user_input=None):
-        count = self._user_base['person_count']
-        excluded = excluded_trackers(self.hass)
-        values = dict(user_input or {})
-        errors = {}
-        if user_input is not None:
-            errors=validate_sources(values,count,excluded)
-            if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
-                errors=errors or {'base':'invalid_person_count'}
-            if not errors:
-                self._sources=values
-                return await self.async_step_settings()
-        return self.async_show_form(step_id='persons',data_schema=source_schema(values,count,excluded),errors=errors)
 
     async def async_step_settings(self,user_input=None):
         count=self._user_base['person_count']
@@ -280,6 +268,12 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
             values={**self._existing,**self._sources}
         else:
             values={**flatten(user_input,previous=self._existing),**self._sources}
+            for i in range(1,count+1):
+                k=f'speed_{i}'
+                if is_zone_source(values.get(f'tracker_{i}')):
+                    values[k]=self._existing.get(k,DEFAULT_SPEED)
+                elif k not in values:
+                    values[k]=self._existing.get(k,DEFAULT_SPEED)
         errors={}
         if user_input is not None:
             if any(key in user_input for key in (*self._sources,'name','person_count')):

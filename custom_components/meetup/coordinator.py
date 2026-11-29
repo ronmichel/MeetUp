@@ -864,6 +864,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         missing, stale = [], []
         states = getattr(self.hass, 'states', {})
         for i, entity in enumerate(self.trackers, 1):
+            if not entity:
+                missing.append(i)
+                continue
             state = (change.get('new_state') if entity == change.get('entity_id')
                      else states.get(entity))
             try:
@@ -896,6 +899,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.gps_updated_at = []
         self.gps_accuracy = None
         for i, entity in enumerate(self.trackers, 1):
+            if not entity: raise ValueError(f'Coordinate source {i} is not assigned')
             state = self.hass.states.get(entity)
             if not getattr(self, '_quiet_gps_read', False) and _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
                 attrs = state.attributes if state is not None else {}

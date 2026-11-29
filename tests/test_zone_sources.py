@@ -31,11 +31,11 @@ class ZoneConfiguration(unittest.IsolatedAsyncioTestCase):
         flow,_,_=load_ui()
         data={'person_count':2,'tracker_1':'zone.example','tracker_2':'person.example','endpoint':'https://example.org/api','speed_1':999}
         self.assertEqual(flow.validate(data),{})
-        self.assertEqual(data['speed_1'],0.)
+        self.assertEqual(data['speed_1'],5.)
         self.assertEqual(configured_speeds(entry_settings(data,{})),(0.,5.))
         self.assertEqual(flow.validate({**data,'tracker_2':'zone.example'}),{'base':'duplicate_trackers'})
         self.assertEqual(flow.validate({**data,'tracker_1':'zone.'}),{'base':'invalid_tracker'})
-        self.assertEqual(flow.validate({**data,'tracker_1':'person.new'}),{'speed_1':'invalid_speed'})
+        self.assertEqual(flow.validate({**data,'tracker_1':'person.new','speed_1':999}),{'speed_1':'invalid_speed'})
         opts=flow.MeetUpOptionsFlow()
         opts.hass=None;opts.config_entry=types.SimpleNamespace(data=data,options={})
         opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw

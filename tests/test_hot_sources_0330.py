@@ -117,7 +117,10 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
             c._configured_settings=mod.entry_settings(entry.data,entry.options)
             sources={'zone.example','zone.new','person.a','person.b','device_tracker.new','device_tracker.meetup'}
             states=types.SimpleNamespace(async_all=lambda domain:[types.SimpleNamespace(entity_id=x) for x in sources if x.startswith(domain+'.')])
-            def update(e,**kwargs): e.options=kwargs['options']
+            def update(e,**kwargs):
+                e.options=kwargs['options']
+                # Simulate the registered config-entry update listener.
+                c.request_source_settings(mod.entry_settings(e.data,e.options))
             hass=types.SimpleNamespace(states=states,config_entries=types.SimpleNamespace(async_update_entry=update))
             entities=[]
             await mod.async_setup_entry(hass,entry,entities.extend)

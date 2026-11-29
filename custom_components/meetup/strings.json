@@ -9,16 +9,6 @@
           "person_count": "Number of coordinate sources"
         }
       },
-      "persons": {
-        "title": "Select coordinate sources",
-        "description": "Zones are fixed destinations at their centre. Distinct fixed centres produce a stationary conflict.",
-        "data": {
-          "tracker_1": "Source 1 (person, device tracker or zone)",
-          "tracker_2": "Source 2 (person, device tracker or zone)",
-          "tracker_3": "Source 3 (person, device tracker or zone)",
-          "tracker_4": "Source 4 (person, device tracker or zone)"
-        }
-      },
       "settings": {
         "title": "Configure routing",
         "description": "Walking speeds apply only to mobile sources. Zones remain stationary.",
@@ -72,7 +62,8 @@
       "invalid_speed": "Enter 1–12 km/h.",
       "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
-      "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components."
+      "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
+      "all_zone_sources": "At least one coordinate source must be a person or tracker."
     }
   },
   "options": {
@@ -140,7 +131,8 @@
       "invalid_speed": "Enter 1–12 km/h.",
       "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
-      "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components."
+      "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
+      "all_zone_sources": "At least one coordinate source must be a person or tracker."
     }
   },
   "entity": {

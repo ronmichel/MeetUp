@@ -113,5 +113,9 @@ def entry_settings(data, options):
     out = {**default_settings(count), 'person_count': count}
     out.update({k:v for k,v in data.items() if k in mutable or k == 'name'})
     out.update({k:v for k,v in options.items() if k in mutable})
-    out.update({f'speed_{i}':v for i,v in enumerate(configured_speeds(out),1)})
+    for i in range(1,count+1):
+        # The stored walking preference is distinct from the physical zone speed.
+        k=f'speed_{i}'
+        if is_zone_source(out.get(f'tracker_{i}')) and not (type(out.get(k)) in (int,float) and 1<=out[k]<=12):
+            out[k]=DEFAULT_SPEED
     return out

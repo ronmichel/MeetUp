@@ -4,7 +4,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
-from .const import DEFAULT_SPEED, entry_settings, is_zone_source
+from .const import DEFAULT_SPEED, entry_settings, is_zone_source, configured_trackers
 from .config_flow import excluded_trackers, validate_sources
 from .sensor import source_name
 
@@ -37,11 +37,13 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def options(self):
-        selected=self.coordinator.requested_trackers()
+        selected=configured_trackers(entry_settings(self._entry.data,self._entry.options))
         excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
         candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
         own=selected[self.i]
         if own: candidates.add(own)  # unavailable sources remain selectable
+        if all(is_zone_source(t) for i,t in enumerate(selected) if i!=self.i):
+            candidates={t for t in candidates if not is_zone_source(t)}
         return [UNASSIGNED,*sorted(candidates-excluded|({own} if own else set()))]
 
     @property
@@ -81,4 +83,3 @@ class SourceSelect(MeetingEntity,SelectEntity):
         # in-place. No RestoreEntity race and no separate helper configuration.
         options={**entry.options,key:entity,speed:mobile_speed if is_zone_source(entity) else settings.get(speed,DEFAULT_SPEED)}
         self.hass.config_entries.async_update_entry(entry,options=options)
-        self.coordinator.request_source_settings(entry_settings(entry.data,options))

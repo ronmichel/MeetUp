@@ -9,16 +9,6 @@
           "person_count": "Anzahl der Koordinatenquellen"
         }
       },
-      "persons": {
-        "title": "Koordinatenquellen auswählen",
-        "description": "Zonen sind feste Ziele an ihrem Mittelpunkt. Verschiedene feste Mittelpunkte führen zu einem stationären Konflikt.",
-        "data": {
-          "tracker_1": "Quelle 1 (Person, Device-Tracker oder Zone)",
-          "tracker_2": "Quelle 2 (Person, Device-Tracker oder Zone)",
-          "tracker_3": "Quelle 3 (Person, Device-Tracker oder Zone)",
-          "tracker_4": "Quelle 4 (Person, Device-Tracker oder Zone)"
-        }
-      },
       "settings": {
         "title": "Routing konfigurieren",
         "description": "Gehgeschwindigkeiten gelten nur für bewegliche Quellen. Zonen bleiben stationär.",
@@ -72,7 +62,8 @@
       "invalid_speed": "1–12 km/h eingeben.",
       "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
-      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
+      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben.",
+      "all_zone_sources": "Mindestens eine Koordinatenquelle muss eine Person oder ein Tracker sein."
     }
   },
   "options": {
@@ -140,7 +131,8 @@
       "invalid_speed": "1–12 km/h eingeben.",
       "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
-      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben."
+      "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben.",
+      "all_zone_sources": "Mindestens eine Koordinatenquelle muss eine Person oder ein Tracker sein."
     }
   },
   "entity": {

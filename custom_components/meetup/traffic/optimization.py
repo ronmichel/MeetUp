@@ -11,7 +11,7 @@ import logging,time
 
 _LOG=logging.getLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices
 from ..routing import SnapError, radius_snaps
 
 
@@ -119,10 +119,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     if anchor is not None and args['points'][i]==args['points'][anchor]: continue
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
                         mixed=(args.get('car_start_walk') or (True,)*len(args['points']))[i]
-                        if target or mixed or (args.get('recover_car_start') and radii[i]>args['max_snap']):
+                        if target or mixed:
                             options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
-                            options=choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,endpoint_edges={j for (j,f),v in upper_costs.items() if v==inf})
+                            options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
                         upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
             candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
@@ -155,6 +155,9 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             eligible=position_allowed(profile,costs,pieces) if closed else None
             radius=(args.get('snap_radii') or (args['max_snap'],)*len(args['points']))[anchor if target else i]
             if optimized:
+                if not target and not (args.get('car_start_walk') or (True,)*len(args['points']))[i]:
+                    snap_options[i,target],_=strict_gps_choices(profile,p,radius)
+                    continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.
                 snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))

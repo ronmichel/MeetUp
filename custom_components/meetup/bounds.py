@@ -68,7 +68,7 @@ def fixed_side_bounds(samples, spacing, points, speeds):
     return bounds, tuple(max(0., d-spacing/2-.01) for d in singles)
 
 
-def fixed_individual_lower(points, speeds, individual, escape, safety_seconds):
+def fixed_individual_lower(points, speeds, individual, escape, safety_seconds, free_seconds=None):
     """Independently valid lower bounds on each shortest path.
 
     A globally shorter route either stays inside (loaded optimum) or
@@ -77,8 +77,9 @@ def fixed_individual_lower(points, speeds, individual, escape, safety_seconds):
     The safety margin is specified in seconds per effective source.
     """
     target = points[speeds.index(0)]
-    return tuple(min(t, max(distance(p, target)/v, b-margin)) if v else 0.
-                 for p, v, t, b, margin in zip(points, speeds, individual, escape, safety_seconds))
+    free_seconds=free_seconds or (0.,)*len(points)
+    return tuple(min(t, max(0.,distance(p, target)/v-free, b-margin)) if v else 0.
+                 for p, v, t, b, margin, free in zip(points, speeds, individual, escape, safety_seconds, free_seconds))
 
 
 def source_metadata(raw, now, max_age_days):
@@ -128,7 +129,14 @@ def geometric_lower_m(points):
     return max(diameter, max((_triple_lower_m(triple) for triple in combinations(points, 3)), default=0.))
 
 
-def geometric_lower_seconds(points, speeds):
+def gps_free_seconds(result,speeds):
+    """Maximum uncharged GPS relocation in seconds at the bound speed."""
+    radii=(result or {}).get('gps_free_snap_m',(0.,)*len(speeds))
+    if len(radii)!=len(speeds): raise ValueError('GPS snap bound source count mismatch')
+    return tuple(r/v if v else 0. for r,v in zip(radii,speeds))
+
+
+def geometric_lower_seconds(points, speeds, result=None):
     """Weighted pairwise triangle inequality, plus enclosing-ball bound.
 
     A common arrival by T implies d(i,j) <= (v_i+v_j)*T. It also
@@ -136,11 +144,12 @@ def geometric_lower_seconds(points, speeds):
     inequalities are necessary, so the maximum is a safe lower bound.
     """
     speeds = travel_speeds(points, speeds)
+    free=gps_free_seconds(result,speeds)
     if 0 in speeds:
         target = points[speeds.index(0)]
-        return max(distance(p, target) / v for p, v in zip(points, speeds) if v)
-    return max(geometric_lower_m(points)/max(speeds),
-               max(distance(points[i],points[j])/(speeds[i]+speeds[j])
+        return max(max(0.,distance(p, target) / v-f) for p, v, f in zip(points, speeds, free) if v)
+    return max(0.,geometric_lower_m(points)/max(speeds)-max(free),
+               max((distance(points[i],points[j])-free[i]*speeds[i]-free[j]*speeds[j])/(speeds[i]+speeds[j])
                    for i,j in combinations(range(len(points)),2)))
 
 
@@ -149,7 +158,7 @@ def select_time_result(exact, points, boundary, tolerance_seconds, speeds):
     if exact is None:
         return None
     upper = exact['travel_seconds']
-    geometric = geometric_lower_seconds(points,speeds)
+    geometric = geometric_lower_seconds(points,speeds,exact)
     if boundary.get('checked'):
         lower = upper
     elif boundary.get('snap_covered'):

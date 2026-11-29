@@ -24,7 +24,7 @@ from .connector import ConnectorGuard
 from .tiles import record_fingerprint
 
 _LOGGER=logging.getLogger(__name__)
-MAGIC=b'MUPR\x03'
+MAGIC=b'MUPR\x04'
 KINDS=('walking','car','mixed')
 ROADS=tuple(sorted(ROAD_SPEED))
 OBSTACLES=('point','barrier','motorroad')
@@ -80,6 +80,8 @@ class Writer:
         self.rows(ARC,len(p.arcs),((a.edge,int(a.forward),a.base_time_s,a.way,ROADS.index(a.road)) for a in p.arcs))
         self.rows(ID,len(p.stops),((n,) for n in sorted(p.stops)))
         self.rows(U32,len(p.target_edges),((j,) for j in sorted(p.target_edges)))
+        gps=p.gps_edges if p.gps_edges is not None else range(len(p.graph.edges))
+        self.rows(U32,len(gps),((j,) for j in sorted(gps)))
         self.json([p.unsupported,list(p.rules.items())])
 
 
@@ -163,7 +165,8 @@ class Reader:
             raise ValueError('Incomplete prepared arcs')
         stops=frozenset(n for n, in self.rows(ID))
         target=frozenset(j for j, in self.rows(U32))
-        if not stops<=graph.nodes.keys() or any(j>=len(graph.edges) for j in target):
+        gps=frozenset(j for j, in self.rows(U32))
+        if not stops<=graph.nodes.keys() or any(j>=len(graph.edges) for j in target|gps):
             raise ValueError('Invalid prepared target domain')
         unsupported,items=self.json()
         if type(unsupported) is not int or unsupported<0 or not isinstance(items,list): raise ValueError('Invalid prepared restrictions')
@@ -176,7 +179,7 @@ class Reader:
                     raise ValueError('Invalid prepared rule')
                 out.append((a,b,k))
             rules[n]=out
-        return Profile(graph,tuple(arcs),stops,rules,unsupported,target)
+        return Profile(graph,tuple(arcs),stops,rules,unsupported,target,gps)
 
 
 def encode(kind,graph,profiles,metadata=None):

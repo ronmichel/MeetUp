@@ -548,7 +548,7 @@ def connector_permitted(graph,p,j,t,offset):
     return guard is None or guard.permits(graph,p,j,t,offset)
 
 
-def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(), extra_fractions=None):
+def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(), extra_fractions=None, physical_connector=True):
     """Safe per-edge projections and fallback endpoints within radius via BVH.
 
     endpoint_edges identifies additional directed segments in a frozen cost
@@ -573,7 +573,7 @@ def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(
             chord,t,tie = project_arc(graph,j,vector)
             offset = 2*R*asin(min(1.,sqrt(chord)/2))
             if offset <= radius:
-                permitted=connector_permitted(graph,p,j,t,offset)
+                permitted=not physical_connector or connector_permitted(graph,p,j,t,offset)
                 if permitted:
                     found.append((offset,tie,j,t))
                 # On a one-way edge an upstream endpoint can reach branches
@@ -587,7 +587,7 @@ def radius_snaps(graph, p, radius, *, directed_endpoints=False, endpoint_edges=(
                     if t != fraction:
                         q = interpolate(graph.nodes[edge.u], graph.nodes[edge.v], fraction)
                         d = distance(p,q)
-                        if d <= radius and connector_permitted(graph,p,j,fraction,d):
+                        if d <= radius and (not physical_connector or connector_permitted(graph,p,j,fraction,d)):
                             found.append((d,tie,j,fraction))
     return tuple((j,t,offset) for offset,_,j,t in sorted(found))
 

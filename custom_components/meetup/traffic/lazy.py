@@ -356,7 +356,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         # raster estimates enter costs, or recovery optimizes a different domain.
         closure=any(o.estimate==inf for o in obs.values())
         conditional=complete and incumbent is not None and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
-        lower=geometric_lower_seconds(solve_kwargs['points'],solve_kwargs['speeds'])
+        lower=geometric_lower_seconds(solve_kwargs['points'],solve_kwargs['speeds'],result)
         if raster_tiles and not green_intervals and not snap_changed and result.get('snap_strategy')=='nearest':
             # Static attachment distances are conservative for the monotone
             # traffic model, whereas raster point estimates are not bounds.

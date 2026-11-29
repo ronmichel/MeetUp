@@ -181,8 +181,34 @@ class OptionalMixedStartTests(unittest.TestCase):
         r,_=solve(pp,a,d,car_start_walk=(False,False),recover_car_start=True,snap_radii=(200.,100.))
         self.assertIsNotNone(r)
         self.assertEqual(r['car_start_walk_seconds'][0],0.)
-        self.assertAlmostEqual(r['car_start_snap_correction_seconds'][0],distance(a,c)/CAP,places=3)
+        self.assertEqual(r['car_start_snap_correction_seconds'][0],0.)
+        self.assertAlmostEqual(r['travel_seconds'],distance(c,d)/10.,places=4)
+        self.assertAlmostEqual(r['individual_m'][0],distance(c,d),places=4)
+        self.assertAlmostEqual(r['snap_m'][0],distance(a,c),places=4)
         self.assertGreater(r['car_drive_seconds'][0],0.)
+
+    def test_strict_gps_excludes_isolated_and_private_roads(self):
+        a=BASE;b=east(a,30);c=north(a,70);d=east(c,1000)
+        e=north(a,10);f=north(c,10)
+        pp=profiles(raw([a,b,c,d,e,f],[((1,2),{}),((3,4),{'maxspeed':'36'}),
+                       ((5,6,3),{'highway':'service','service':'driveway','motorcar':'yes'})]))
+        r,_=solve(pp,a,d,car_start_walk=(False,False))
+        self.assertIsNotNone(r)
+        self.assertEqual(r['car_start_walk_seconds'][0],0.)
+        self.assertEqual(r['car_start_snap_correction_seconds'][0],0.)
+        self.assertEqual(r['snap_candidate_counts'][0],1)
+        self.assertAlmostEqual(distance(r['car_start_snap'][0],c),0.,places=3)
+        self.assertAlmostEqual(r['travel_seconds'],distance(c,d)/10.,places=4)
+
+    def test_strict_gps_not_moved_by_route_time_or_recovery(self):
+        a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'10'}),((3,4),{'maxspeed':'100'}),((2,4),{})]))
+        r,_=solve(pp,north(a,10),d,car_start_walk=(False,False),
+                  recover_car_start=True,snap_radii=(200.,100.))
+        self.assertIsNotNone(r)
+        self.assertAlmostEqual(distance(r['car_start_snap'][0],a),0.,places=3)
+        self.assertEqual(r['snap_candidate_counts'][0],1)
+        self.assertEqual(r['car_start_snap_correction_seconds'][0],0.)
 
     def test_mobile_car_and_walker_have_independent_modes(self):
         a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)

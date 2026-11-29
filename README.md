@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.30 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.31 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -52,6 +52,27 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Source lifecycle hardening (0.3.31)
+
+Mobile walking speeds and car/stationary/traffic preferences survive unassigned
+slots and fixed zones, including HA restarts. The actual speed of a zone is
+always zero. A new selection cannot assign every slot to a zone. Incomplete
+source assignments have a slot-specific diagnostic. Native selects use the
+config-entry update listener as the single source-change path.
+
+Unload stops the source/mode refresh loop, invalidates the HTTP generation
+and cancels and drains outstanding HTTP, prepared-snapshot and mode tasks
+before returning. A cancelled HTTP request can finish persisting its budget.
+Removing the final configured entry also removes unused shared raw tile data;
+unloading or changing sources does not clear it. The original PBF is untouched.
+Graph construction and GPS sensitivity scenarios support cooperative cancellation
+at checkpoints. Large individual noninterruptible operations may still finish.
+
+New setups default to `raster_first`. Existing explicit `hybrid` selections
+are preserved; change Traffic strategy in advanced options to use raster-first.
+Already-valid vector observations may be reused without a new raster request.
+No configuration or cache migration is required.
 
 ## Dynamic sources and traffic performance (0.3.30)
 
@@ -551,7 +572,7 @@ all code defects or all benign. Return code 1 indicates differing objects.
 
 ## New in 0.3.8 — critical vector paths and green interval alternatives
 
-- `hybrid` remains the default and now uses the green interval model. After
+- At the time of v0.3.8, `hybrid` was the default and used the green interval model. After
   static map coverage is established (or Overpass is blocked), classify
   traffic-enabled drivers within the configured time tolerance of the static
   minimax duration as critical. The full road and snap tiles of those paths
@@ -682,7 +703,7 @@ Pillow is optional for an independent byte comparison, not an HA requirement.
 ## New in 0.3.4 — green-only raster-first interval strategy
 
 Select **`raster_first`** in the advanced traffic settings to enable this
-strategy. Since v0.3.8 the default `hybrid` also uses these intervals, but starts
+strategy. Since v0.3.8 `hybrid` also uses these intervals, but starts
 with vectors for critical static paths. The `vector` and legacy `raster` modes
 remain independent.
 
@@ -831,7 +852,7 @@ Run the offline cache benchmark with
    settings and enter your TomTom API key (password selector). Check that the
    applicable TomTom terms permit local non-display processing and OSM matching.
    This has not been confirmed for the free plan. No key is required for static routing.
-2. Choose `raster_first` (green interval strategy), `hybrid` (default), `vector` or `raster`. Set the separate monthly
+2. Choose `raster_first` (default; green interval strategy), `hybrid`, `vector` or `raster`. Set the separate monthly
    limits (default 190,000 each; zero disables that format), account reset day
    in UTC (1–28; verify against your account), maximum cache age (60–300 s),
    traffic zoom (12–14, default 13), and whether to refresh without GPS movement

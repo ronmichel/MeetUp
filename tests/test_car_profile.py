@@ -322,7 +322,7 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
         _,sensor,_=load_ui()
         entity=types.ModuleType('tile_test.entity');entity.MeetingEntity=sensor.MeetingEntity
         sw=types.ModuleType('homeassistant.components.switch');sw.SwitchEntity=type('SwitchEntity',(),{})
-        restore=types.ModuleType('homeassistant.helpers.restore_state');restore.RestoreEntity=type('RestoreEntity',(),{})
+        restore=types.ModuleType('homeassistant.helpers.restore_state');restore.RestoreEntity=type('RestoreEntity',(),{});restore.ExtraStoredData=type('ExtraStoredData',(),{})
         with patch.dict(sys.modules,{'homeassistant.components.switch':sw,'homeassistant.helpers.restore_state':restore,'tile_test.entity':entity,'tile_test.sensor':sensor}):
             mod=importlib.import_module('tile_test.switch')
         with tempfile.TemporaryDirectory() as td:
@@ -341,6 +341,7 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
                 item.async_write_ha_state=lambda item=item:writes.append((item._attr_unique_id,item.is_on))
                 item.async_on_remove=lambda fn:None
                 item.async_get_last_state=AsyncMock(return_value=None)
+                item.async_get_last_extra_data=AsyncMock(return_value=None)
             a.async_get_last_state=AsyncMock(return_value=types.SimpleNamespace(state='on'))
             base=mod.MeetingEntity.__mro__[1]
             with patch.object(mod.MeetingEntity,'async_added_to_hass',new=AsyncMock()), patch.object(base,'_handle_coordinator_update',lambda item:item.async_write_ha_state(),create=True):

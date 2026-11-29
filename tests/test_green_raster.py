@@ -71,6 +71,36 @@ class GreenMatchingTests(unittest.TestCase):
         self.assertEqual(m.observations({},r,green_only=True)[0][0,True].state,'raster_green')
         self.assertEqual(m.observations({},r)[0][0,True].state,'raster_unknown')
 
+    def test_sparse_masks_match_original_classification(self):
+        from tile_test.traffic.matching import green_colour
+        rng=random.Random(335)
+        for size in (256,512):
+            image=bytearray(size*size*4)
+            for _ in range(2000):
+                x=rng.randrange(size);y=rng.randrange(size);k=4*(y*size+x)
+                image[k:k+4]=bytes(rng.choice([(42,229,123,255),(255,5,5,255),(1,2,3,7),(39,165,94,128)]))
+            expected_bad=[0]*size;expected_core=[0]*size
+            for k in range(0,len(image),4):
+                y,x=divmod(k//4,size);cls=green_colour(*image[k:k+4])
+                if cls<0: expected_bad[y]|=1<<x
+                elif cls==2: expected_core[y]|=1<<x
+            self.assertEqual(green_rows(bytes(image)),(tuple(expected_bad),tuple(expected_core),size))
+
+    def test_additive_vectors_with_fixed_raster_match_cold_overlay(self):
+        args,tile=straight();profile=args['profiles']['car'];matcher=Matcher(profile)
+        raster={tile:Tile(GREEN,100.)};memo={}
+        first=matcher.observations({},raster,memo,green_only=True)
+        vectors={tile:Tile((),100.)}
+        after=matcher.observations(vectors,raster,memo,green_only=True)
+        self.assertIsNotNone(memo['incremental_edges'])
+        self.assertEqual(after,Matcher(profile).observations(vectors,raster,green_only=True))
+        self.assertNotEqual(first,after)
+        # A replaced raster must rebuild rather than preserve stale halo proof.
+        changed={tile:Tile(bytes(len(GREEN)),100.)}
+        after=matcher.observations(vectors,changed,memo,green_only=True)
+        self.assertIsNone(memo['incremental_edges'])
+        self.assertEqual(after,Matcher(profile).observations(vectors,changed,green_only=True))
+
 class GreenLazyTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self,fn,*args): return fn(*args)
 

@@ -597,6 +597,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Keep the existing index location/hash, including symlink aliases.
         self._pbf_provider_pending=bool(self.settings.get('pbf_path',''))
         self._pbf_task=None
+        self._pbf_cancel=None
         self._pbf_ready=False
         self._legacy_pbf_cleaned=False
         self._http_task=None
@@ -697,6 +698,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if cancel is not None: cancel.set()
         self._http_generation=getattr(self,'_http_generation',0)+1
         self._shutdown_tasks=[]
+        # Cancelling an asyncio wrapper alone does not stop its executor.
+        # Signal the worker and drain it on unload, without cancelling it.
+        pbf_cancel=getattr(self,'_pbf_cancel',None)
+        if pbf_cancel is not None: pbf_cancel.set()
+        pbf_task=getattr(self,'_pbf_task',None)
+        if pbf_task is not None and not pbf_task.done():
+            self._shutdown_tasks.append(pbf_task)
         for name in ('_mode_refresh_task','_http_task','_prepared_task'):
             task=getattr(self,name,None)
             if task is not None and not task.done():
@@ -742,6 +750,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_changed()
         return True
 
+    def _reset_position_caches(self):
+        """Invalidate graph/position dependent hints and pinned traffic models."""
+        self._car_snap_history=None
+        self._gps_traffic_sensitivity=None
+
     def apply_source_settings(self):
         """Called under the maintenance lock, before taking a new snapshot."""
         pending=getattr(self,'_pending_source_settings',None)
@@ -759,7 +772,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_result=None
         self._mode_result_memo={}
         self._mode_snapshots={}
-        self._car_snap_history=None
+        self._reset_position_caches()
         self._walking_search_memo={}
         self._local_recovery_memo=None
         self._routing_context=None
@@ -1129,7 +1142,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not version:
             changed=getattr(self,'_pbf_ready',False)
             self._pbf_ready=False
-            if changed: self._mode_snapshots={}
+            if changed:
+                self._mode_snapshots={}
+                self._reset_position_caches()
             return changed  # previous complete tiles remain usable
         changed=version!=getattr(self,'_pbf_version',None)
         self._pbf_version=version
@@ -1142,7 +1157,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if ready and provider.status in ('available','not_checked','building_index','source_changed'):
                 provider.status='ready'
             task=self._pbf_task
-            if not ready and (task is None or task.done()) and provider.can_prepare():
+            if not ready and (task is None or task.done()) and provider.can_prepare() and not getattr(self,'_sources_stopped',False):
+                self._pbf_cancel=Event()
                 self._pbf_task=self.config_entry.async_create_background_task(
                     self.hass,self._prepare_pbf_index(),'Build compact OSM index')
         obsolete={k for k,r in self.active_records.items() if self.obsolete_pbf(r)}
@@ -1157,7 +1173,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._local_recovery_memo=None
             self.last_points=self.last_result=None
             self.conflict_attempts={}
-        if changed: self._mode_snapshots={}
+        if changed or obsolete:
+            self._mode_snapshots={}
+            self._reset_position_caches()
         return changed or bool(obsolete)
 
     def _remove_legacy_pbf_index(self):
@@ -1168,7 +1186,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             _LOGGER.warning('Unable to remove obsolete PBF index');return False
 
     async def _prepare_pbf_index(self):
-        await self.hass.async_add_executor_job(self.pbf_provider.prepare)
+        cancel=self._pbf_cancel
+        worker=asyncio.ensure_future(self.hass.async_add_executor_job(self.pbf_provider.prepare,cancel.is_set))
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancel.set()
+            await asyncio.shield(worker)
+            raise
 
     def obsolete_pbf(self,record):
         version=getattr(self,'_pbf_version',None)
@@ -1696,7 +1721,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     sum(len(r['raw']['elements']) for r in records.values()))
         while snapshots:
             edges,elements=footprint()
-            if len(snapshots)<=2 and edges<=500_000 and elements<=650_000: break
+            max_snapshots=1 if len(self.graph.edges)>150_000 or edges>150_000 else 2
+            if len(snapshots)<=max_snapshots and edges<=500_000 and elements<=650_000: break
             snapshots.pop(next(iter(snapshots)))
 
     def restore_mode_snapshot(self,key):
@@ -2393,6 +2419,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Keep exact incremental comparisons on normal maps; cap retained
         # reference-index memory on exceptional large certified maps. The
         # routing graph, arc indexes and certificate are not discarded.
+        builder=getattr(self,'_merge_builder',None)
+        # Preserve incremental merges on small graphs; large certified maps
+        # can reconstruct this redundant dictionary on the next expansion.
+        if builder is not None and (len(builder.elements)>250_000 or len(self.graph.edges)>150_000):
+            self._merge_builder=None
         cached=getattr(self,'_profiles_cache',None)
         state=getattr(self.graph,'_osm_build_state',None)
         if state is None and cached and cached[0] is self.graph:
@@ -2668,6 +2699,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._saved_mode_windows={}
                 self._mode_result_memo={}
                 self._mode_snapshots={}
+                self._reset_position_caches()
                 self._local_recovery_memo=None
                 self._cached_tile_return=None
                 self.conflict_attempts={}

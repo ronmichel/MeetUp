@@ -146,6 +146,34 @@ class AsyncRegression(unittest.IsolatedAsyncioTestCase):
                 finally:release.set();await c._pbf_task
             self.assertTrue(await c.check_pbf_version());self.assertTrue(c._pbf_ready)
 
+    async def test_unload_cooperatively_drains_pbf_builder(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path)
+            c,mod=fixtures.CoordinatorTests().make(td)
+            c.pbf_provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            c._pbf_task=None;c._pbf_ready=False;c._legacy_pbf_cleaned=False;c._pbf_version=None
+            c._mode_generation=0;c._maintenance_lock=asyncio.Lock()
+            c.config_entry=SimpleNamespace(async_create_background_task=lambda h,co,n:asyncio.create_task(co))
+            c.hass=SimpleNamespace(async_add_executor_job=lambda f,*a:asyncio.to_thread(f,*a))
+            started=threading.Event();exited=threading.Event()
+            def slow(path,target,version,cancel):
+                started.set()
+                try:
+                    for _ in range(200):
+                        if cancel(): break
+                        time.sleep(.01)
+                    pbf.check_cancelled(cancel)
+                    raise AssertionError('worker was not cancelled')
+                finally: exited.set()
+            with patch.object(pbf,'build_index',slow):
+                await c.check_pbf_version()
+                self.assertTrue(await asyncio.to_thread(started.wait,2))
+                await asyncio.wait_for(c.async_stop_sources(),3)
+                self.assertTrue(exited.is_set())
+                self.assertTrue(c._pbf_task.done())
+                self.assertFalse(c.pbf_provider.index.exists())
+                self.assertTrue(c.pbf_provider.can_prepare())
+
     async def test_network_worker_does_not_block_and_clear_generation_discards(self):
         with tempfile.TemporaryDirectory() as td:
             c,mod=fixtures.DownloadTests().make(200,b'{"elements":[]}')

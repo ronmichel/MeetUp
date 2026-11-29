@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "MeetUp",
-        "description": "The number of coordinate sources cannot be changed after setup.",
+        "description": "The number of sources is fixed. Select persons, trackers and zones later using the source entities.",
         "data": {
           "name": "Name",
           "person_count": "Number of coordinate sources"
@@ -230,6 +230,11 @@
       },
       "traffic_mode": {
         "name": "Use traffic information {tracker}"
+      }
+    },
+    "select": {
+      "source": {
+        "name": "Coordinate source {slot}"
       }
     }
   },

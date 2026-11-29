@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "MeetUp",
-        "description": "Die Anzahl der Koordinatenquellen ist nach der Einrichtung fest.",
+        "description": "Die Anzahl der Quellen ist fest. Personen, Tracker und Zonen werden später über die Auswahllisten gewählt.",
         "data": {
           "name": "Name",
           "person_count": "Anzahl der Koordinatenquellen"
@@ -230,6 +230,11 @@
       },
       "traffic_mode": {
         "name": "Verkehrsinformationen verwenden {tracker}"
+      }
+    },
+    "select": {
+      "source": {
+        "name": "Koordinatenquelle {slot}"
       }
     }
   },

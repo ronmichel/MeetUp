@@ -22,7 +22,7 @@ class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
 
     @property
     def available(self):
-        return not is_zone_source(self.coordinator.trackers[self.i])
+        return bool(getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i]) and not is_zone_source(getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i])
 
     @property
     def is_on(self):

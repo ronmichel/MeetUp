@@ -133,16 +133,17 @@ def schema(values, count, excluded=(), errors=None, *, include_sources=True):
     return vol.Schema(fields)
 
 
-def validate_sources(data,count,excluded=()):
+def validate_sources(data,count,excluded=(),*,allow_unassigned=False):
     trackers = [data.get(f'tracker_{i}') for i in range(1,count+1)]
+    if allow_unassigned: trackers=[t for t in trackers if t!='']
     if any(not isinstance(t,str) or not re.fullmatch(r'(?:device_tracker|person|zone)\.[a-z0-9_]+',t) for t in trackers):
         return {'base':'invalid_tracker'}
-    if len(set(trackers))!=count: return {'base':'duplicate_trackers'}
+    if len(set(trackers))!=len(trackers): return {'base':'duplicate_trackers'}
     if any(t in excluded for t in trackers): return {'base':'self_tracking'}
     return {}
 
 
-def validate(data, excluded=(), *, count=None):
+def validate(data, excluded=(), *, count=None, allow_unassigned=False):
     """Return field-specific errors; validate submitted selectors server-side."""
     try:
         count = person_count(data) if count is None else person_count({'person_count':count})
@@ -153,7 +154,7 @@ def validate(data, excluded=(), *, count=None):
     allowed = set(DEFAULTS) | {'person_count'} | {f'{p}_{i}' for p in ('tracker','speed') for i in range(1,count+1)}
     if set(data) - allowed:
         return {'base':'invalid_person_count'}
-    errors=validate_sources(data,count,excluded)
+    errors=validate_sources(data,count,excluded,allow_unassigned=allow_unassigned)
     if errors: return errors
     if 'name' in data and (not isinstance(data['name'],str) or not data['name'].strip()):
         return {'name': 'invalid_name'}
@@ -208,7 +209,8 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors['name'] = 'invalid_name'
             if not errors:
                 self._user_base = {'name':name, 'person_count':count}
-                return await self.async_step_persons()
+                self._sources={f'tracker_{i}':'' for i in range(1,count+1)}
+                return await self.async_step_settings()
         return self.async_show_form(step_id='user', data_schema=setup_schema(values), errors=errors)
 
     async def async_step_persons(self, user_input=None):
@@ -234,7 +236,7 @@ class MeetUpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if any(key in user_input for key in (*self._sources,'name','person_count')):
                 errors={'base':'invalid_person_count'}
             else:
-                errors=validate(values,excluded,count=count)
+                errors=validate(values,excluded,count=count,allow_unassigned=True)
             if not errors:
                 return self.async_create_entry(title=self._user_base['name'],data={**values,**self._user_base})
         return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)
@@ -249,16 +251,19 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
         count=person_count(self.config_entry.data)
         excluded=excluded_trackers(self.hass)
         self._existing=entry_settings(self.config_entry.data,self.config_entry.options)
-        values=({f'tracker_{i}':self._existing[f'tracker_{i}'] for i in range(1,count+1)}
+        values=({f'tracker_{i}':self._existing.get(f'tracker_{i}','') for i in range(1,count+1)}
                 if user_input is None else dict(user_input))
-        errors={}
-        if user_input is not None:
-            errors=validate_sources(values,count,excluded)
-            if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
-                errors=errors or {'base':'invalid_person_count'}
-            if not errors:
-                self._sources=values
-                return await self.async_step_settings()
+        if user_input is None:
+            self._sources=values
+            return await self.async_step_settings()
+        # Accept an already-open older options form, but source changes are
+        # normally made using the native select entities.
+        errors=validate_sources(values,count,excluded,allow_unassigned=True)
+        if set(values)!={f'tracker_{i}' for i in range(1,count+1)}:
+            errors=errors or {'base':'invalid_person_count'}
+        if not errors:
+            self._sources=values
+            return await self.async_step_settings()
         return self.async_show_form(step_id='init',data_schema=source_schema(values,count,excluded),errors=errors)
 
     async def async_step_settings(self,user_input=None):
@@ -273,7 +278,7 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
             if any(key in user_input for key in (*self._sources,'name','person_count')):
                 errors={'base':'invalid_person_count'}
             else:
-                errors=validate(values,excluded,count=count)
+                errors=validate(values,excluded,count=count,allow_unassigned=True)
             if not errors:
                 return self.async_create_entry(title='',data=values)
         return self.async_show_form(step_id='settings',data_schema=schema(values,count,excluded,errors,include_sources=False),errors=errors)

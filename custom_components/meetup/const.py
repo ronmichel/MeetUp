@@ -7,7 +7,7 @@ MAX_PERSONS = 4
 DEFAULT_PERSONS = 3
 DEFAULT_SPEED = 5.0
 MIB = 1024 * 1024
-PLATFORMS = ['sensor', 'device_tracker', 'switch']
+PLATFORMS = ['sensor', 'device_tracker', 'switch', 'select']
 ATTRIBUTION = '© OpenStreetMap contributors — https://www.openstreetmap.org/copyright'
 DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':10,'max_snap':100,'max_area':64,'cache_days':7,'max_gps_age_seconds':0,'daily_requests':24,'daily_mib':10,'max_response_mib':32,'cache_max_mib':0,'endpoint':'https://overpass-api.de/api/interpreter'}
 
@@ -86,7 +86,7 @@ def person_count(settings):
 
 
 def configured_trackers(settings):
-    return [settings[f'tracker_{i}'] for i in range(1, person_count(settings)+1)]
+    return [settings.get(f'tracker_{i}','') for i in range(1, person_count(settings)+1)]
 
 
 def is_zone_source(entity):

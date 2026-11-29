@@ -24,7 +24,8 @@ def individual(data, key, index):
 
 def source_name(coordinator, index):
     """Prefer the HA friendly name, even if a tracker has no GPS fix yet."""
-    entity_id = coordinator.trackers[index]
+    entity_id = getattr(coordinator,'requested_trackers',lambda:coordinator.trackers)()[index]
+    if not entity_id: return str(index+1)
     hass = getattr(coordinator, 'hass', None)
     if hass is not None:
         state = hass.states.get(entity_id)

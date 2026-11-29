@@ -689,11 +689,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._source_unsubscribe()
             self._source_unsubscribe=None
         if self._mode_started:
-            self._source_unsubscribe=async_track_state_change_event(self.hass,self.trackers,self._changed)
+            selected=[t for t in self.trackers if t]
+            if selected:
+                self._source_unsubscribe=async_track_state_change_event(self.hass,selected,self._changed)
 
     def requested_trackers(self):
         pending=getattr(self,'_pending_source_settings',None)
-        return configured_trackers(pending) if pending is not None else list(self.trackers)
+        return configured_trackers(pending) if pending is not None else list(getattr(self,'trackers',()))
 
     @callback
     def request_source_settings(self,settings):
@@ -733,6 +735,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._bind_sources()
         self.log('SOURCES changed slots=%s; retaining maps and traffic caches',
                  [i+1 for i,(a,b) in enumerate(zip(old,self.trackers)) if a!=b])
+
+    def requested_source_is_zone(self,index):
+        trackers=self.requested_trackers()
+        return index<len(trackers) and is_zone_source(trackers[index])
 
     def source_is_zone(self,index):
         trackers=getattr(self,'trackers',())
@@ -2875,7 +2881,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def requested_modes(self):
         count = person_count(self.settings)
-        return tuple('stationary' if is_zone_source(self.requested_trackers()[i]) else 'car' if car else 'stationary' if stationary else 'walking'
+        trackers=self.requested_trackers()
+        return tuple('stationary' if i<len(trackers) and is_zone_source(trackers[i]) else 'car' if car else 'stationary' if stationary else 'walking'
                      for i,(car, stationary) in enumerate(zip(getattr(self, 'car_modes', [False]*count),
                                                 getattr(self, 'stationary_modes', [False]*count))))
 
@@ -2955,7 +2962,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def set_traffic(self,index,enabled,*,restore=False):
-        if is_zone_source(self.requested_trackers()[index]): return
+        if self.requested_source_is_zone(index): return
         if not hasattr(self,'traffic_modes'): self.traffic_modes=[False]*len(self.requested_modes());self._traffic_explicit=set()
         if restore and index in self._traffic_explicit: return
         if not restore:
@@ -2981,7 +2988,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _select_mode(self, index, mode):
-        if is_zone_source(self.requested_trackers()[index]): return
+        if self.requested_source_is_zone(index): return
         if self.requested_modes()[index] == mode:
             return
         self.car_modes[index] = mode == 'car'
@@ -2990,7 +2997,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def restore_mode(self, index, mode, state):
-        if is_zone_source(self.requested_trackers()[index]): return
+        if self.requested_source_is_zone(index): return
         # Restore the pair independent of entity registration order. In the
         # event of inconsistent restored states, Stationary wins over Car.
         if index in self._explicit_modes:
@@ -3007,7 +3014,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def set_mode(self, index, mode, enabled):
         if mode not in ('car', 'stationary'):
             raise ValueError('Invalid travel mode')
-        if is_zone_source(self.requested_trackers()[index]): return
+        if self.requested_source_is_zone(index): return
         self._explicit_modes.add(index)
         current = self.requested_modes()[index]
         self._select_mode(index, mode if enabled else 'walking' if current == mode else current)

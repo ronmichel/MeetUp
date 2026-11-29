@@ -243,6 +243,11 @@ class Matcher:
                 self.tiles.update(previous.tiles)
                 self.long_edges.update(previous.long_edges)
                 start=n
+                if len(g.edges)==n and g.nodes==old.nodes and profile.by_edge==previous.profile.by_edge:
+                    # Identical reconstructed graph: immutable assignments can
+                    # be copied without re-running any geometric comparisons.
+                    self.geometry_cache.update(previous.geometry_cache)
+                    self.geometry_cache_bytes=previous.geometry_cache_bytes
         changed=set()
         for j in range(start,len(g.edges)):
             e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v]

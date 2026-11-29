@@ -44,6 +44,18 @@ class GeometryCacheTests(unittest.TestCase):
         self.assertEqual(actual,self.output(self.feature,Matcher(expanded.profile)))
         self.assertTrue(any(o.state=='ambiguous' for o in actual[0].values()))
 
+    def test_exact_graph_rebuild_reuses_assignments_not_speeds(self):
+        self.output(self.feature)
+        rebuilt=Matcher(profiles(raw([self.a,self.b],[((1,2),{'maxspeed':'36'})]))['car'],previous=self.matcher)
+        changed=replace(self.feature,absolute=12.)
+        expected=self.output(changed,Matcher(rebuilt.profile))
+        with patch.object(matching,'segment_overlap',side_effect=AssertionError('identical graph rematched')):
+            actual=self.output(changed,rebuilt)
+        self.assertEqual(actual,expected)
+        self.assertEqual(rebuilt.geometry_hits,1)
+        self.assertEqual(rebuilt.geometry_misses,0)
+        self.assertIsNot(rebuilt.geometry_cache,self.matcher.geometry_cache)
+
     def test_bounded_cache_and_empty_matches(self):
         self.matcher.geometry_cache_entries=1
         missing=replace(self.feature,category='motorway')

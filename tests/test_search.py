@@ -8,7 +8,8 @@ from pathlib import Path
 root=Path(__file__).parents[1]/'custom_components/meetup'
 if 'search_test' not in sys.modules:
     pkg=types.ModuleType('search_test');pkg.__path__=[str(root)];sys.modules[pkg.__name__]=pkg
-from search_test.search import TileCoverage, point_tile, cell_sides, side_bounds, prioritized
+from search_test.search import (TileCoverage, point_tile, cell_sides, side_bounds, prioritized,
+                                Candidate, rank_graph_frontier, relevant_candidates, result_snap_needed, SAFETY_M)
 from search_test.tiles import tile_bbox, merge_records
 from search_test.routing import distance
 from search_test.bounds import select_time_result
@@ -79,3 +80,28 @@ class SearchTests(unittest.TestCase):
         a=Candidate((1,1),100,(1000,1000,1000));b=Candidate((1,2),200,(10,1000,1000))
         self.assertEqual(prioritized([a,b],{'snap_m':[20,1,1]},100)[0],b)
         self.assertEqual(prioritized([a,b],None,100,0),[b])
+
+
+    def test_expanded_snap_domain_keeps_priority_across_all_rankers(self):
+        # The chosen GPS projection is 20 m away, but recovery searched 500 m.
+        # A nearby unqueried cell must win over a promising route-only cell.
+        near=Candidate((1,1),2000.,(350.,1000.),(2000.,float('inf')))
+        far=Candidate((1,2),20.,(900.,1000.),(20.,float('inf')))
+        result=dict(snap_m=[20.,0.],snap_domain_m=[500.,100.],
+                    travel_seconds=100.,optimal_travel_seconds=100.,
+                    individual_seconds=[100.,0.])
+        scores={far.key:[1.,float('inf')]}
+        speeds=(40.,0.)
+        self.assertEqual(prioritized([far,near],result,100.)[0],near)
+        ranked=relevant_candidates([far,near],result,speeds,0.)
+        self.assertEqual(ranked[0].key,near.key)
+        self.assertEqual(rank_graph_frontier(ranked,scores,result,speeds,0.)[0].key,near.key)
+        # The coordinator's cache-hit pool uses exactly the same predicate.
+        self.assertEqual([c for c in [far,near] if result_snap_needed(c,result)],[near])
+
+    def test_snap_domain_fallback_and_safety_margin(self):
+        c=Candidate((1,1),10.,(100.+SAFETY_M,900.))
+        self.assertTrue(result_snap_needed(c,{'snap_m':[100.,0.]}))
+        self.assertFalse(result_snap_needed(c,{'snap_m':[99.,0.]}))
+        self.assertTrue(result_snap_needed(c,{'snap_m':[0.,0.],'snap_domain_m':[100.,0.]}))
+        self.assertFalse(result_snap_needed(c,{}))

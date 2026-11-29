@@ -1,0 +1,10 @@
+# MeetUp v0.3.32 — time-optimized car attachment and recovery
+
+- Compare all permitted car attachments in the normal snap radius using the driver's configured walking speed for access and egress, directed driving costs and any current traffic overlay. Do not prefer the nearest street over a faster feasible total route.
+- For a fixed target, keep the exact target coordinate and optimize the eligible stopping-road attachment and final walking connector independently for each driver. Preserve turn restrictions, road access and mapped obstacle checks.
+- If normal-domain routing fails, retry with GPS accuracy added to the mobile car snap radius (capped by a configurable extra radius, default 500 m), and an independent target radius (default 500 m, never smaller than the normal radius). Recheck prior successful attachments as candidates, not as an assumed position or reusable old route. Closures can trigger the same recovery using the pinned traffic search and its existing request budget.
+- Use full snap-domain coverage for geographic bounds and expansion, and chosen attachments for the upper traffic witness. Preserve model proofs for fixed exact zones; mobile recovery beyond the normal radius is an estimate. Distinguish unresolved snaps and incomplete searches from proven disconnection.
+- Publish selected car attachment coordinates, access/driving/egress durations, configured connector speeds, candidate counts, radii and recovery flags. Static sensitivity uses the new connector-cost model.
+- The optimized finite attachment domain consists of permitted edge projections, endpoints, applicable closure boundaries and revalidated historical candidates. Walking connectors are straight-distance estimates with mapped obstacle filtering, not a separately routed pedestrian network, a parking guarantee or a claim of continuous global optimality. A larger domain can require more search work.
+
+No migration, cache invalidation, entity ID changes or new runtime dependencies. Offline synthetic tests and CI do not reproduce the exact live OSM/TomTom incident; live validation is still required.

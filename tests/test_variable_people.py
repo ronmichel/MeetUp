@@ -307,7 +307,6 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flow.validate({**data,'traffic_reset_day':9},entries=[entry]),{})
         self.assertEqual(flow.validate(dict(data),entries=[entry],entry_id='other'),{})
         self.assertEqual(flow.validate({**data,'traffic_api_key':'different'},entries=[entry]),{})
-        self.assertFalse(flow.schema(data,2,errors={'base':'conflicting_traffic_reset_day'})['expert'][1]['collapsed'])
 
     async def test_fresh_install_no_migration(self):
         mod=fixtures.load_integration()
@@ -383,6 +382,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fields['expert'][0]['traffic_strategy']['translation_key'],'traffic_strategy')
                 self.assertTrue(fields['expert'][1]['collapsed'])
                 self.assertFalse(flow.schema(settings(n),n,errors={'base':'invalid_traffic'})['expert'][1]['collapsed'])
+                self.assertFalse(flow.schema(settings(n),n,errors={'base':'conflicting_traffic_reset_day'},include_sources=False)['expert'][1]['collapsed'])
 
     async def test_name_fallback_from_registry_then_entity_id(self):
         _,sensor,_=load_ui()

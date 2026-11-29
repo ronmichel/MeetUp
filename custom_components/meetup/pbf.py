@@ -407,6 +407,7 @@ class PBFProvider:
         self._coverage_cache={}
         self._probe_signature=None
         self._tile_failures={}
+        self._warned_incomplete_version=None
 
     def _forget_source(self):
         with self._state_lock:
@@ -462,7 +463,7 @@ class PBFProvider:
 
     def coverage_mask(self,boxes):
         """Potentially available local tiles, including known incomplete ways."""
-        if not self.ready():return [False]*len(boxes)
+        if not self.ready() or self.status=='incomplete_extract':return [False]*len(boxes)
         now=time.monotonic()
         with self._state_lock:
             version=self._version
@@ -504,8 +505,18 @@ class PBFProvider:
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
                 meta=db.execute('SELECT version,schema FROM metadata').fetchone()
+                incomplete=bool(meta==(version,INDEX_SCHEMA) and db.execute(
+                    'SELECT 1 FROM incomplete_space WHERE s<=-90 AND n>=90 AND w<=-180 AND e>=180 LIMIT 1').fetchone())
             with self._state_lock:
-                return bool(meta and version==self._version and meta==(version,INDEX_SCHEMA))
+                valid=bool(meta and version==self._version and meta==(version,INDEX_SCHEMA))
+                if valid and incomplete:
+                    self.status='incomplete_extract'
+                    if self._warned_incomplete_version!=version:
+                        self._warned_incomplete_version=version
+                        _LOGGER.warning('Local OSM PBF contains a way with unknown global extent; local coverage cannot be certified. Falling back to Overpass. Use a complete-ways extract or repair the missing references.')
+                elif valid and self.status=='incomplete_extract':
+                    self.status='ready'
+                return valid
         except (OSError,sqlite3.Error): return False
 
     def prepare(self):
@@ -513,11 +524,14 @@ class PBFProvider:
         if not version: return False
         if not self.can_prepare(): return False
         if self.ready():
-            self.status='ready';return True
+            if self.status!='incomplete_extract': self.status='ready'
+            return True
         if not self.lock.acquire(blocking=False):
             self.status='building_index';return False
         try:
-            if self.ready(): self.status='ready';return True
+            if self.ready():
+                if self.status!='incomplete_extract': self.status='ready'
+                return True
             self.status='building_index'
             _LOGGER.info('Building compact local OSM PBF index')
             build_index(self.path,self.index,version)
@@ -528,7 +542,9 @@ class PBFProvider:
                 self._tile_failures.clear()
                 self._index_epoch+=1
                 self.status='ready'
-            _LOGGER.info('Local OSM PBF index ready');return True
+            if not self.ready(): return False
+            if self.status=='ready': _LOGGER.info('Local OSM PBF index ready')
+            return True
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
             with self._state_lock:
                 if self._version==version:
@@ -545,7 +561,7 @@ class PBFProvider:
         A failed cell does not create coverage. No implicit larger bbox.
         """
         version=self.probe()
-        if not version or not self.ready(): return {}
+        if not version or not self.ready() or self.status=='incomplete_extract': return {}
         now=time.monotonic()
         with self._state_lock:
             epoch=self._index_epoch
@@ -612,6 +628,7 @@ class PBFProvider:
             return None
         if not self.ready():
             if not build or not self.prepare(): return None
+        if self.status=='incomplete_extract': return None
         with self._state_lock:
             epoch=self._index_epoch
             if self._version!=version or not self.covers(box): return None

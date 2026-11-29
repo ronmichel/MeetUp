@@ -71,7 +71,18 @@ class CompactIndex(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'region.osm.pbf';write_fixture(path,[(1,*a,{}),(2,*b,{}),(3,b[0]+.0001,b[1],{})],[(10,[1,999],{'highway':'path'}),(11,[2,3],{'highway':'footway'})])
             provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
-            self.assertTrue(provider.prepare());self.assertEqual(provider.coverage_mask([box_a,box_b]),[False,False])
+            with self.assertLogs(pbf._LOGGER,level='WARNING') as logs:
+                self.assertTrue(provider.prepare())
+                self.assertTrue(provider.ready())  # built, do not repeatedly rebuild
+                self.assertTrue(provider.prepare())
+                self.assertEqual(provider.coverage_mask([box_a,box_b]),[False,False])
+            self.assertEqual(len(logs.output),1)
+            self.assertEqual(provider.status,'incomplete_extract')
+            self.assertEqual(provider.tile_many([box_a,box_b],100000),{})
+            reopened=pbf.PBFProvider(path,provider.index)
+            with self.assertLogs(pbf._LOGGER,level='WARNING'):
+                self.assertTrue(reopened.prepare())
+            self.assertEqual(reopened.status,'incomplete_extract')
             self.assertIsNone(provider.tile(box_a,100000,False));self.assertIsNone(provider.tile(box_b,100000,False))
             with sqlite3.connect(provider.index) as db:self.assertEqual(db.execute('SELECT count(*) FROM incomplete_space').fetchone()[0],1)
 

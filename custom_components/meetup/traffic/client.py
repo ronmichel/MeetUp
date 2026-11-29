@@ -133,6 +133,17 @@ class Client:
             self.disabled=False
             self.backoff.clear()
 
+    async def _save_ledger(self,payload):
+        # A cancelled reservation must not leave the durable ledger ahead
+        # of RAM, or release the lock while the store is still writing.
+        task=asyncio.create_task(self.store.async_save(payload))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.shield(task)
+            return True
+        return False
+
     async def reserve(self,kind,limit,day):
         days={v['day'] for v in self.registrations.values()}
         if days and days!={day}: raise ValueError("conflicting traffic reset days")
@@ -149,15 +160,18 @@ class Client:
         if self.reset_day is not None and self.reset_day!=day:
             # Retain usage until the NEXT new reset boundary, including a
             # live shared-client reconfiguration. Commit before changing RAM.
-            await self.store.async_save({'day':day,'period':current,'used':self.used})
+            cancelled=await self._save_ledger({'day':day,'period':current,'used':self.used})
             self.period=current
+            self.reset_day=day
+            if cancelled: raise asyncio.CancelledError
         self.reset_day=day
         if self.period is None or current>self.period:
             self.period=current;self.used={'vector':0,'raster':0}
         if current<self.period or self.used.get(kind,0)>=min(190000,limit,self.limits[kind]): return False
         new={**self.used,kind:self.used[kind]+1}
-        await self.store.async_save({'day':day,'period':current,'used':new})
+        cancelled=await self._save_ledger({'day':day,'period':current,'used':new})
         self.used=new
+        if cancelled: raise asyncio.CancelledError
         return True
 
     async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None):

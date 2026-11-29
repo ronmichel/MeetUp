@@ -60,6 +60,49 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task,*([joined] if joined is not None else []),return_exceptions=True)
             if c._purge_handle: c._purge_handle.cancel()
 
+    async def test_cancelled_ledger_save_keeps_durable_reservation(self):
+        started=asyncio.Event();release=asyncio.Event()
+        class SlowStore(fixtures.FakeStore):
+            async def async_save(self,data):
+                started.set();await release.wait();await super().async_save(data)
+        store=SlowStore();c=Client(Session([]),store,'test')
+        task=asyncio.create_task(c.fetch('vector',(13,4350,2840),{}))
+        await asyncio.wait_for(started.wait(),2)
+        task.cancel()
+        await asyncio.sleep(0)
+        self.assertTrue(c.lock.locked())
+        release.set()
+        with self.assertRaises(asyncio.CancelledError): await task
+        self.assertEqual(c.used['vector'],1)
+        self.assertEqual(store.data['used']['vector'],1)
+        self.assertEqual(len(c.session.calls),0)
+        self.assertFalse(c.lock.locked())
+
+    async def test_release_and_reload_during_shared_http_keeps_ledger_owner(self):
+        from tile_test.traffic.client import shared_client, release_client
+        from types import SimpleNamespace
+        started=asyncio.Event();release=asyncio.Event()
+        class Slow(Response):
+            async def __aenter__(self):
+                started.set();await release.wait();return self
+        hass=SimpleNamespace(data={});store=fixtures.FakeStore();session=Session([Slow(b'')])
+        c=shared_client(hass,session,'fixture-key',lambda digest:store,entry_id='a')
+        task=asyncio.create_task(c.fetch('vector',(13,4350,2840),{}))
+        try:
+            await asyncio.wait_for(started.wait(),2)
+            release_client(hass,c,'a')
+            self.assertIs(shared_client(hass,session,'fixture-key',lambda digest:store,entry_id='b'),c)
+            release.set()
+            self.assertEqual((await task)[1],'downloaded')
+            if c._release_task: await c._release_task
+            self.assertEqual(c.used['vector'],1)
+            release_client(hass,c,'b')
+            self.assertEqual(hass.data['meetup_traffic_clients'],{})
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+            if c._purge_handle: c._purge_handle.cancel()
+
     async def test_auth_failure_before_next_launch(self):
         c=Client(Session([Response(b'',403)]),fixtures.FakeStore(),'test')
         items=[('vector',(13,4350+i,2840)) for i in range(3)]

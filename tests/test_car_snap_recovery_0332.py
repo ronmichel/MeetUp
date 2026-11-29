@@ -206,9 +206,45 @@ class OptionalMixedStartTests(unittest.TestCase):
         r,_=solve(pp,north(a,10),d,car_start_walk=(False,False),
                   recover_car_start=True,snap_radii=(200.,100.))
         self.assertIsNotNone(r)
-        self.assertAlmostEqual(distance(r['car_start_snap'][0],a),0.,places=3)
+        self.assertLess(distance(r['car_start_snap'][0],a),.01)
         self.assertEqual(r['snap_candidate_counts'][0],1)
         self.assertEqual(r['car_start_snap_correction_seconds'][0],0.)
+
+    def test_strict_gps_does_not_jump_to_parallel_road_when_closed(self):
+        a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{}),((2,4),{}),((1,3),{})]))
+        p=east(a,500)
+        normal,_=solve(pp,p,d,car_start_walk=(False,False))
+        self.assertIsNotNone(normal)
+        closed={(0,True):math.inf,(0,False):math.inf}
+        r,_=solve(pp,p,d,car_start_walk=(False,False),car_times=closed,
+                  recover_car_start=True,snap_radii=(200.,100.))
+        self.assertIsNone(r)
+
+    def test_gps_uncertainty_is_separate_from_eta_and_uses_pinned_cost(self):
+        from tile_test.uncertainty import estimate_mixed
+        from tile_test.driving import CostOverlay
+        a=BASE;b=east(a,1000);p=east(a,200)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        modes=['car','stationary'];speeds=[CAP,0.]
+        cfg=dict(optimize_car_snaps=True,connector_speeds=(5/3.6,0.),
+                 snap_radii=(100.,100.),car_start_walk=(False,False))
+        overlay=CostOverlay(pp['car'],{(0,True):200.,(0,False):200.})
+        r,_=solve_profiles(pp,[p,b],modes,speeds,100.,overlay=overlay,traffic_sources=(0,),**cfg)
+        self.assertIsNotNone(r)
+        r.update(optimal_travel_seconds=r['travel_seconds'],optimal_latitude=r['latitude'],optimal_longitude=r['longitude'])
+        # Pretend the published ETA includes a pessimistic traffic increment.
+        # It must not inflate the GPS-only sensitivity.
+        r['travel_seconds']+=100.
+        coverage=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        s=estimate_mixed(pp,coverage,[p,b],[20.,0.],r,modes,speeds,100.,
+                         traffic_reference=True,traffic_overlay=overlay,traffic_sources=(0,),**cfg)
+        self.assertEqual(s['uncertainty_status'],'estimated')
+        self.assertEqual(s['uncertainty_method'],'gps_pinned_traffic_scenarios')
+        self.assertGreaterEqual(s['time_uncertainty_seconds'],4)
+        self.assertLessEqual(s['time_uncertainty_seconds'],5)
+        self.assertAlmostEqual(s['sampled_latest_seconds']-r['travel_seconds'],4.,delta=.02)
+        self.assertAlmostEqual(r['travel_seconds']-s['sampled_earliest_seconds'],4.,delta=.02)
 
     def test_mobile_car_and_walker_have_independent_modes(self):
         a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)

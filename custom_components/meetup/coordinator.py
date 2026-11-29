@@ -3146,6 +3146,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     async def run_mixed_solver(self, points, candidates=None):
         self._traffic_meta={};self._traffic_expiry=None
+        self._gps_traffic_sensitivity=None
         speeds=self.routing_speeds(points); modes=self.active_modes(); coverage=self.coverage()
         cached=getattr(self,'_profiles_cache',None)
         car_only=self.car_only_graph()
@@ -3206,7 +3207,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         exact=None;bounds={};error=None
         # One multi-source directed search covers stages 1/2/4 together:
         # every local attachment competes on total time, even if nearest works.
-        for stage,domain in ((2,radii),(5,expanded)):
+        for stage in (2,5):
+            domain=radii if stage==2 else expanded
             if stage==5 and expanded==radii: break
             solve_kwargs['recover_car_start']=stage==5
             self._fixed_progress.clear()
@@ -3221,6 +3223,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
                      stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
                      self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
+            if stage==2:
+                # A strict GPS start that already snapped in the normal radius
+                # cannot be improved by expanding it just to repair the target.
+                counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
+                expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
+                               for i,m in enumerate(modes))
             if exact is not None: break
         radii=solve_kwargs['snap_radii']
         recovery=tuple(radii)!=tuple(normal for _ in points)
@@ -3292,6 +3300,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     async def evaluate_traffic():
                         return await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
+                    self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
                         # Confirmed closures can also disconnect the normal
                         # attachment domain. Re-use the same pinned Run and
@@ -3314,6 +3323,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                 static_ready=clean and static_selected['within_tolerance']
                             self.log('CAR SNAP traffic closure recovery radii_m=%s',radii)
                             exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
+                            self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                         else:
                             solve_kwargs['snap_radii']=radii
                             solve_kwargs['recover_car_start']=False
@@ -3552,14 +3562,25 @@ class MeetingCoordinator(DataUpdateCoordinator):
             modes=self.active_modes()
             data=empty_estimate(accuracy,fixed=0 in speeds)
             profiles=getattr(self,'_profiles_cache',None)
-            if any(self.physical_traffic()) or not profiles or profiles[0] is not self.graph:
+            optimized=result.get('snap_strategy')=='time_optimized'
+            traffic=any(self.physical_traffic())
+            strict=optimized and any(m=='car' and not enabled for m,enabled in zip(modes,result.get('car_start_walk_enabled',())))
+            if not profiles or profiles[0] is not self.graph or (traffic and not strict):
                 data.update(uncertainty_status='car_profile_not_supported',uncertainty_method='not_evaluated')
                 return data
-            optimized=result.get('snap_strategy')=='time_optimized'
+            if result.get('gps_snap_network_pending'):
+                data.update(uncertainty_status='incomplete_scenarios',uncertainty_method='gps_mixed_static_scenarios')
+                return data
+            traffic_model=getattr(self,'_gps_traffic_sensitivity',None) if traffic else None
+            # Do not reuse a cost overlay for a different car graph.
+            if traffic_model is not None and traffic_model[0] is not profiles[1]['car']:
+                traffic_model=None
+            overlay=traffic_model[1] if traffic_model is not None else None
+            traffic_sources=traffic_model[2] if traffic_model is not None else ()
             connector_speeds=tuple((v or 0.)/3.6 for v in result.get('car_connector_speed_kmh',())) if optimized else None
             radii=tuple(result.get('snap_domain_m',())) if optimized else None
             key=('mixed',tuple(points),tuple(accuracy),modes,speeds,result['latitude'],result['longitude'],
-                 result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],connector_speeds,radii,tuple(result.get('car_start_walk_enabled',())),result.get('car_start_recovery'))
+                 result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],connector_speeds,radii,tuple(result.get('car_start_walk_enabled',())),result.get('car_start_recovery'),traffic,overlay,traffic_sources)
             if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
                 return self.uncertainty_result
             data=mixed_preflight(profiles[1],points,accuracy,result,modes,speeds)
@@ -3572,7 +3593,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False)),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')
@@ -3888,7 +3909,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data['boundary_checked']=False
                         data['traffic_model_within_tolerance']=False
                         data['traffic_joint_model_within_tolerance']=False
-                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
+                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
                         if key in data: data[key]=groups.expand(data[key])
                     if 'car_drive_seconds' in data:
                         data['car_drive_seconds']=[max(0.,t-a-b-c) if m=='car' else 0. for t,a,b,c,m in zip(groups.expand(data['individual_seconds']),data['car_start_walk_seconds'],data['car_target_walk_seconds'],data.get('car_start_snap_correction_seconds',[0.]*len(self.trackers)),self.physical_modes())]

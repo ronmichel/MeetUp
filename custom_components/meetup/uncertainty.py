@@ -233,10 +233,12 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=()):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
+    if traffic_reference:
+        base['uncertainty_method']='gps_pinned_traffic_scenarios' if traffic_overlay is not None else 'gps_static_delta_traffic_eta'
     if base['uncertainty_status']!='unknown': return base
     fixed=0 in speeds
     cases=list(scenarios(points,accuracy))
@@ -252,24 +254,52 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     ref=selected['travel_seconds'];exact=selected['optimal_travel_seconds']
     spatial=0. if fixed else distance(point,(selected['optimal_latitude'],selected['optimal_longitude']))
     temporal=optimal_temporal=0.;lo=hi=ref
+    kwargs=({'cancel':cancel} if cancel is not None else {})
+    if optimize_car_snaps:
+        kwargs.update(optimize_car_snaps=True,connector_speeds=connector_speeds,snap_radii=snap_radii,
+                      car_start_walk=car_start_walk,recover_car_start=recover_car_start,optimize_zone_target=optimize_zone_target)
+        if car_start_walk is not None and any(m=='car' and not enabled for m,enabled in zip(modes,car_start_walk)):
+            kwargs['coverage']=coverage
+    if traffic_overlay is not None:
+        kwargs.update(overlay=traffic_overlay,traffic_sources=traffic_sources)
+    def sample(q):
+        return solve_profiles(profiles,q,modes,speeds,max_snap,preferred=None if fixed else point,
+                              preference_extra_seconds=0. if fixed else float('inf'),**kwargs)[0]
+    def valid(result):
+        return result is not None and not result.get('gps_snap_network_pending') and (fixed or result.get('preferred') is not None)
+    def selected_cost(result):
+        return result['travel_seconds'] if fixed else result['preferred']['travel_seconds']
+    # The published traffic ETA can be a pessimistic incumbent. Compare GPS
+    # perturbations with a separately solved nominal center in the SAME frozen
+    # cost model, then apply only the GPS delta to the published ETA. Never
+    # mistake the difference between optimistic and pessimistic costs for GPS.
+    center_ref,center_opt=ref,exact
+    if traffic_reference:
+        try: center=sample(points)
+        except SearchSuperseded: raise
+        except ValueError: center=None
+        if not valid(center):
+            base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1)
+            return base
+        center_ref,center_opt=selected_cost(center),center['travel_seconds']
     seen={}
     for q in cases:
         check_cancelled(cancel)
         key=tuple(map(tuple,q))
         if key not in seen:
             try:
-                result,_=solve_profiles(profiles,q,modes,speeds,max_snap,
-                    preferred=None if fixed else point,preference_extra_seconds=0. if fixed else float('inf'),**({'cancel':cancel} if cancel is not None else {}),**({'optimize_car_snaps':True,'connector_speeds':connector_speeds,'snap_radii':snap_radii,'car_start_walk':car_start_walk,'recover_car_start':recover_car_start,'optimize_zone_target':optimize_zone_target} if optimize_car_snaps else {}))
+                result=sample(q)
             except SearchSuperseded: raise
             except ValueError: result=None
             seen[key]=result
         result=seen[key]
-        if result is None or (not fixed and result.get('preferred') is None):
+        if not valid(result):
             base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1)
             return base
-        cost=result['travel_seconds'] if fixed else result['preferred']['travel_seconds']
+        delta=selected_cost(result)-center_ref
+        cost=max(0.,ref+delta)
         if not fixed: spatial=max(spatial,distance(point,(result['latitude'],result['longitude'])))
-        temporal=max(temporal,abs(cost-ref));optimal_temporal=max(optimal_temporal,abs(result['travel_seconds']-exact))
+        temporal=max(temporal,abs(delta));optimal_temporal=max(optimal_temporal,abs(result['travel_seconds']-center_opt))
         lo=min(lo,cost);hi=max(hi,cost);base['uncertainty_scenarios']+=1
     base.update(uncertainty_status='estimated',meeting_accuracy_m=base['meeting_accuracy_m'] if fixed else ceil(spatial),
                 time_uncertainty_seconds=ceil(temporal),optimal_time_uncertainty_seconds=ceil(optimal_temporal),

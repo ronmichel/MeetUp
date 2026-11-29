@@ -473,4 +473,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         _LOG.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
     _LOG.debug('TRAFFIC result status=%s reason=%s coverage=%s matches=%s tiles_vector=%d tiles_raster=%d time_s=%s static_s=%s snap_changed=%s model_complete=%s',status,blocked,path_counts,counts,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],result.get('travel_seconds') if result else None,initial.get('travel_seconds') if initial else None,snap_changed,conditional)
     _LOG.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
+    # Keep the immutable nominal matching model for optional GPS sensitivity.
+    # This is internal solver metadata, not an entity attribute or a cache file.
+    # No additional traffic requests are made by the sensitivity calculation.
+    if result is not None and any(m=='car' and not enabled for m,enabled in zip(solve_kwargs['modes'],solve_kwargs.get('car_start_walk') or (True,)*len(solve_kwargs['modes']))):
+        bounds={**bounds,'gps_sensitivity_model':(profile,previous_overlay,tuple(sorted(sources)))}
     return result,bounds,meta,expiry

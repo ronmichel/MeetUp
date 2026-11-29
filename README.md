@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.28 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.29 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -864,11 +864,21 @@ disk. HTTP max-age, Age, Date and the configured TTL constrain cache validity.
 A response with no usable cache lifetime is not retained or used. No conditional
 304 refresh of expired payloads is implemented. OSM cache `xyz13-safety1` remains.
 
-Live results retain the internal `provisional` classification (exposed as `model_status` when the public status differs), with `traffic_verified: false`.
+Since v0.3.29 the public optimization status uses the same model semantics for
+static and traffic routing: `optimal_model` for zero gap (within numerical
+precision), `within_tolerance` for a certified joint gap within the configured
+tolerance, and `estimate` for an available but uncertified route. Actionable
+waiting/error states remain visible in `status`; `model_status` reports the
+optimization classification for an available route. `estimate` and
+`within_tolerance` are mutually exclusive in the published result.
 `traffic_model_complete` refers to the conditional local model;
-`traffic_model_within_tolerance` additionally requires the combined map/traffic
-certificate in v0.3.2. These are model-only flags, not real-world guarantees. The true live traffic optimum is not
-certified. `traffic_path_states` distinguishes vector, vector_fallback,
+`traffic_model_within_tolerance` requires a valid combined map/traffic
+certificate. The published bounds then use the joint lower bound and the
+feasible upper witness, including pessimistic raster costs. `traffic_estimated`
+now means an available traffic route without that certificate; the separate
+`traffic_live_estimate` and `traffic_verified: false` describe real-world
+uncertainty even when the frozen model is certified. The true live traffic
+optimum is not guaranteed. `traffic_path_states` distinguishes vector, vector_fallback,
 unmonitored, unresolved partial, ambiguous and raster observations. Static map-model tolerance is not a live
 traffic certificate. Traffic mode does not hold an old preferred meeting point.
 
@@ -1272,11 +1282,12 @@ The sensor uses the stable, translated enum values in `const.STATUSES`.
 Examples include `waiting_for_osm_tiles`, `waiting_for_overpass`,
 `waiting_for_request_budget`, `waiting_for_download_budget`,
 `search_area_exhausted`, `traffic_matching_incomplete`, `traffic_optimality_unproven`,
-`traffic_api_key_missing`, `traffic_model_estimate`, `within_tolerance`,
+`traffic_api_key_missing`, `estimate`, `within_tolerance`,
 `optimal_model`, `co_located`, and `stationary_conflict`. A mode transition
-publishes an unknown status; the generic internal `provisional` classification
-is exposed in `model_status` rather than as the public sensor state.
-`route_available` must be checked independently of the reason-specific state.
+publishes an unknown status. For an available route, `model_status` reports
+`optimal_model`, `within_tolerance` or `estimate`, while `status` may show an
+actionable waiting/error condition. `route_available` must be checked
+independently of the reason-specific state.
 
 ## Implementation
 
@@ -1441,3 +1452,20 @@ Finite ambiguous vector hypotheses on fully evaluated edge tiles use a conservat
 ### Incomplete local PBF extracts (v0.3.28)
 
 If a way references a missing node whose position is unknown, the index cannot certify the extent of that way. A globally uncertain extract reports `osm_pbf_status: incomplete_extract` and logs a warning once per source version. Local tile extraction is skipped and Overpass remains the fallback. Use an extract containing complete ways (or repair the missing references) to restore certified local coverage. No configuration or index migration is necessary.
+
+
+### Geometry-only matching cache (v0.3.29)
+
+Vector matching has a separate, bounded per-profile RAM LRU (8 MiB estimated
+object footprint, at most 16,384 feature entries). Exact ordered geometry,
+road category, directional metadata and closure-matching policy identify an
+assignment. Speed values, raw provider polylines, OpenLR references, HTTP tiles
+and traffic cost overlays are not retained in this geometry cache. Each fresh
+response supplies its own speeds and closure state. Identical reconstructed
+profiles can reuse the assignments; a changed graph does not reuse this cache.
+Existing exact candidate-domain checks still govern reuse of pinned tile
+intervals on graph expansion. No expired traffic observations are promoted
+into a new search, no HTTP TTL is extended, and no geometry cache is written to
+disk. Use this derived-data reuse only under applicable provider terms that
+permit it. Debug `TRAFFIC geometry cache` reports hits, misses and estimated
+memory; the final `MODEL` log reports the published proof and bounds.

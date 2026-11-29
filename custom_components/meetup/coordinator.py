@@ -24,7 +24,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_speeds, configured_trackers, entry_settings, person_count, IMMEDIATE_THRESHOLD_SECONDS, is_zone_source
 from .bounds import source_metadata, select_time_result
 from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed, mixed_preflight
-from .routing import validate_points, bbox_area, distance, from_osm, solve, SnapError, preserve_way_prefix
+from .routing import validate_points, bbox_area, distance, from_osm, solve, solve_zone, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
@@ -3448,6 +3448,35 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 graph_bounds.update(evaluate_graph_bounds(cached[2], coverage, candidates, points, speeds, offsets, settled, cutoff))
         elif coverage is None:
             graph_bounds = {'skip_reason': 'no_coverage'}
+        context=getattr(self,'_routing_context',None)
+        members=context[0].members if context else tuple((i,) for i in range(len(points)))
+        if 0 in speeds and self.source_is_zone(members[speeds.index(0)][0]):
+            self._snap_recovery=None
+            normal=float(self.settings['max_snap'])
+            extended=max(normal,float(self.settings.get('car_target_recovery_m',500)))
+            def zone_probe(radii,settled,cutoff,missing):
+                if probe is None: return
+                clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
+                graph_bounds.clear()
+                if not all(d>r+SAFETY_M for d,r in zip(clearance,radii)):
+                    graph_bounds['skip_reason']='snap_not_covered';return
+                probe(tuple(0. for _ in points),settled,cutoff)
+                graph_bounds['snap_domain_m']=radii
+                if missing and 'source_bounds' in graph_bounds:
+                    graph_bounds['fixed_unreachable_sealed']=any(graph_bounds['source_bounds'][i]==inf for i in missing)
+            exact=None;error=None
+            for radius,alternative in dict.fromkeys(((normal,False),(normal,True),(extended,True))):
+                self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
+                try:
+                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe()))
+                    error=None
+                except SnapError as exc:
+                    error=exc
+                self.log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
+                if exact is not None: break
+            if error is not None: raise error
+            checked=await self.check_boundary(points,exact,candidates,graph_bounds=graph_bounds)
+            return select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds),checked
         exact=None
         recovery=None
         self._snap_recovery=None
@@ -3552,6 +3581,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.uncertainty_key=(self.graph,key)
             self.uncertainty_result=data
             self.log('UNCERTAINTY mixed elapsed=%.3fs status=%s',self._uncertainty_elapsed,data['uncertainty_status'])
+            return data
+        if result.get('snap_strategy') == 'zone_target_optimized':
+            # Nearest-only sensitivity would evaluate a different target domain.
+            data=empty_estimate(accuracy,fixed=True)
+            data['uncertainty_status']='alternative_snap'
             return data
         if result.get('snap_strategy') == 'alternative_local':
             # Ordinary GPS scenarios use nearest-only snapping; mixing the
@@ -3863,6 +3897,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if key in data: data[key]=groups.expand(data[key])
                     if 'car_drive_seconds' in data:
                         data['car_drive_seconds']=[max(0.,t-a-b-c) if m=='car' else 0. for t,a,b,c,m in zip(groups.expand(data['individual_seconds']),data['car_start_walk_seconds'],data['car_target_walk_seconds'],data.get('car_start_snap_correction_seconds',[0.]*len(self.trackers)),self.physical_modes())]
+                if result.get('snap_strategy')=='zone_target_optimized':
+                    data['bound_scope']+='_finite_zone_attachment_domain'
+                    for key in ('zone_target_walk_seconds','snap_domain_m'):
+                        if key in data: data[key]=groups.expand(data[key])
                 if result.get('snap_strategy') == 'alternative_local':
                     data['bound_scope'] += '_selected_snaps'
                     data['reason'] = data.get('reason') or 'Nearest snap disconnected; alternative within configured snap radius selected'

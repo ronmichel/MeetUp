@@ -213,3 +213,33 @@ class OptionalMixedStartTests(unittest.TestCase):
             self.assertEqual(r['individual_seconds'][2],0.)
             self.assertGreater(r['car_target_walk_seconds'][0],0.)
             self.assertGreater(r['individual_seconds'][1],0.)
+
+
+class WalkingZoneAttachmentTests(unittest.TestCase):
+    def test_disconnected_nearest_target_uses_connected_path(self):
+        from tile_test.routing import solve_zone
+        a=BASE;b=east(a,1000);target=north(b,50)
+        c=north(b,45);d=east(c,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{'highway':'footway'})]))
+        r=solve_zone(pp['walking'].graph,[a,target],[5/3.6,0.],100.,100.)
+        self.assertIsNotNone(r)
+        self.assertTrue(r['zone_target_mixed'])
+        self.assertEqual((r['latitude'],r['longitude']),target)
+        self.assertEqual(r['individual_seconds'][1],0.)
+        self.assertAlmostEqual(r['zone_target_walk_seconds'][0],distance(b,target)/(5/3.6),places=3)
+        self.assertAlmostEqual(r['travel_seconds'],(distance(a,b)+distance(b,target))/(5/3.6),places=3)
+
+    def test_reverse_target_search_agrees_with_directed_solver(self):
+        from tile_test.routing import solve_zone
+        import random
+        rng=random.Random(121)
+        pts=[north(east(BASE,50*(i%4)),50*(i//4)) for i in range(16)]
+        for _ in range(30):
+            ways=[((i+1,j+1),{'highway':'footway','oneway:foot':rng.choice(['yes','no','-1'])})
+                  for i in range(16) for j in range(i+1,16) if j-i==4 or (j-i==1 and i//4==j//4)]
+            pp=profiles(raw(pts,ways));a,b,c=rng.sample(pts,3)
+            speeds=[5/3.6,4/3.6,0.]
+            result=solve_zone(pp['walking'].graph,[a,b,c],speeds,100.,100.)
+            ref,_=solve_profiles(pp,[a,b,c],['walking','walking','stationary'],speeds,100.,optimize_zone_target=True)
+            self.assertEqual(result is None,ref is None)
+            if result: self.assertAlmostEqual(result['travel_seconds'],ref['travel_seconds'],places=6)

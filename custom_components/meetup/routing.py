@@ -781,6 +781,99 @@ def reverse_distances(g, target, wanted, cancel=None):
     return settled
 
 
+def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, progress=None, boundary_probe=None, cancel=None):
+    """Exact finite-domain pedestrian routes to one fixed zone.
+
+    Seed the reversed graph with every admissible destination attachment
+    and its final walking distance. Split the graph only once. A nearest
+    mobile attachment is sufficient for the ordinary model; the recovery
+    pass may admit every local walking attachment, with its actual cost.
+    """
+    check_cancelled(cancel)
+    speeds=travel_speeds(points,speeds)
+    anchor=speeds.index(0)
+    target=points[anchor]
+    mobile=[i for i in range(len(points)) if i!=anchor and tuple(points[i])!=tuple(target)]
+    radii=tuple(target_radius if i==anchor else max_snap for i in range(len(points)))
+    if progress is not None:
+        progress.update(snap_m=radii,anchor=anchor,unreachable=tuple(mobile))
+    if not mobile:
+        return {'latitude':target[0],'longitude':target[1],'travel_seconds':0.,
+                'individual_seconds':[0.]*len(points),'distance_m':0.,'individual_m':[0.]*len(points),
+                'snap_m':[0.]*len(points),'settled':0,'snap_domain_m':list(radii),
+                'snap_strategy':'zone_target_optimized','zone_target_mixed':True}
+    targets=radius_snaps(graph,target,target_radius,directed_endpoints=True,endpoint_edges=range(len(graph.edges)))
+    if not targets: raise SnapError(anchor,'No accessible zone target attachment within configured radius')
+    locations=[target]*len(targets)
+    options=list(targets)
+    start_slots={}
+    for i in mobile:
+        check_cancelled(cancel)
+        try:
+            choices=radius_snaps(graph,points[i],max_snap,directed_endpoints=True,endpoint_edges=range(len(graph.edges))) if alternative else (nearest(graph,points[i],max_distance=max_snap),)
+        except ValueError as exc:
+            raise SnapError(i,str(exc)) from exc
+        if not choices: raise SnapError(i,'No accessible walking attachment within configured radius')
+        start_slots[i]=range(len(options),len(options)+len(choices))
+        locations.extend([points[i]]*len(choices));options.extend(choices)
+    view,starts,offsets=snap(graph,locations,max(max_snap,target_radius),trace=False,choices=options)
+    seeds={}
+    for slot in range(len(targets)):
+        node=starts[slot]
+        if node not in seeds or offsets[slot]<seeds[node][0]:
+            seeds[node]=(offsets[slot],offsets[slot])
+    pending={node:v[0] for node,v in seeds.items()}
+    end_offsets={node:v[1] for node,v in seeds.items()}
+    settled={}
+    heap=[]
+    for node,d in pending.items(): heappush(heap,(d,node))
+    remaining={node:[] for i in mobile for node in (starts[j] for j in start_slots[i])}
+    for i,slots in start_slots.items():
+        for j in slots: remaining[starts[j]].append((i,offsets[j]))
+    minimum_start={i:min(offsets[j] for j in slots) for i,slots in start_slots.items()}
+    chosen={}
+    incoming=view.reverse_adjacency
+    cutoff=inf
+    iterations=0
+    while heap:
+        iterations+=1
+        if iterations&255==0: check_cancelled(cancel)
+        d,u=heappop(heap)
+        if u in settled or d!=pending.get(u): continue
+        # The next settled reverse distance is a lower bound for every
+        # unvisited start. Stop when no candidate can improve any route.
+        if all(i in chosen and d+minimum_start[i]>=chosen[i][0] for i in mobile):
+            cutoff=d;break
+        settled[u]=d
+        for i,offset in remaining.get(u,()):
+            cost=d+offset
+            if i not in chosen or cost<chosen[i][0]:
+                chosen[i]=(cost,offset,end_offsets[u])
+        for v,length in incoming.get(u,()):
+            nd=d+length
+            if v not in settled and nd<pending.get(v,inf):
+                pending[v]=nd;end_offsets[v]=end_offsets[u]
+                heappush(heap,(nd,v))
+    missing=tuple(i for i in mobile if i not in chosen)
+    if progress is not None:
+        progress.update(unreachable=missing,zone_target_candidates=len(targets))
+    if boundary_probe is not None:
+        # Distances already include the destination connector. Do not add
+        # it again when deriving a lower bound at an open map boundary.
+        boundary_probe(radii,settled,cutoff,missing)
+    if missing: return None
+    lengths=[0.]*len(points);actual=[0.]*len(points);final_walk=[0.]*len(points)
+    for i,(length,start,end) in chosen.items():
+        lengths[i]=length;actual[i]=start;actual[anchor]=max(actual[anchor],end);final_walk[i]=end/speeds[i]
+    times=[d/v if v else 0. for d,v in zip(lengths,speeds)]
+    return {'latitude':target[0],'longitude':target[1],'travel_seconds':max(times),
+            'individual_seconds':times,'distance_m':max(lengths),'individual_m':lengths,
+            'snap_m':actual,'settled':len(settled),'snap_domain_m':list(radii),
+            'snap_strategy':'zone_target_optimized','zone_target_mixed':True,
+            'zone_target_candidates':len(targets),'zone_target_walk_seconds':final_walk,
+            'zone_start_alternative':alternative}
+
+
 def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None, cancel=None):
     """Shortest routes to a stationary GPS target using one reverse Dijkstra.
 

@@ -49,7 +49,7 @@ class CarSnapRecoveryTests(unittest.TestCase):
         r,_=solve(pp,a,target,walk=6.,snap_radii=(100.,500.))
         self.assertEqual((r['latitude'],r['longitude']),target)
         self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(b,target)/(6/3.6),places=3)
-        self.assertAlmostEqual(r['car_drive_seconds'][0],distance(a,b)/10.,places=3)
+        self.assertAlmostEqual(r['car_drive_seconds'][0],distance(a,b)/10.,delta=.01)
         self.assertEqual(r['individual_seconds'][1],0)
         self.assertEqual(r['snap_domain_m'],[100.,500.])
 

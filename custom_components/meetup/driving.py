@@ -582,7 +582,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     def offer(i,state,t,metres,offset,link,root=None):
         if t < pending[i].get(state,inf):
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
-            roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
+            if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
             heappush(heap,(t+remaining(i,state[0]),i,state,t))
     def finish(i,t,metres,offset,state,tail,target_offset,root=None,target=None):
         if t < finals.get(i,(inf,))[0]:

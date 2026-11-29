@@ -3241,7 +3241,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         # Raster estimates and changed snaps are not graph proofs.
                         static_ok=static_ready
                         if not static_ok: self._map_priority_result=static_selected
-                        stable_snaps=(candidate.get('traffic_snap_edges')==static_exact.get('traffic_snap_edges') and candidate.get('traffic_snap_positions')==static_exact.get('traffic_snap_positions') and candidate.get('snap_strategy')=='nearest' and not any(o.estimate==inf for o in observations.values()))
+                        stable_snaps=(candidate.get('traffic_snap_edges')==static_exact.get('traffic_snap_edges') and candidate.get('traffic_snap_positions')==static_exact.get('traffic_snap_positions') and candidate.get('snap_strategy') in ('nearest','time_optimized') and not any(o.estimate==inf for o in observations.values()))
                         verified_lower=candidate_bounds.get('traffic_optimistic_model') and full_snap_coverage
                         usable_bounds=candidate_bounds if verified_lower or (stable_snaps and not rasters) else None
                         if candidate_bounds.get('traffic_relaxed_snap_domain') and not full_snap_coverage:
@@ -3260,7 +3260,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     lower_result=bounds.get('traffic_lower_result')
                     lower_bounds=bounds.get('traffic_lower_bounds',{})
                     if exact is None: bounds={'skip_reason':'traffic_no_route'}
-                    elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy')!='nearest') and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
+                    elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy') not in ('nearest','time_optimized')) and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
                         # Nominal raster estimates or dynamic snap changes cannot
                         # justify an exact attachment certificate. Keep OSM geometric
                         # expansion active using the updated arrival estimate.
@@ -3747,9 +3747,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if 'car' in self.physical_modes():
                     if getattr(self,'_traffic_meta',{}).get('traffic_reason')=='traffic_no_route':
                         status='traffic_route_unavailable'
-                    elif self.tile_progress.get('snap_failed_sources') or any(a is None or a>35 for a,m in zip(groups.accuracy,self.active_modes()) if m=='car'):
+                    elif self.tile_progress.get('search_exhausted') and (self.tile_progress.get('snap_failed_sources') or any(a is None or a>35 for a,m in zip(groups.accuracy,self.active_modes()) if m=='car')):
                         status='snap_unresolved'
-                    elif not (self.boundary_details or {}).get('graph_no_route') and status=='no_common_path':
+                    elif not (self.boundary_details or {}).get('graph_no_route') and status=='no_common_path' and self.tile_progress.get('search_exhausted'):
                         status='osm_search_incomplete'
             elif result['within_tolerance'] and self.map_conflicting():
                 status = 'provisional'

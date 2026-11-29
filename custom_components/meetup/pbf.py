@@ -182,17 +182,18 @@ def rows_for(db,table,ids):
         yield from (map(node_row,rows) if table=='nodes' else rows)
 
 
-def stream_pbf(path,kinds=None):
+def stream_pbf(path,kinds=None,cancel=None):
     """Copy ephemeral pyosmium objects into plain Python data as they stream."""
+    check_cancelled(cancel)
     try:
         import osmium
     except ImportError:
         from .pbf_binary import stream
-        yield from stream(path,kinds)
+        yield from stream(path,kinds,cancel)
         return
     if not hasattr(osmium,"FileProcessor"):
         from .pbf_binary import stream
-        yield from stream(path,kinds)
+        yield from stream(path,kinds,cancel)
         return
     processor=osmium.FileProcessor(str(path))
     header=processor.header
@@ -201,7 +202,10 @@ def stream_pbf(path,kinds=None):
     timestamp=header.get('osmosis_replication_timestamp') or None
     yield timestamp
     types={'n':'node','w':'way','r':'relation'}
-    for obj in processor:
+    for i,obj in enumerate(processor):
+        # Also check ignored objects: pass one can skip millions of nodes
+        # before the first selected way is yielded.
+        if i&8191==0: check_cancelled(cancel)
         typ=types.get(obj.type_str())
         if typ is None or (kinds is not None and typ not in kinds): continue
         tags=dict(obj.tags)
@@ -258,7 +262,7 @@ def build_index(path,target,version,cancel=None):
     try:
         with closing(sqlite3.connect(tmp)) as db:
             db.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;'+DDL+'CREATE TEMP TABLE needed (id INTEGER PRIMARY KEY);')
-            stream=iter(stream_pbf(path,{'way','relation'}));timestamp=next(stream)
+            stream=iter(stream_pbf(path,{'way','relation'},cancel));timestamp=next(stream)
             if timestamp:
                 date=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
                 if date.tzinfo is None: raise ValueError('PBF timestamp has no timezone')
@@ -283,7 +287,7 @@ def build_index(path,target,version,cancel=None):
                 if len(needed)>=16384 or len(rels)>=4096: flush()
             flush()
             _LOGGER.info('PBF pass 1 complete: %d selected ways, %d referenced nodes',way_count,db.execute('SELECT count(*) FROM needed').fetchone()[0])
-            stream=iter(stream_pbf(path,{'node'}));next(stream)
+            stream=iter(stream_pbf(path,{'node'},cancel));next(stream)
             batch=[];count=retained=0
             def flush_nodes():
                 nonlocal retained

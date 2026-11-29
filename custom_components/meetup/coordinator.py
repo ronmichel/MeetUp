@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from math import isfinite, ceil, floor, inf
 from functools import partial
 from threading import Event
-from .cancellation import SearchSuperseded, check_cancelled
+from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
@@ -773,12 +773,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _prepare_pbf_index(self):
         cancel=self._pbf_cancel
         worker=asyncio.ensure_future(self.hass.async_add_executor_job(self.pbf_provider.prepare,cancel.is_set))
-        try:
-            await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            cancel.set()
-            await asyncio.shield(worker)
-            raise
+        if await drain_owned_task(worker,cancel.set):
+            raise asyncio.CancelledError
 
     def obsolete_pbf(self,record):
         version=getattr(self,'_pbf_version',None)

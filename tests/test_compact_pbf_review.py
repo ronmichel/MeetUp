@@ -65,6 +65,29 @@ class CompactIndex(unittest.TestCase):
             self.assertNotIn(501,got)
             self.assertEqual(pbf.unpack_refs(pbf.pack_refs([123456789012,5,5,99999999999,1])),[123456789012,5,5,99999999999,1])
 
+    def test_cancelled_binary_pass_preserves_published_index(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'region.osm.pbf';fixture(path)
+            target=Path(td)/'index.sqlite'
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream):
+                pbf.build_index(path,target,'original')
+                original=target.read_bytes()
+                calls=0
+                def cancel():
+                    nonlocal calls
+                    calls+=1
+                    return calls>=4
+                with self.assertRaises(pbf.SearchSuperseded):
+                    pbf.build_index(path,target,'replacement',cancel)
+                self.assertEqual(target.read_bytes(),original)
+                self.assertEqual(list(Path(td).glob('.pbf-*.sqlite')),[])
+            # Even a pass filtering out all OSMData elements must stop.
+            event=threading.Event()
+            stream=pbf_binary.stream(path,set(),event.is_set)
+            next(stream)
+            event.set()
+            with self.assertRaises(pbf.SearchSuperseded): next(stream)
+
     def test_incomplete_way_cannot_certify_unknown_extent(self):
         a=(47.95,56.36);b=(48.2,56.6)
         box_a=tile_bbox(point_tile(a));box_b=tile_bbox(point_tile(b))

@@ -70,7 +70,10 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(started.wait(),2)
         task.cancel()
         await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
         self.assertTrue(c.lock.locked())
+        self.assertFalse(task.done())
         release.set()
         with self.assertRaises(asyncio.CancelledError): await task
         self.assertEqual(c.used['vector'],1)

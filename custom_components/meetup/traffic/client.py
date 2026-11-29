@@ -13,6 +13,7 @@ from math import isfinite
 from sys import getsizeof
 from aiohttp import ClientTimeout
 from .mvt import decode, MAX_BYTES
+from ..cancellation import drain_owned_task
 
 _LOG=logging.getLogger(__name__)
 MAX_CACHE_BYTES=64*1024*1024
@@ -137,12 +138,7 @@ class Client:
         # A cancelled reservation must not leave the durable ledger ahead
         # of RAM, or release the lock while the store is still writing.
         task=asyncio.create_task(self.store.async_save(payload))
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await asyncio.shield(task)
-            return True
-        return False
+        return await drain_owned_task(task)
 
     async def reserve(self,kind,limit,day):
         days={v['day'] for v in self.registrations.values()}

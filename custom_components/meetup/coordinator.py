@@ -3194,13 +3194,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     if g[0]<len(values) and values[g[0]] is not None:
                         hints[i,target]=values[g[0]]
         mixed=tuple(self.physical_mixed_routing()[g[0]] for g in members)
+        zone_target='stationary' in modes and self.source_is_zone(members[modes.index('stationary')][0])
         radii=tuple(normal for _ in points)
         # Expand only after no feasible normal-domain route. The configured
         # radius is never reduced. GPS uncertainty is not a free relocation.
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=None,preference_extra_seconds=0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed)
+        solve_kwargs=dict(cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=None,preference_extra_seconds=0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
         solve_started=time.monotonic()
         exact=None;bounds={};error=None
         # One multi-source directed search covers stages 1/2/4 together:
@@ -3296,6 +3297,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         # attachment domain. Re-use the same pinned Run and
                         # remaining quota; never silently ignore a closure.
                         solve_kwargs['snap_radii']=expanded
+                        solve_kwargs['recover_car_start']=True
                         self._fixed_progress.clear()
                         try:
                             new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
@@ -3314,6 +3316,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                         else:
                             solve_kwargs['snap_radii']=radii
+                            solve_kwargs['recover_car_start']=False
                     self._fixed_progress['snap_m']=radii
                     self._fixed_progress['recovery_stage']=5 if recovery else 2
                     lower_result=bounds.get('traffic_lower_result')
@@ -3540,7 +3543,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False)),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False)),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')

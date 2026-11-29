@@ -434,7 +434,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -580,6 +580,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         hint=snap_hints.get((i,target))
         if optimized(i) and (target or start_walk[i] or (recover_car_start and radii[i]>max_snap)):
             found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
+        elif target and optimize_zone_target:
+            found=choices(profile,points[slot],radii[slot],True,target=True,position_filter=position_filter,endpoint_edges=range(len(profile.graph.edges)))
         else:
             found=choices(profile,points[slot],radii[slot],alternative if not optimized(i) else False,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)
         if hint is not None and optimized(i):
@@ -795,6 +797,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 'meeting_candidate_model':'shared_local_road_segments' if anchor is None else 'fixed_gps_target',
                 'route_paths':paths,'traffic_snap_edges':[sorted(e) for e in snap_edges],'traffic_snap_positions':snap_positions,'snap_strategy':'alternative_local' if alternative else 'nearest'}
     if result is not None and optimize_car_snaps:
+        result['zone_target_mixed']=bool(optimize_zone_target and anchor is not None)
         result['snap_strategy']='time_optimized'
         result['snap_domain_m']=list(radii)
         result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]

@@ -195,3 +195,21 @@ class OptionalMixedStartTests(unittest.TestCase):
             self.assertEqual(r['car_start_walk_enabled'],[enabled,False])
             if not enabled: self.assertEqual(r['car_start_walk_seconds'][0],0.)
             self.assertEqual(r['car_target_walk_seconds'][0],0.)
+
+
+    def test_zone_attachment_is_independent_for_car_and_walker(self):
+        a=BASE;b=east(a,1000);target=north(b,50)
+        # Both profiles reach b, but the closest walking segment to the
+        # target is a disconnected footpath, not the connected local road.
+        c=north(b,45);d=east(c,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        for enabled in (False,True):
+            r,_=solve_profiles(pp,[a,east(a,100),target],['car','walking','stationary'],[CAP,5/3.6,0.],100,
+                               optimize_car_snaps=True,connector_speeds=(5/3.6,5/3.6,0.),
+                               car_start_walk=(enabled,False,False),optimize_zone_target=True)
+            self.assertIsNotNone(r)
+            self.assertTrue(r['zone_target_mixed'])
+            self.assertEqual((r['latitude'],r['longitude']),target)
+            self.assertEqual(r['individual_seconds'][2],0.)
+            self.assertGreater(r['car_target_walk_seconds'][0],0.)
+            self.assertGreater(r['individual_seconds'][1],0.)

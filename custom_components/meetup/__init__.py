@@ -61,6 +61,10 @@ async def async_setup_entry(hass, entry):
 
 
 async def _reload(hass, entry):
+    from .const import entry_settings
+    coordinator=getattr(entry,'runtime_data',None)
+    if coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
+        return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
     await hass.config_entries.async_reload(entry.entry_id)
 

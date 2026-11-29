@@ -566,6 +566,9 @@ def publication_data(data):
 class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
         self.settings = entry_settings(entry.data, entry.options)
+        self._configured_settings = dict(self.settings)
+        self._pending_source_settings = None
+        self._source_unsubscribe = None
         self.person_count = person_count(self.settings)
         self.trackers = configured_trackers(self.settings)
         self._init_modes()
@@ -644,9 +647,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._traffic_snapshot = None
         # Old zero-speed settings become a stationary default; restored switch
         # state takes precedence. Walking itself always has a positive speed.
-        self.stationary_modes = [v == 0 for v in configured_speeds(self.settings)]
+        self.stationary_modes = [v == 0 and not is_zone_source(t) for v,t in zip(configured_speeds(self.settings),self.trackers)]
         for i, stationary in enumerate(self.stationary_modes, 1):
-            if stationary:
+            if stationary or self.source_is_zone(i-1):
                 self.settings[f'speed_{i}'] = DEFAULT_SPEED
         self._mode_defaults = tuple(self.stationary_modes)
         self._restored_modes = {}
@@ -669,7 +672,67 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def start(self):
         self._mode_started = True
         self.log('EVENT registering state listeners: %r', self.trackers)
-        return async_track_state_change_event(self.hass, self.trackers, self._changed)
+        self._bind_sources()
+        return self.stop_sources
+
+    @callback
+    def stop_sources(self):
+        self._mode_started=False
+        if self._source_unsubscribe is not None:
+            self._source_unsubscribe()
+            self._source_unsubscribe=None
+        self._mode_generation+=1
+
+    @callback
+    def _bind_sources(self):
+        if self._source_unsubscribe is not None:
+            self._source_unsubscribe()
+            self._source_unsubscribe=None
+        if self._mode_started:
+            self._source_unsubscribe=async_track_state_change_event(self.hass,self.trackers,self._changed)
+
+    def requested_trackers(self):
+        pending=getattr(self,'_pending_source_settings',None)
+        return configured_trackers(pending) if pending is not None else list(self.trackers)
+
+    @callback
+    def request_source_settings(self,settings):
+        """Stage source/speed-only updates without touching in-flight inputs."""
+        current=getattr(self,'_configured_settings',None)
+        if current is None: return False
+        hot={f'{p}_{i}' for p in ('tracker','speed') for i in range(1,self.person_count+1)}
+        if any(current.get(k)!=settings.get(k) for k in current.keys()|settings.keys() if k not in hot):
+            return False
+        if current==settings: return True
+        self._configured_settings=dict(settings)
+        self._pending_source_settings=dict(settings)
+        self._mode_changed()
+        return True
+
+    def apply_source_settings(self):
+        """Called under the maintenance lock, before taking a new snapshot."""
+        pending=getattr(self,'_pending_source_settings',None)
+        if pending is None: return
+        self._pending_source_settings=None
+        old=list(self.trackers)
+        self.trackers=configured_trackers(pending)
+        for i,t in enumerate(self.trackers,1):
+            self.settings[f'tracker_{i}']=t
+            self.settings[f'speed_{i}']=pending.get(f'speed_{i}') or DEFAULT_SPEED
+        self.last_points=self.last_accuracy=self.last_result=None
+        self._refresh_input=None
+        self._schedule_snapshot=None
+        self.uncertainty_key=self.uncertainty_result=None
+        self._mode_result_memo={}
+        self._walking_search_memo={}
+        self._local_recovery_memo=None
+        self._routing_context=None
+        self._traffic_expiry=None
+        self._traffic_was_paused=self._traffic_pause=False
+        self.reset_search_progress()
+        self._bind_sources()
+        self.log('SOURCES changed slots=%s; retaining maps and traffic caches',
+                 [i+1 for i,(a,b) in enumerate(zip(old,self.trackers)) if a!=b])
 
     def source_is_zone(self,index):
         trackers=getattr(self,'trackers',())
@@ -719,6 +782,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _changed(self, event):
+        if event.data.get('entity_id') not in self.trackers:
+            return
         old = event.data.get('old_state')
         new = event.data.get('new_state')
 
@@ -2561,6 +2626,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self):
         async with self._maintenance_lock:
+            self.apply_source_settings()
             # Freeze the modes for every awaited step of this calculation.
             self._mode_snapshot = self.requested_modes()
             self._mode_generation_snapshot = getattr(self, "_mode_generation", 0)
@@ -2809,7 +2875,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def requested_modes(self):
         count = person_count(self.settings)
-        return tuple('stationary' if self.source_is_zone(i) else 'car' if car else 'stationary' if stationary else 'walking'
+        return tuple('stationary' if is_zone_source(self.requested_trackers()[i]) else 'car' if car else 'stationary' if stationary else 'walking'
                      for i,(car, stationary) in enumerate(zip(getattr(self, 'car_modes', [False]*count),
                                                 getattr(self, 'stationary_modes', [False]*count))))
 
@@ -2862,14 +2928,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def pending_mode_data(self):
         """A presentation-only payload, independent of an in-flight snapshot."""
         modes = self.requested_modes()
-        return {'status': 'initializing', 'reason': 'Travel mode changed; recalculating',
+        return {'status': 'initializing', 'reason': 'Coordinate source changed; recalculating' if getattr(self,'_pending_source_settings',None) is not None else 'Travel mode changed; recalculating',
+                'trackers': self.requested_trackers(),
                 'mode_change_pending': True, 'route_available': False,
                 'person_count': len(modes), 'travel_modes': list(modes),
                 'traffic_enabled': list(self.requested_traffic()),
                 'traffic_status': 'pending' if any(self.requested_traffic()) else 'disabled',
                 'stationary_persons': [i+1 for i,m in enumerate(modes) if m == 'stationary'],
                 'speeds_kmh': [0 if m == 'stationary' else CAR_CAP_KMH if m == 'car' else v
-                               for m,v in zip(modes,configured_speeds(self.settings))]}
+                               for m,v in zip(modes,configured_speeds(getattr(self,'_pending_source_settings',None) or self.settings))]}
 
     @callback
     def _mode_changed(self):
@@ -2888,7 +2955,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def set_traffic(self,index,enabled,*,restore=False):
-        if self.source_is_zone(index): return
+        if is_zone_source(self.requested_trackers()[index]): return
         if not hasattr(self,'traffic_modes'): self.traffic_modes=[False]*len(self.requested_modes());self._traffic_explicit=set()
         if restore and index in self._traffic_explicit: return
         if not restore:
@@ -2914,7 +2981,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def _select_mode(self, index, mode):
-        if self.source_is_zone(index): return
+        if is_zone_source(self.requested_trackers()[index]): return
         if self.requested_modes()[index] == mode:
             return
         self.car_modes[index] = mode == 'car'
@@ -2923,7 +2990,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @callback
     def restore_mode(self, index, mode, state):
-        if self.source_is_zone(index): return
+        if is_zone_source(self.requested_trackers()[index]): return
         # Restore the pair independent of entity registration order. In the
         # event of inconsistent restored states, Stationary wins over Car.
         if index in self._explicit_modes:
@@ -2940,7 +3007,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def set_mode(self, index, mode, enabled):
         if mode not in ('car', 'stationary'):
             raise ValueError('Invalid travel mode')
-        if self.source_is_zone(index): return
+        if is_zone_source(self.requested_trackers()[index]): return
         self._explicit_modes.add(index)
         current = self.requested_modes()[index]
         self._select_mode(index, mode if enabled else 'walking' if current == mode else current)

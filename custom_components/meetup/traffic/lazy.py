@@ -140,6 +140,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             else:
                 previous_overlay=None
                 result,bounds=initial,initial_bounds;restore_progress()
+            nominal_elapsed=time.monotonic()-solve_started
+            proof_started=time.monotonic()
             if obs and result is not None:
                 incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
                 if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
@@ -153,7 +155,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 local_gap=(max(0.,incumbent['travel_seconds']-optimistic['travel_seconds']) if incumbent is not None and optimistic is not None and optimistic['travel_seconds']<=incumbent['travel_seconds']+1e-8 else None)
             else:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
-            _LOG.debug("TRAFFIC solver elapsed=%.3fs costs=%d pieces=%d",time.monotonic()-solve_started,len(costs),len(pieces))
+            _LOG.debug("TRAFFIC solver elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d pieces=%d",time.monotonic()-solve_started,nominal_elapsed,time.monotonic()-proof_started,len(costs),len(pieces))
         # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
         # The shared HTTP cache still purges it; the next Run cannot pin it.
         if result is None:
@@ -262,47 +264,61 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         run.iterations+=1
         fetched=0
         terminal_failure=False
-        for tile in missing:
-            if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
-            vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
-            vector_fraction=client.used.get('vector',0)/max(1,vector_limit)
-            raster_fraction=client.used.get('raster',0)/max(1,raster_limit)
-            slack=query_result['travel_seconds']-importance[tile]
-            lifetimes=getattr(client,'lifetimes',{})
-            vt=lifetimes.get('vector',300.);rt=lifetimes.get('raster',vt)
-            # Raster is an interval prefilter, never a directional speed
-            # estimate in hybrid. Reuse existing evidence before downloading.
+        terminal_statuses=('auth_disabled','http_401','http_403','ledger_error','time_limit')
+        nonrequests=('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only')
+        def formats(tile):
             primary=(strategy=='hybrid' and tile in run.hybrid_primary_tiles)
-            kinds=('raster',) if tile in halo_fetch else ('vector',) if tile in raster_tiles else ('raster',) if strategy=='raster' else ('vector',) if strategy=='vector' else ('vector','raster') if primary else ('raster','vector')
-            _LOG.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
-            for kind in kinds:
-                if (kind,tile) in attempted: continue
+            return ('raster',) if tile in halo_fetch else ('vector',) if tile in raster_tiles else ('raster',) if strategy=='raster' else ('vector',) if strategy=='vector' else ('vector','raster') if primary else ('raster','vector')
+        def consume(kind,tile,entry,status,spent):
+            nonlocal fetched,blocked,terminal_failure
+            attempted.add((kind,tile))
+            run.remaining=max(0.,run.remaining-spent)
+            if status not in nonrequests: run.requests+=1
+            if entry is not None:
+                if (kind,tile) not in run.snapshot and sum(t.size_bytes for t in run.snapshot.values())+entry.size_bytes>run.max_snapshot_bytes:
+                    blocked='refresh_limit';run.remaining=0.;return False
+                run.snapshot.setdefault((kind,tile),entry);fetched+=1
+                return True
+            if not terminal_failure: blocked=status
+            if status=='time_limit': run.remaining=0.
+            if status in terminal_statuses: terminal_failure=True
+            return False
+        for offset in range(0,len(missing),3):
+            if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
+            group=missing[offset:offset+3]
+            completed=set()
+            # Only pipeline already-authorized first choices, never speculative
+            # formats or refinements. Preserve the sequential fallback path.
+            firsts=[(kind,tile) for tile in group if (kind:=next((k for k in formats(tile) if (k,tile) not in attempted),None)) is not None]
+            firsts=firsts[:run.max_requests-run.requests]
+            if len(firsts)>1 and run.remaining>=6. and hasattr(client,'fetch_batch'):
+                batch_started=time.monotonic()
+                for kind,tile,entry,status,spent in await client.fetch_batch(firsts,settings,remaining=run.remaining,allow_network=allow_network):
+                    if consume(kind,tile,entry,status,spent): completed.add(tile)
+                _LOG.debug('TRAFFIC pipeline first_choices=%d completed=%d elapsed=%.3fs remaining_network_s=%.3f',len(firsts),len(completed),time.monotonic()-batch_started,run.remaining)
+            if terminal_failure or client.disabled or run.remaining<=0.: break
+            for tile in group:
+                if tile in completed: continue
                 if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
-                attempted.add((kind,tile))
-                started=client.clock()
-                run.deadline=started+run.remaining
-                metrics={}
-                try:
+                vector_limit=settings.get('traffic_vector_limit',190000);raster_limit=settings.get('traffic_raster_limit',190000)
+                vector_fraction=client.used.get('vector',0)/max(1,vector_limit)
+                raster_fraction=client.used.get('raster',0)/max(1,raster_limit)
+                slack=query_result['travel_seconds']-importance[tile]
+                lifetimes=getattr(client,'lifetimes',{})
+                vt=lifetimes.get('vector',300.);rt=lifetimes.get('raster',vt)
+                kinds=formats(tile)
+                _LOG.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
+                for kind in kinds:
+                    if (kind,tile) in attempted: continue
+                    if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
+                    started=client.clock()
+                    run.deadline=started+run.remaining
+                    metrics={}
                     entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline,metrics=metrics)
-                finally:
                     spent=metrics.get("network_seconds",max(0.,client.clock()-started))
-                    run.remaining=max(0.,run.remaining-spent)
-                # Count attempts, even on failures; a period reset is not a negative request.
-                if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
-                    run.requests+=1
-                if entry is not None:
-                    # Do not evict a pinned tile: that would change the cost
-                    # model mid-search. Defer further acquisition instead.
-                    if (kind,tile) not in run.snapshot and sum(t.size_bytes for t in run.snapshot.values())+entry.size_bytes>run.max_snapshot_bytes:
-                        blocked="refresh_limit";run.remaining=0.;break
-                    run.snapshot.setdefault((kind,tile),entry);fetched+=1;break
-                blocked=status
-                if status=='time_limit':
-                    # A deadline rejection may consume zero HTTP seconds.
-                    # No other tile can make the remaining budget usable.
-                    run.remaining=0.
-                if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit'):
-                    terminal_failure=True;break
+                    if consume(kind,tile,entry,status,spent): break
+                    if terminal_failure or run.remaining<=0.: break
+                if terminal_failure or client.disabled or run.remaining<=0.: break
             if terminal_failure or client.disabled or run.remaining<=0.: break
         _LOG.debug('TRAFFIC lazy iteration=%d missing=%d fetched=%d total_requests=%d status=%s',run.iterations,len(missing),fetched,run.requests,blocked)
         if not fetched:

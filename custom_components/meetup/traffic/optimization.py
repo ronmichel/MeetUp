@@ -7,6 +7,9 @@ static lower bound, never become a finite upper bound. An incumbent is a
 feasible route with finite pessimistic costs, not merely a low estimated ETA.
 """
 from math import inf, isfinite
+import logging,time
+
+_LOG=logging.getLogger(__name__)
 from .matching import Observation
 from ..driving import choices, solve_profiles, position_allowed, open_at
 from ..routing import SnapError, radius_snaps
@@ -76,6 +79,8 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     revalidates the incumbent even when buffered features conflict. The lower
     search allows all possible snaps when no fixed-snap witness exists.
     """
+    proof_started=time.monotonic()
+    upper_seconds=lower_seconds=0.
     base_args={**args,'fixed_progress':None,'preferred':None,'preference_extra_seconds':0.}
     green={k:o for k,o in obs.items() if o.state=='raster_green'}
     # A nominal result may use the optimistic endpoint of a green interval.
@@ -85,6 +90,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     uses_interval=nominal is not None and any((j,f) in intervals for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
     upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources) else None
     if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
+        _LOG.debug('TRAFFIC proof upper_s=0 lower_s=0 total_s=%.3f reused_nominal=True',time.monotonic()-proof_started)
         return upper,nominal,nominal_bounds,False
     allowed={k for k,o in obs.items() if known_arc(o)}
     snaps_ready=known_snaps(nominal,profile,obs,sources)
@@ -101,9 +107,11 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 cuts=sorted({0.,1.,*(x for lo,hi,_ in v for x in (lo,hi)),*(x for lo,hi in o.raster_fill for x in (lo,hi))})
                 upper_pieces[k]=tuple((lo,hi,base/.75 if any(l<=(lo+hi)/2<=h for l,h in o.raster_fill)
                     else next(rate for l,h,rate in v if l<=(lo+hi)/2<=h)) for lo,hi in zip(cuts,cuts[1:]))
+            upper_started=time.monotonic()
             candidate,_=solve_profiles(**{**base_args,'index':None},car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
                                        verified_stop_filter=lambda j,f:known_open(obs,profile,j,f))
+            upper_seconds=time.monotonic()-upper_started
             if witness(candidate,args,profile,obs,sources): upper=candidate
         except SnapError:
             pass
@@ -153,8 +161,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     else:
         if upper is None: base_args['alternative']=True
         try:
+            lower_started=time.monotonic()
             low,low_bounds=solve_profiles(**{**base_args,'optimistic_boundary':True},
                                           car_times=lower_costs,car_pieces=lower_pieces,traffic_sources=sources,snap_options=snap_options)
+            lower_seconds=time.monotonic()-lower_started
         except SnapError:
             low,low_bounds=None,{'skip_reason':'traffic_relaxed_snap_failed'}
     # The frozen matching certificate can become weaker after an OSM
@@ -168,4 +178,5 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
         factor=max(1.,max((rate/base_times[k] for k,v in lower_pieces.items() for _,_,rate in v),default=1.),
                    max((v/base_times[k] for k,v in lower_costs.items() if k not in lower_pieces),default=1.))
         low_bounds={**low_bounds,'rematch_static_scale':factor}
+    _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=%.3f total_s=%.3f reused_nominal=False',upper_seconds,lower_seconds,time.monotonic()-proof_started)
     return upper,low,low_bounds,relaxed

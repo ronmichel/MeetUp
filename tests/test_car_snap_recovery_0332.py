@@ -120,6 +120,7 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             c,_=fixtures.CoordinatorTests().make(td,raw([a,b],[((1,2),{'maxspeed':'36'})]),limit=100)
             init_modes(c,2);c.set_mode(0,'car',True);c.set_mode(1,'stationary',True)
             c.settings['speed_1']=6.;c.gps_accuracy=[100.,0.]
+            c.set_mixed_routing(0,True)
             r,checked,reason=await c.search_tiles([start,target])
             self.assertIsNotNone(r,reason)
             self.assertTrue(r['snap_recovery_expanded'])
@@ -148,3 +149,49 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(r['snap_recovery_uncertain'])
             self.assertEqual(r['snap_domain_m'],[100.,250.])
             self.assertEqual(r['car_connector_speed_kmh'],[5.,None])
+
+
+class OptionalMixedStartTests(unittest.TestCase):
+    def test_switch_off_does_not_walk_to_faster_parallel_start(self):
+        a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'10'}),((3,4),{'maxspeed':'100'}),((2,4),{'maxspeed':'10'})]))
+        off,_=solve(pp,a,d,car_start_walk=(False,False))
+        on,_=solve(pp,a,d,car_start_walk=(True,False))
+        self.assertIsNotNone(off);self.assertIsNotNone(on)
+        self.assertEqual(off['car_start_walk_seconds'][0],0.)
+        self.assertAlmostEqual(off['car_start_snap'][0][0],a[0])
+        self.assertGreater(on['car_start_walk_seconds'][0],0.)
+        self.assertLess(on['travel_seconds'],off['travel_seconds'])
+        self.assertGreaterEqual(off['car_target_walk_seconds'][0],0.)
+
+    def test_target_walk_is_mandatory_even_with_mixed_start_disabled(self):
+        a=BASE;b=east(a,1000);target=north(b,210)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        for enabled in (False,True):
+            r,_=solve(pp,a,target,walk=6.,snap_radii=(100.,500.),car_start_walk=(enabled,False))
+            self.assertIsNotNone(r)
+            self.assertEqual((r['latitude'],r['longitude']),target)
+            self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(b,target)/(6/3.6),places=3)
+            self.assertEqual(r['individual_seconds'][1],0.)
+            self.assertAlmostEqual(r['travel_seconds'],sum(r[k][0] for k in ('car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_drive_seconds')))
+
+    def test_no_physical_walk_in_gps_recovery_when_off(self):
+        a=BASE;b=east(a,1000);c=north(a,155);d=north(b,155)
+        pp=profiles(raw([c,d],[((1,2),{'maxspeed':'36'})]))
+        r,_=solve(pp,a,d,car_start_walk=(False,False),recover_car_start=True,snap_radii=(200.,100.))
+        self.assertIsNotNone(r)
+        self.assertEqual(r['car_start_walk_seconds'][0],0.)
+        self.assertAlmostEqual(r['car_start_snap_correction_seconds'][0],distance(a,c)/CAP,places=3)
+        self.assertGreater(r['car_drive_seconds'][0],0.)
+
+    def test_mobile_car_and_walker_have_independent_modes(self):
+        a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'10'}),((3,4),{'maxspeed':'100'}),((2,4),{'maxspeed':'10'})]))
+        for enabled in (False,True):
+            r,_=solve_profiles(pp,[a,d],['car','walking'],[CAP,5/3.6],100,
+                               optimize_car_snaps=True,connector_speeds=(5/3.6,5/3.6),
+                               car_start_walk=(enabled,False))
+            self.assertIsNotNone(r)
+            self.assertEqual(r['car_start_walk_enabled'],[enabled,False])
+            if not enabled: self.assertEqual(r['car_start_walk_seconds'][0],0.)
+            self.assertEqual(r['car_target_walk_seconds'][0],0.)

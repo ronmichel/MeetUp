@@ -578,7 +578,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if key in snap_options: return snap_options[key]
         profile=profiles[modes[i]]
         hint=snap_hints.get((i,target))
-        if optimized(i) and (target or start_walk[i] or recover_car_start):
+        if optimized(i) and (target or start_walk[i] or (recover_car_start and radii[i]>max_snap)):
             found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
         else:
             found=choices(profile,points[slot],radii[slot],alternative if not optimized(i) else False,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)

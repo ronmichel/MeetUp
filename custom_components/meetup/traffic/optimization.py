@@ -119,7 +119,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     if anchor is not None and args['points'][i]==args['points'][anchor]: continue
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
                         mixed=(args.get('car_start_walk') or (True,)*len(args['points']))[i]
-                        if target or mixed or args.get('recover_car_start'):
+                        if target or mixed or (args.get('recover_car_start') and radii[i]>args['max_snap']):
                             options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
                             options=choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,endpoint_edges={j for (j,f),v in upper_costs.items() if v==inf})

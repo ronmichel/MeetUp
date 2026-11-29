@@ -3206,7 +3206,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # One multi-source directed search covers stages 1/2/4 together:
         # every local attachment competes on total time, even if nearest works.
         for stage,domain in ((2,radii),(5,expanded)):
-            if stage==5 and expanded==radii and all(m!='car' or mixed[i] for i,m in enumerate(modes)): break
+            if stage==5 and expanded==radii: break
             solve_kwargs['recover_car_start']=stage==5
             self._fixed_progress.clear()
             solve_kwargs['snap_radii']=domain
@@ -3335,7 +3335,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if self._map_priority_result is None: self._map_priority_result=static_selected
                         self._traffic_meta['traffic_static_map_pending']=True
         if exact is not None:
-            uncertain=(bool(exact.get('car_start_recovery')) and any(m=='car' and not mixed[i] for i,m in enumerate(modes))) or recovery and any(offset>normal+1e-6 and (m=='car' or (m=='stationary' and not self.source_is_zone(members[i][0]))) for i,(m,offset) in enumerate(zip(modes,exact['snap_m'])))
+            uncertain=(bool(exact.get('car_start_recovery')) and any(m=='car' and not mixed[i] and radii[i]>normal for i,m in enumerate(modes))) or recovery and any(offset>normal+1e-6 and (m=='car' or (m=='stationary' and not self.source_is_zone(members[i][0]))) for i,(m,offset) in enumerate(zip(modes,exact['snap_m'])))
             exact.update(snap_recovery_stage=5 if recovery else 2,snap_recovery_expanded=recovery,snap_recovery_uncertain=bool(uncertain))
             exact['car_unsupported_restrictions']=profiles['car'].unsupported
             exact['car_model']='osm_traffic_estimate' if sources and self._traffic_meta.get('traffic_status') in ('vector_model','green_interval_model','partial') else 'osm_static_estimate'

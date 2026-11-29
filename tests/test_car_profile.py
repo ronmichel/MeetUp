@@ -332,8 +332,8 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
             c._mode_listeners=set();c._explicit_modes=set();c._restored_modes={};c._mode_defaults=(False,False);c._mode_started=False; c._mode_generation=0
             entry=types.SimpleNamespace(entry_id='e',title='MeetUp',runtime_data=c)
             entities=[];await mod.async_setup_entry(None,entry,entities.extend)
-            self.assertEqual(len(entities),6);self.assertEqual(entities[0]._attr_unique_id,'e_car_mode_1')
-            a,b,traffic,other,_,_=entities
+            self.assertEqual(len(entities),8);self.assertEqual(entities[0]._attr_unique_id,'e_car_mode_1')
+            a,b,traffic,mixed,other,_,_,_=entities
             self.assertTrue(a.available);self.assertFalse(a.is_on)
             writes=[]
             for i,item in enumerate(entities):
@@ -348,12 +348,16 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
                 for item in entities: await item.async_added_to_hass()
                 self.assertTrue(a.is_on); self.assertFalse(b.is_on);self.assertTrue(traffic.available)
                 await traffic.async_turn_on();self.assertTrue(traffic.is_on)
+                self.assertTrue(mixed.available);self.assertFalse(mixed.is_on)
+                await mixed.async_turn_on();self.assertTrue(mixed.is_on)
+                self.assertEqual(mixed.extra_restore_state_data.as_dict(),{'preference':True})
                 writes.clear(); await b.async_turn_on()
-                self.assertEqual(set(writes),{('e_car_mode_1',False),('e_stationary_mode_1',True),('e_traffic_mode_1',False)})
+                self.assertEqual(set(writes),{('e_car_mode_1',False),('e_stationary_mode_1',True),('e_traffic_mode_1',False),('e_mixed_routing_mode_1',False)})
                 self.assertTrue(b.is_on);self.assertFalse(a.is_on);self.assertFalse(traffic.available)
                 writes.clear(); await b.async_turn_on();self.assertEqual(writes,[])
-                await a.async_turn_on();self.assertTrue(a.is_on);self.assertFalse(b.is_on)
-                await a.async_turn_off();self.assertFalse(a.is_on);self.assertFalse(b.is_on)
+                await a.async_turn_on();self.assertTrue(a.is_on);self.assertFalse(b.is_on);self.assertTrue(mixed.is_on)
+                await a.async_turn_off();self.assertFalse(a.is_on);self.assertFalse(b.is_on);self.assertFalse(mixed.available)
+                self.assertEqual(mixed.extra_restore_state_data.as_dict(),{'preference':True})
                 self.assertFalse(other.is_on)
 
 

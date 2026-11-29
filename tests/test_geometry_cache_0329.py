@@ -69,3 +69,46 @@ class GeometryCacheTests(unittest.TestCase):
         disabled=Matcher(self.profile);disabled.geometry_cache_limit=1
         self.assertEqual(self.output(self.feature,disabled),self.output(self.feature,Matcher(self.profile)))
         self.assertFalse(disabled.geometry_cache)
+
+    def test_segment_reuse_after_polyline_extension(self):
+        a,b=self.a,self.b
+        c=east(a,600)
+        feature=replace(self.feature,points=(a,b,c))
+        self.output(self.feature)
+        hits,misses=self.matcher.geometry_hits,self.matcher.geometry_misses
+        got=self.output(feature)
+        self.assertEqual(got,self.output(feature,Matcher(self.profile)))
+        self.assertEqual(self.matcher.geometry_hits-hits,1)
+        self.assertEqual(self.matcher.geometry_misses-misses,1)
+
+    def test_disjoint_graph_expansion_preserves_geometry(self):
+        a,b=self.a,self.b
+        self.output(self.feature)
+        c,d=(a[0]+.1,a[1]),(b[0]+.1,b[1])
+        expanded=Matcher(profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((3,4),{})]))['car'],previous=self.matcher)
+        self.assertGreater(expanded.geometry_transferred,0)
+        with patch.object(matching,'segment_overlap',side_effect=AssertionError('unchanged domain rematched')):
+            result=self.output(self.feature,expanded)
+        self.assertEqual(result,self.output(self.feature,Matcher(expanded.profile)))
+
+    def test_protected_hits_survive_misses_in_same_batch(self):
+        self.matcher.geometry_cache_entries=1
+        self.output(self.feature)
+        missing=replace(self.feature,category='motorway')
+        hits=self.matcher.geometry_hits
+        got=self.matcher.observations({self.tile:Tile((missing,self.feature),200.)},{})
+        cold=Matcher(self.profile)
+        self.assertEqual(got,cold.observations({self.tile:Tile((missing,self.feature),200.)},{}))
+        self.assertEqual(self.matcher.geometry_hits,hits+1)
+        self.assertEqual(len(self.matcher.geometry_cache),1)
+
+    def test_cancel_does_not_publish_partial_intervals(self):
+        from tile_test.cancellation import SearchSuperseded
+        from threading import Event
+        event=Event();entry=Tile((self.feature,),200.)
+        event.set()
+        with self.assertRaises(SearchSuperseded):
+            self.matcher.observations({self.tile:entry},{},cancel=event.is_set)
+        self.assertFalse(entry.derived)
+        event.clear()
+        self.assertEqual(self.matcher.observations({self.tile:entry},{}),self.output(self.feature,Matcher(self.profile)))

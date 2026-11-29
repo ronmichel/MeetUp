@@ -116,6 +116,7 @@ def entry_settings(data, options):
     for i in range(1,count+1):
         # The stored walking preference is distinct from the physical zone speed.
         k=f'speed_{i}'
+        out.setdefault(k,DEFAULT_SPEED)
         if is_zone_source(out.get(f'tracker_{i}')) and not (type(out.get(k)) in (int,float) and 1<=out[k]<=12):
             out[k]=DEFAULT_SPEED
     return out

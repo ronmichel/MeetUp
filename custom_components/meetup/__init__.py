@@ -51,7 +51,7 @@ async def async_setup_entry(hass, entry):
         # HA may never call async_unload_entry on a failed/cancelled setup.
         # Release just this registration; in-flight shared clients retain
         # their ledger owner through the existing deferred-release mechanism.
-        await coordinator.async_stop_sources()
+        if hasattr(coordinator,'async_stop_sources'): await coordinator.async_stop_sources()
         from .traffic.client import release_client
         release_client(hass,getattr(coordinator,'traffic_client',None),entry.entry_id)
         release=getattr(getattr(coordinator,"tile_disk",None),"release",None)
@@ -101,7 +101,7 @@ async def async_remove_entry(hass, entry):
     # if disabled. Retain registry objects but reset their cached disk stats.
     def remove_tiles():
         roots=[Path(hass.config.path('.storage',f'{DOMAIN}.{entry.entry_id}.tiles'))]
-        if last and not any(disk.protected() for disk in shared.values()):
+        if last and not any(disk.has_owners() for disk in tuple(shared.values())):
             roots.append(Path(hass.config.path('.storage',f'{DOMAIN}.shared.tiles')))
         for root in roots:
             try:

@@ -215,12 +215,18 @@ class RemovalAndMetadataTests(unittest.IsolatedAsyncioTestCase):
             path=Path(td)/'.storage';path.mkdir()
             own=path/'meetup.mine.tiles';own.mkdir();(own/'one').write_text('a')
             other=path/'meetup.other.tiles';other.mkdir()
+            shared=path/'meetup.shared.tiles';shared.mkdir();(shared/'one').write_text('a')
+            entries=[types.SimpleNamespace(entry_id='mine'),types.SimpleNamespace(entry_id='other')]
             async def executor(fn): fn()
-            hass=types.SimpleNamespace(config=types.SimpleNamespace(path=lambda *p:str(Path(td).joinpath(*p))),async_add_executor_job=executor)
+            hass=types.SimpleNamespace(config=types.SimpleNamespace(path=lambda *p:str(Path(td).joinpath(*p))),async_add_executor_job=executor,data={},config_entries=types.SimpleNamespace(async_entries=lambda _:entries))
             with patch.dict(sys.modules,{'homeassistant.helpers.storage':storage}):
                 await mod.async_remove_entry(hass,types.SimpleNamespace(entry_id='mine'))
             self.assertEqual(set(removed),{f'meetup.mine.{CACHE_SCHEMA}','meetup.mine','meetup.mine.xyz13','meetup.mine.budget'})
-            self.assertFalse(own.exists());self.assertTrue(other.exists())
+            self.assertFalse(own.exists());self.assertTrue(other.exists());self.assertTrue(shared.exists())
+            entries.pop(0)
+            with patch.dict(sys.modules,{'homeassistant.helpers.storage':storage}):
+                await mod.async_remove_entry(hass,entries[0])
+            self.assertFalse(other.exists());self.assertFalse(shared.exists())
 
     def test_individual_travel_icon_matches_mode(self):
         _,sensor,_=load_ui()

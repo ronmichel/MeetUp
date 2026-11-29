@@ -332,6 +332,9 @@ class SharedTileDisk(TileDisk):
     def release(self,owner):
         with self._owners_lock:self._protected.pop(owner,None)
 
+    def has_owners(self):
+        with self._owners_lock: return bool(self._protected)
+
     def protected(self,except_owner=None):
         with self._owners_lock:
             return set().union(*(keys for owner,keys in self._protected.items() if owner!=except_owner))

@@ -73,7 +73,7 @@ class FallbackSettings(unittest.TestCase):
         self.assertEqual(flow.flatten({'expert':{}},previous={'overpass_fallbacks':'https://example.invalid/api'})['overpass_fallbacks'],'https://example.invalid/api')
         self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':'off'}},previous={'overpass_fallbacks':'auto'})['overpass_fallbacks'],'')
         self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':''}})['overpass_fallbacks'],'')
-        self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{})
+        self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{'base':'all_zone_sources'})
 
     def test_expert_omissions_and_explicit_clears(self):
         flow,_,_=load_ui()

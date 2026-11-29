@@ -586,6 +586,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._entry_tile_base=Path(hass.config.path(".storage", f"{DOMAIN}.{entry.entry_id}.tiles"))
         self._tile_owner=entry.entry_id
         self.tile_disk=shared_tile_disk(hass,self.settings)
+        self.tile_disk.protect(self._tile_owner,())
         self.prepared_disk=PreparedDisk(self._entry_tile_base/'prepared-v1')
         self._prepared_task=None
         self._prepared_last={}
@@ -703,6 +704,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # finally block. Drain it before a new coordinator loads the ledger.
         tasks=getattr(self,'_shutdown_tasks',())
         if tasks: await asyncio.gather(*tasks,return_exceptions=True)
+        # Drain a refresh owned by HA rather than by the mode task as well.
+        lock=getattr(self,'_maintenance_lock',None)
+        if lock is not None:
+            async with lock: pass
 
     @callback
     def _bind_sources(self):

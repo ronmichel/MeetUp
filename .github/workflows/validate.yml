@@ -170,11 +170,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      released_tag: ${{ steps.create_release.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Publish tested v0.3.33 once
+        id: create_release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -196,3 +199,13 @@ jobs:
             exit 0
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.33.md
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  attach-bundle:
+    needs: [release]
+    if: needs.release.outputs.released_tag != ''
+    uses: ./.github/workflows/review-bundle.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.release.outputs.released_tag }}

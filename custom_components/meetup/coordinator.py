@@ -728,7 +728,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.last_points=self.last_accuracy=self.last_result=None
         self._refresh_input=None
         self._schedule_snapshot=None
-        self.uncertainty_key=self.uncertainty_result=None
+        self.uncertainty_key=None
+        self.uncertainty_result=None
         self._mode_result_memo={}
         self._walking_search_memo={}
         self._local_recovery_memo=None

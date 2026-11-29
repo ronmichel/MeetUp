@@ -16,6 +16,7 @@ import re
 
 from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
 from .search import SAFETY_M
+from .cancellation import check_cancelled
 
 CAR_CAP_KMH = 160.
 CONNECTOR_KMH = 5.
@@ -414,13 +415,14 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
     Stationary targets remain exact GPS locations via a final snap connector.
     Return (result, small open-node bound metadata). No extra Dijkstra.
     """
+    check_cancelled(cancel)
     n=len(points)
     if n<2 or len(modes)!=n or len(speeds)!=n or any(m not in ('car','walking','stationary') for m in modes) or any(type(v) not in (int,float) or not isfinite(v) or v<0 or ((m=='stationary')!=(v==0)) for m,v in zip(modes,speeds)) or speeds.count(0)>1:
         raise ValueError('Invalid mixed routing inputs')
@@ -587,7 +589,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     f=1-s if a.forward else s
                     offer(i,profile.state(a.v,a.way,a.u),connector(i,d)+cost,d+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)))
+    iterations=0
     while heap:
+        iterations+=1
+        if iterations&255==0: check_cancelled(cancel)
         priority,i,state,t=heappop(heap)
         if state in settled[i] or t!=pending[i].get(state): continue
         if anchor is None and t>best+extra: break
@@ -799,7 +804,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                                 cost=partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0.
                                 backward_offer(node,cost+connector(i,d))
                         last=[]
+                        iterations=0
                         while queue:
+                            iterations+=1
+                            if iterations&255==0: check_cancelled(cancel)
                             _,cost,node=heappop(queue)
                             if node in done or cost!=reverse[node]: continue
                             done.add(node)

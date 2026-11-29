@@ -74,6 +74,7 @@ async def async_unload_entry(hass, entry):
     result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if result:
         coordinator=getattr(entry,'runtime_data',None)
+        if coordinator is not None and hasattr(coordinator,'stop_sources'): coordinator.stop_sources()
         disk=getattr(coordinator,'prepared_disk',None)
         if disk is not None:
             await hass.async_add_executor_job(disk.invalidate)

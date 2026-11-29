@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 from email.utils import parsedate_to_datetime
 from math import isfinite, ceil, floor, inf
 from functools import partial
+from threading import Event
+from .cancellation import SearchSuperseded
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
@@ -682,6 +684,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._source_unsubscribe()
             self._source_unsubscribe=None
         self._mode_generation+=1
+        cancel=getattr(self,'_search_cancel',None)
+        if cancel is not None: cancel.set()
 
     @callback
     def _bind_sources(self):
@@ -2636,6 +2640,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         async with self._maintenance_lock:
             self.apply_source_settings()
+            self._search_cancel=Event()
             # Freeze the modes for every awaited step of this calculation.
             self._mode_snapshot = self.requested_modes()
             self._mode_generation_snapshot = getattr(self, "_mode_generation", 0)
@@ -2658,6 +2663,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._mode_generation_snapshot = None
                 self._traffic_snapshot = None
                 self._traffic_run = None
+                self._search_cancel.set()
+                self._search_cancel = None
+
+    def search_cancel_probe(self):
+        cancel=getattr(self,'_search_cancel',None)
+        return cancel.is_set if cancel is not None else None
 
     async def _refresh_locked(self):
         self.run_number += 1
@@ -2753,7 +2764,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._refresh_input = None
                 self._consumed_http_notices={}
                 self._recheck_cache_only = bool(attempt)
-                data = await self._calculate()
+                try:
+                    data = await self._calculate()
+                except SearchSuperseded:
+                    self.restore_http_notices()
+                    return self.pending_mode_data()
                 generation=getattr(self,'_mode_generation_snapshot',None)
                 if generation is not None and generation!=getattr(self,'_mode_generation',0):
                     self.restore_http_notices()
@@ -2951,6 +2966,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
     @callback
     def _mode_changed(self):
         self._mode_generation += 1
+        cancel=getattr(self,'_search_cancel',None)
+        if cancel is not None: cancel.set()
         if self._mode_started:
             # Publish synchronously on the event loop, without resetting the
             # HA refresh interval or touching worker-thread solver inputs.
@@ -3086,7 +3103,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         lower_result=None;lower_bounds={}
         # Do not hold an unverified old meeting point in the traffic model.
         if sources: preferred=None
-        solve_kwargs=dict(profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=self.settings['max_snap'],index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds())
+        solve_kwargs=dict(cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=self.settings['max_snap'],index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds())
         solve_started=time.monotonic()
         exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
         elapsed=time.monotonic()-solve_started
@@ -3100,7 +3117,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if exact is None and clean and full_snap_coverage:
             # All possible local alternative snaps are inside the downloaded
             # area. Try them before expanding a disconnected component.
-            exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,profiles,points,modes,speeds,self.settings['max_snap'],index=index,coverage=coverage,candidates=candidates,alternative=True,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds()))
+            exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,profiles,points,modes,speeds,self.settings['max_snap'],cancel=self.search_cancel_probe(),index=index,coverage=coverage,candidates=candidates,alternative=True,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds()))
             if exact is not None:
                 bounds={'skip_reason':'alternative_snap'}
                 solve_kwargs['alternative']=True
@@ -3315,7 +3332,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.settings['max_snap'], preferred, speeds=speeds,
                 preference_extra_seconds=self.tolerance_seconds(),
                 fixed_progress=self._fixed_progress, boundary_probe=probe,
-                search_memo=walking_memo if local_clean else None))
+                search_memo=walking_memo if local_clean else None,cancel=self.search_cancel_probe()))
         else:
             # Distinct weak components already prove that the ordinary
             # assignment cannot reach a common point. No failed Dijkstra.
@@ -3338,7 +3355,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 exact=await self.hass.async_add_executor_job(partial(solve,self.graph,points,
                     self.settings['max_snap'],preferred,speeds=speeds,
                     preference_extra_seconds=self.tolerance_seconds(),
-                    fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe))
+                    fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe,cancel=self.search_cancel_probe()))
                 if exact is not None:
                     exact['snap_strategy']='alternative_local'
                     exact['snap_original_m']=[c[2] for c in recovery.original]
@@ -3693,6 +3710,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['bound_scope'] += '_grouped'
                 if 0 in effective_speeds:
                     data['bound_scope'] += '_fixed_target'
+        except SearchSuperseded:
+            raise
         except ValueError as exc:
             _LOGGER.debug('Calculation unavailable: %s', exc, exc_info=not isinstance(exc, FetchDeferred))
             data = self.format_result(None,points,'not_available',str(exc))

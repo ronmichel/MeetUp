@@ -1,3 +1,4 @@
+from .cancellation import check_cancelled
 """Dependency-free pedestrian graph and continuous minimax routing."""
 import logging
 import time
@@ -746,7 +747,7 @@ def travel_speeds(points, speeds):
     return values
 
 
-def reverse_distances(g, target, wanted):
+def reverse_distances(g, target, wanted, cancel=None):
     """Settle requested sources by traversing incoming directed arcs.
 
     Mutates the caller-owned set of outstanding vertices. Distances are
@@ -757,7 +758,10 @@ def reverse_distances(g, target, wanted):
     heap = [(0., target)]
     incoming = g.reverse_adjacency
     # Use the shared incoming-arc index and only the small split overlay.
+    iterations=0
     while heap and wanted:
+        iterations+=1
+        if iterations&255==0: check_cancelled(cancel)
         d, u = heappop(heap)
         if u in settled or d != pending.get(u):
             continue
@@ -771,7 +775,7 @@ def reverse_distances(g, target, wanted):
     return settled
 
 
-def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None):
+def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None, cancel=None):
     """Shortest routes to a stationary GPS target using one reverse Dijkstra.
 
     The target itself never moves to the snapped road. Mobile routes pay
@@ -787,7 +791,7 @@ def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=Non
     # Equal reported locations need no trip, even if both are off the road.
     already_there = {i for i,p in enumerate(points) if tuple(p) == tuple(points[anchor])}
     wanted = {node for i, node in enumerate(starts) if i not in already_there}
-    settled = reverse_distances(g, target, wanted)
+    settled = reverse_distances(g, target, wanted, cancel) if cancel is not None else reverse_distances(g, target, wanted)
     if progress is not None:
         progress.update(unreachable=tuple(i for i, node in enumerate(starts)
                                           if i not in already_there and node not in settled),
@@ -900,7 +904,7 @@ def edge_best(e, ds, speeds):
     return best
 
 
-def resume_walk(graph,view,starts,offsets,speeds,memo):
+def resume_walk(graph,view,starts,offsets,speeds,memo,cancel=None):
     """Exact decrease propagation on a proven append-only graph.
 
     Old labels are exact through a finite common-vertex cutoff. Any newly
@@ -928,14 +932,17 @@ def resume_walk(graph,view,starts,offsets,speeds,memo):
         for i,labels in enumerate(ds):
             if e.forward and e.u in labels: offer(i,e.v,labels[e.u]+e.length/speeds[i])
             if e.backward and e.v in labels: offer(i,e.u,labels[e.v]+e.length/speeds[i])
+    iterations=0
     while heap:
+        iterations+=1
+        if iterations&255==0: check_cancelled(cancel)
         d,i,u=heappop(heap)
         if d!=ds[i].get(u): continue
         for v,w in view.adjacency.get(u,()): offer(i,v,d+w/speeds[i])
     return ds,cutoff
 
 
-def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None, search_memo=None):
+def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None, search_memo=None, cancel=None):
     """Exact minimum of the maximum source arrival time, in seconds.
 
     Each source has a constant speed in m/s across the shared graph,
@@ -943,11 +950,12 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
     All effective starts participate in minimax routing.
     The previous point is an optional extra split, not another source.
     """
+    check_cancelled(cancel)
     if len(points) < 2:
         raise ValueError("Expected at least two effective starts")
     speeds = travel_speeds(points, speeds)
     if 0 in speeds:
-        return solve_fixed(graph, points, speeds, max_snap, trace, progress=fixed_progress, snap_choices=snap_choices, boundary_probe=boundary_probe)
+        return solve_fixed(graph, points, speeds, max_snap, trace, progress=fixed_progress, snap_choices=snap_choices, boundary_probe=boundary_probe,cancel=cancel)
     debug=trace and _LOGGER.isEnabledFor(logging.DEBUG)
     log=_LOGGER.debug if debug else lambda *args: None
     started=time.monotonic()
@@ -998,7 +1006,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
             return inf
         return best+(max(0.,preference_extra_seconds) if needs_preferred else 0.)+1e-8
     reusable=search_memo is not None and preferred is None and snap_choices is None and not evaluate_preferred
-    resumed=resume_walk(graph,g,starts,offsets,speeds,search_memo) if reusable else None
+    resumed=resume_walk(graph,g,starts,offsets,speeds,search_memo,cancel) if reusable else None
     proof_cutoff=None
     if resumed is not None:
         ds,proof_cutoff=resumed
@@ -1014,6 +1022,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
         stop='incremental exact labels'
     else:
         while heap:
+            if popped&255==0: check_cancelled(cancel)
             d,i,u=heappop(heap)
             popped+=1
             if d>search_limit():

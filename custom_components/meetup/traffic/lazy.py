@@ -1,3 +1,4 @@
+from ..cancellation import check_cancelled
 """Bounded path-directed traffic loading; no provider calls inside the solver."""
 from dataclasses import dataclass, field
 from math import inf,cos,radians
@@ -73,6 +74,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     Unmonitored roads and absent fractions of fully fetched vector edges
     use OSM fallback in both nominal and bounded models.
     """
+    cancel=solve_kwargs.get('cancel')
+    check_cancelled(cancel)
     profile=matcher.profile;result=initial;bounds=initial_bounds
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
@@ -107,12 +110,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
     run.deadline=client.clock()+run.remaining
     while True:
+        check_cancelled(cancel)
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
         signature=tuple(sorted((k,t,v.expires,v.token) for k,ts in [('vector',vector_tiles),('raster',raster_tiles)] for t,v in ts.items()))
         if signature!=last_signature:
-            obs,pieces,counts,features=await execute(partial(matcher.observations,memo=overlay_memo,green_only=green_intervals),vector_tiles,raster_tiles)
+            obs,pieces,counts,features=await execute(partial(matcher.observations,memo=overlay_memo,green_only=green_intervals,cancel=cancel),vector_tiles,raster_tiles)
             last_signature=signature
             costs,pieces=await execute(matcher.cost_overlay,obs,pieces)
             solve_started=time.monotonic()

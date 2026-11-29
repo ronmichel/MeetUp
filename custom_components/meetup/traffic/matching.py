@@ -11,6 +11,7 @@ _LOG=logging.getLogger(__name__)
 from dataclasses import dataclass
 from math import cos,radians, hypot,ceil,floor,inf,isfinite,asinh,tan,pi
 from ..routing import distance, interpolate
+from ..cancellation import check_cancelled
 from ..tile_grid import xyz, xyz_bbox, segment_xyz_tiles
 
 PALETTE={(42,229,123):(.75,1.),(255,193,5):(.35,.75),(251,45,9):(.15,.35),(173,0,0):(0.,.15)}
@@ -336,7 +337,7 @@ class Matcher:
     def cost_overlay(self,obs,pieces):
         costs={key:o.estimate for key,o in obs.items() if o.estimate!=self.base_times[key]}
         return costs,{key:v for key,v in pieces.items() if key in costs}
-    def feature_geometry(self,f):
+    def feature_geometry(self,f,cancel=None):
         """Cache only exact geometry/class/direction/closure-policy matches.
 
         A Matcher belongs to one immutable car profile. Do not transfer these
@@ -353,6 +354,7 @@ class Matcher:
         self.geometry_misses+=1
         g=self.profile.graph;assignments=[]
         for c,d in zip(f.points,f.points[1:]):
+            check_cancelled(cancel)
             hits=[]
             for j in self.candidates(c,d,margin=.0005):
                 e=g.edges[j];a,b=g.nodes[e.u],g.nodes[e.v];road=self.road[j]
@@ -384,16 +386,17 @@ class Matcher:
             self.geometry_cache[key]=(result,weight);self.geometry_cache_bytes+=weight
         return result
 
-    def vector_intervals(self,tiles):
+    def vector_intervals(self,tiles,cancel=None):
         """Apply current observation values to cached geometric assignments."""
         intervals=defaultdict(list); ambiguous={}; features=0
         for tile,entry in tiles.items():
             closure_log_count=0
             for f in entry.data:
+                check_cancelled(cancel)
                 trace=f.closed and _LOG.isEnabledFor(logging.DEBUG) and closure_log_count<100
                 accepted=set();rejected=set();max_error=0.
                 features+=1
-                for j,forward,lo,hi,error,competing in self.feature_geometry(f):
+                for j,forward,lo,hi,error,competing in self.feature_geometry(f,cancel):
                     key=(j,forward);arc=self.profile.arc_by_key[key]
                     fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
                     if competing:
@@ -458,7 +461,8 @@ class Matcher:
                 return False,()
         return not halo,tuple(sorted(halo))
 
-    def observations(self,vectors,rasters,memo=None,*,green_only=False):
+    def observations(self,vectors,rasters,memo=None,*,green_only=False,cancel=None):
+        check_cancelled(cancel)
         start=time.monotonic()
         entries=list(vectors.values())+list(rasters.values())
         # The combined overlay is owned by the shortest-lived tile. No raw or
@@ -482,7 +486,7 @@ class Matcher:
         for tile,entry in vectors.items():
             cached=entry.derived.setdefault(self,{})
             if 'vector_intervals' not in cached:
-                cached['vector_intervals']=self.vector_intervals({tile:entry});misses+=1
+                cached['vector_intervals']=self.vector_intervals({tile:entry},cancel) if cancel is not None else self.vector_intervals({tile:entry});misses+=1
             else: hits+=1
             found,uncertain,count=cached['vector_intervals']
             contributions.append((found,uncertain));features+=count
@@ -519,7 +523,8 @@ class Matcher:
                 cache=entry.derived.setdefault(self,{})
                 if 'green_rows' not in cache: cache['green_rows']=green_rows(entry.data)
                 raster_rows[tile]=cache['green_rows']
-        for arc in (a for j in sorted(relevant) for a in self.profile.by_edge[j]):
+        for i,arc in enumerate(a for j in sorted(relevant) for a in self.profile.by_edge[j]):
+            if i&255==0: check_cancelled(cancel)
             key=(arc.edge,arc.forward);base=arc.base_time_s
             if key not in intervals and key not in ambiguous and not (vectors or rasters): continue
             edge_tiles=self.edge_tiles(arc.edge)

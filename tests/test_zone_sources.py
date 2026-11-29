@@ -41,7 +41,6 @@ class ZoneConfiguration(unittest.IsolatedAsyncioTestCase):
         opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
         with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'source_schema',return_value='sources'),patch.object(flow,'schema',return_value='settings'):
             self.assertEqual((await opts.async_step_init())['step_id'],'settings')
-            opts._native_source_form=False
             self.assertEqual((await opts.async_step_init({'tracker_1':'person.new','tracker_2':'person.example'}))['step_id'],'settings')
             result=await opts.async_step_settings({'endpoint':'https://example.org/api','speed_1':5,'speed_2':6})
             self.assertEqual(result['data']['tracker_1'],'person.new')

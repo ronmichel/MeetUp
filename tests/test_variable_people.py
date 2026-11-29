@@ -288,14 +288,13 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',side_effect=lambda v,c,*a,**kw:c),patch.object(flow,'source_schema',side_effect=lambda v,c,*a:c),patch.object(flow,'setup_schema',return_value='setup'):
                 first=await f.async_step_user();self.assertEqual(first['step_id'],'user')
                 invalid=await f.async_step_user({'name':'MeetUp','person_count':True});self.assertIn('person_count',invalid['errors'])
-                second=await f.async_step_user({'name':'MeetUp','person_count':str(n)});self.assertEqual(second['step_id'],'persons');self.assertEqual(second['data_schema'],n)
+                second=await f.async_step_user({'name':'MeetUp','person_count':str(n)});self.assertEqual(second['step_id'],'settings');self.assertEqual(second['data_schema'],n)
                 payload={k:v for k,v in data.items() if k!='person_count'}
                 sources={k:v for k,v in payload.items() if k.startswith('tracker_')}
                 settings_payload={k:v for k,v in payload.items() if k not in sources}
-                self.assertEqual((await f.async_step_persons(sources))['step_id'],'settings')
                 result=await f.async_step_settings(settings_payload);self.assertEqual(result['data']['person_count'],n)
+                self.assertEqual(configured_trackers(result['data']),['']*n)
                 self.assertEqual((await o.async_step_init())['data_schema'],n)
-                self.assertEqual((await o.async_step_init(sources))['step_id'],'settings')
                 rejected=await o.async_step_settings({**settings_payload,'person_count':n+1});self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
                 rejected=await o.async_step_settings({**settings_payload,'speed_1':0});self.assertEqual(rejected['errors'],{'speed_1':'invalid_speed'})
                 accepted=await o.async_step_settings({**settings_payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)

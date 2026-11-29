@@ -4,10 +4,37 @@ from copy import deepcopy
 from homeassistant.core import callback
 from homeassistant.const import MATCH_ALL
 from homeassistant.helpers.device_registry import DeviceInfo, DeviceEntryType
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, ATTRIBUTION, VERSION
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def source_name(coordinator, index):
+    """Prefer the HA friendly name, even if a tracker has no GPS fix yet."""
+    entity_id = getattr(coordinator,'requested_trackers',lambda:coordinator.trackers)()[index]
+    if not entity_id: return str(index+1)
+    hass = getattr(coordinator, 'hass', None)
+    if hass is not None:
+        state = hass.states.get(entity_id)
+        if state is not None:
+            name = state.attributes.get('friendly_name')
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        entry = er.async_get(hass).async_get(entity_id)
+        if entry is not None:
+            for name in (entry.name, entry.original_name):
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+            device_id = getattr(entry, 'device_id', None)
+            if device_id:
+                device = dr.async_get(hass).async_get(device_id)
+                if device is not None:
+                    for name in (device.name_by_user, device.name):
+                        if isinstance(name, str) and name.strip():
+                            return name.strip()
+    return entity_id
 
 
 class MeetingEntity(CoordinatorEntity):
@@ -53,14 +80,12 @@ class MeetingEntity(CoordinatorEntity):
         placeholders=getattr(self,'_attr_translation_placeholders',{})
         if 'tracker' not in placeholders or not hasattr(self,'i'):
             return False
-        from .sensor import source_name
         name=source_name(self.coordinator,self.i)
         if name==placeholders['tracker']: return False
         self._attr_translation_placeholders={**placeholders,'tracker':name}
         # HA caches the translated name and placeholders on the Entity.
         self.__dict__.pop('translation_placeholders',None)
         self.__dict__.pop('name',None)
-        from homeassistant.helpers import entity_registry as er
         registry=er.async_get(self.hass)
         registered=registry.async_get(self.entity_id)
         if registered is not None and registered.original_name!=self.name:

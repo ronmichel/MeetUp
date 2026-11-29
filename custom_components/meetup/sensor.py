@@ -6,7 +6,7 @@ from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
 from homeassistant.const import UnitOfTime
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from .entity import MeetingEntity
+from .entity import MeetingEntity, source_name
 from .const import DETAILS, STATUSES, DEPARTURE_STATUSES
 
 _LOGGER = logging.getLogger(__name__)
@@ -20,32 +20,6 @@ def attributes(data, keys):
 def individual(data, key, index):
     values = data.get(key)
     return values[index] if isinstance(values, (list, tuple)) and 0 <= index < len(values) else None
-
-
-def source_name(coordinator, index):
-    """Prefer the HA friendly name, even if a tracker has no GPS fix yet."""
-    entity_id = getattr(coordinator,'requested_trackers',lambda:coordinator.trackers)()[index]
-    if not entity_id: return str(index+1)
-    hass = getattr(coordinator, 'hass', None)
-    if hass is not None:
-        state = hass.states.get(entity_id)
-        if state is not None:
-            name = state.attributes.get('friendly_name')
-            if isinstance(name, str) and name.strip():
-                return name.strip()
-        entry = er.async_get(hass).async_get(entity_id)
-        if entry is not None:
-            for name in (entry.name, entry.original_name):
-                if isinstance(name, str) and name.strip():
-                    return name.strip()
-            device_id = getattr(entry, 'device_id', None)
-            if device_id:
-                device = dr.async_get(hass).async_get(device_id)
-                if device is not None:
-                    for name in (device.name_by_user, device.name):
-                        if isinstance(name, str) and name.strip():
-                            return name.strip()
-    return entity_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):

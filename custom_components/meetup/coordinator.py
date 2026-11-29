@@ -649,7 +649,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._traffic_snapshot = None
         # Old zero-speed settings become a stationary default; restored switch
         # state takes precedence. Walking itself always has a positive speed.
-        self.stationary_modes = [v == 0 and not is_zone_source(t) for v,t in zip(configured_speeds(self.settings),self.trackers)]
+        self.stationary_modes = [v == 0 and not is_zone_source(t) for v,t in zip(configured_speeds(self.settings),configured_trackers(self.settings))]
         for i, stationary in enumerate(self.stationary_modes, 1):
             if stationary or self.source_is_zone(i-1):
                 self.settings[f'speed_{i}'] = DEFAULT_SPEED

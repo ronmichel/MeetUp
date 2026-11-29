@@ -3,6 +3,7 @@
 Run from the release root: python tests/benchmark_traffic_cache.py
 Synthetic geometry only; no provider requests and no GPS logs.
 """
+from dataclasses import replace
 from statistics import median
 from time import perf_counter
 from test_traffic import Tile, Feature, Matcher, raw, profiles, BASE, xyz, pixel_to_latlon
@@ -26,8 +27,10 @@ def main():
             ways.append((ids,{'maxspeed':'36'}))
             features.append(Feature(tuple(points[i-1] for i in ids),'residential',.8,28.8,False,True))
         tiles[tile]=tuple(features)
-    matcher=Matcher(profiles(raw(points,ways))['car']);cold=[];warm=[];changed=[]
-    for repeat in range(3):
+    profile=profiles(raw(points,ways))['car'];cold=[];warm=[];changed=[]
+    refresh_cold=[];refresh_cached=[]
+    for repeat in range(5):
+        matcher=Matcher(profile)
         entries={k:Tile(v,300.) for k,v in tiles.items()}
         start=perf_counter();expected=matcher.observations(entries,{});cold.append(perf_counter()-start)
         for _ in range(10):
@@ -36,13 +39,24 @@ def main():
         k=next(iter(entries));entries[k]=Tile(tiles[k],300.)
         start=perf_counter();result=matcher.observations(entries,{});changed.append(perf_counter()-start)
         assert result==expected
+        # New HTTP tiles, different traffic speeds, identical polylines.
+        fresh={k:tuple(replace(f,absolute=f.absolute*.75,relative=f.relative*.75) for f in v) for k,v in tiles.items()}
+        new_entries={k:Tile(v,360.) for k,v in fresh.items()}
+        uncached=Matcher(profile);uncached.geometry_cache_limit=0
+        start=perf_counter();reference=uncached.observations(new_entries,{});refresh_cold.append(perf_counter()-start)
+        hits,misses=matcher.geometry_hits,matcher.geometry_misses
+        start=perf_counter();actual=matcher.observations(new_entries,{});refresh_cached.append(perf_counter()-start)
+        assert actual==reference and actual!=expected
+        assert matcher.geometry_hits-hits==sum(map(len,tiles.values()))
+        assert matcher.geometry_misses==misses
     print('Synthetic OSM edges:',len(matcher.profile.graph.edges))
     print('Traffic features:',sum(map(len,tiles.values())))
     print('Polyline segments:',sum(len(f.points)-1 for v in tiles.values() for f in v))
     print('Cold (all tiles changed) median seconds: %.6f'%median(cold))
     print('Warm (same tiles) median seconds: %.6f'%median(warm))
     print('One tile changed median seconds: %.6f'%median(changed))
-    print('All observation outputs identical.')
+    print('All observation outputs identical for equal input.')
+    print('TRAFFIC_GEOMETRY_REFRESH uncached_s=%.6f reused_s=%.6f hits=%d estimated_bytes=%d identical=True'%(median(refresh_cold),median(refresh_cached),sum(map(len,tiles.values())),matcher.geometry_cache_bytes))
     # Expand outside the full feature candidate domain. The unchanged grid
     # and matches may be reused, but the cold expanded graph remains the
     # reference for all observations and pieces.

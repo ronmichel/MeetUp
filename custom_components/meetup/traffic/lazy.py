@@ -78,6 +78,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     check_cancelled(cancel)
     profile=matcher.profile;result=initial;bounds=initial_bounds
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
+    _LOG.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
     graph_points=profile.graph.nodes.values()
     # Bounds of the actual graph (including OSM ways overhanging map tiles).

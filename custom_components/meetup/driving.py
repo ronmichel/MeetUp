@@ -322,6 +322,20 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
+def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,extra_fractions=None,hint=None):
+    """Finite model: safe projections, all endpoints, closure boundaries and
+    an optional previously used attachment that is still accessible today."""
+    prior=defaultdict(set)
+    if hint is not None and distance(p,hint)<=radius+.05:
+        for j,f,_ in radius_snaps(profile.graph,hint,.05):
+            prior[j].add(f)
+    def fractions(j):
+        return prior[j]|set(extra_fractions(j) if extra_fractions is not None else
+                            position_filter.boundaries(j) if hasattr(position_filter,'boundaries') else ())
+    return choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge,
+                   position_filter=position_filter,extra_fractions=fractions)
+
+
 class CostOverlay:
     """Validated, immutable costs scoped to exactly one car profile.
 
@@ -555,9 +569,11 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         key=(i,target)
         if key in snap_options: return snap_options[key]
         profile=profiles[modes[i]]
-        found=choices(profile,points[slot],radii[slot],alternative or optimized(i),target=target,
-                      position_filter=position_filter,endpoint_edges=profile.by_edge if optimized(i) else endpoint_edges)
-        hint=snap_hints.get(i) if not target else None
+        hint=snap_hints.get((i,target))
+        if optimized(i):
+            found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
+        else:
+            found=choices(profile,points[slot],max_snap,alternative,target=target,position_filter=position_filter,endpoint_edges=endpoint_edges)
         if hint is not None and optimized(i):
             # History is only a deterministic tie-order hint. Every current
             # candidate is still independently checked and evaluated.

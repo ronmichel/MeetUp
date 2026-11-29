@@ -11,7 +11,7 @@ import logging,time
 
 _LOG=logging.getLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices
 from ..routing import SnapError, radius_snaps
 
 
@@ -118,7 +118,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 for i in sources:
                     if anchor is not None and args['points'][i]==args['points'][anchor]: continue
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
-                        options=choices(profile,args['points'][slot],radii[slot],True,target=target,endpoint_edges=profile.by_edge,position_filter=eligibility)
+                        options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
             candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
@@ -153,7 +153,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             if optimized:
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.
-                snap_options[i,target]=choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge,extra_fractions=getattr(eligible,'boundaries',None))
+                snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
                 continue
             try: current=choices(profile,p,radius,target=target,position_filter=eligible,endpoint_edges=closed)
             except ValueError: current=[]

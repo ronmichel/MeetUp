@@ -15,7 +15,7 @@ from functools import cached_property, lru_cache
 from math import ceil, cos, floor, inf, radians, isfinite
 
 from .routing import R, bbox_area, distance, travel_speeds
-from .bounds import weighted_side_bounds, fixed_side_bounds, fixed_individual_lower
+from .bounds import weighted_side_bounds, fixed_side_bounds, fixed_individual_lower, gps_free_seconds
 from .tile_grid import ROW_COUNT, point_tile, tile_bbox
 
 SAFETY_M = 2.0
@@ -155,10 +155,11 @@ class TileCoverage:
 
     def certificate(self, points, result, candidates=None, *, speeds, graph_bounds=None):
         candidates = self.candidates(points, speeds) if candidates is None else candidates
-        escape = min((c.lower_cost for c in candidates), default=inf)
+        free=gps_free_seconds(result,speeds)
+        escape = max(0.,min((c.lower_cost for c in candidates), default=inf)-max(free))
         clearances = [min((c.clearance_m[i] for c in candidates), default=inf)
                       if self.contains(p) else 0. for i, p in enumerate(points)]
-        snap_ok = all(d > o + SAFETY_M for d, o in zip(clearances, result.get('snap_domain_m',result['snap_m'])))
+        snap_ok = not result.get('gps_snap_network_pending',False) and all(d > o + SAFETY_M for d, o in zip(clearances, result.get('snap_domain_m',result['snap_m'])))
         safety_seconds = SAFETY_M/min(v for v in travel_speeds(points,speeds) if v)
         geometric_escape = escape
         # Global attachment bounds cannot be assigned to particular cells.
@@ -173,13 +174,13 @@ class TileCoverage:
                   'snap_covered':snap_ok,'safety_m':SAFETY_M, 'snap_clearance_m':clearances,
                   'frontier_tiles':len(candidates), 'geometric_escape_lower_seconds':geometric_escape}
         if 0 in speeds and all(c.source_lower_seconds for c in candidates):
-            bounds = tuple(min((c.source_lower_seconds[i] for c in candidates), default=inf)
+            bounds = tuple(max(0.,min((c.source_lower_seconds[i] for c in candidates), default=inf)-free[i])
                            for i in range(len(points)))
             if graph_sources is not None:
                 bounds = tuple(map(max, zip(bounds, graph_sources)))
                 detail['escape_lower_seconds'] = min(bounds)
             individual_lower = fixed_individual_lower(points, speeds, result['individual_seconds'], bounds,
-                                                      tuple(SAFETY_M/v if v else 0. for v in speeds))
+                                                      tuple(SAFETY_M/v if v else 0. for v in speeds),free)
             lower = max(individual_lower)
             detail.update(fixed_lower_seconds=lower, fixed_individual_lower_seconds=individual_lower,
                           checked=snap_ok and lower >= result['travel_seconds'])
@@ -242,22 +243,24 @@ def relevant_candidates(candidates, result, speeds, tolerance):
     """
     safety = SAFETY_M/min(v for v in speeds if v)
     threshold = result['optimal_travel_seconds'] - tolerance
+    free=gps_free_seconds(result,speeds)
     ranked = []
     for c in candidates:
         snap_needed = any(d <= o + SAFETY_M for d, o in zip(c.clearance_m, result.get('snap_domain_m',result['snap_m'])))
-        lower = c.lower_cost
+        snap_needed |= bool(result.get('gps_snap_network_pending'))
+        lower = max(0.,c.lower_cost-max(free))
         bottleneck = 0.
         if 0 in speeds and c.source_lower_seconds:
             # Every source that might prevent reaching the tolerance remains
             # eligible. Prefer the largest CURRENT travel time that could be
             # improved here. Re-evaluate after each newly loaded snapshot;
             # this is only a ranking, not an exclusion/certification rule.
-            possible = [(t, b) for v, t, b in zip(speeds, result['individual_seconds'], c.source_lower_seconds)
+            possible = [(t, b) for v, t, b in zip(speeds, result['individual_seconds'], (max(0.,b-f) for b,f in zip(c.source_lower_seconds,free)))
                         if v and t >= threshold - 1e-8 and b <= threshold + SAFETY_M/v]
             bottleneck = max((t for t, _ in possible), default=0.)
             # Within the bottleneck tier, use the bound of that source, not
             # a deceptively small bound belonging to a noncritical source.
-            rank_bound = min((b for t, b in possible if t >= bottleneck - 1e-8), default=c.lower_cost)
+            rank_bound = min((b for t, b in possible if t >= bottleneck - 1e-8), default=lower)
             relevant = bool(possible)
         else:
             rank_bound = lower

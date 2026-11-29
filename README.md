@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.32 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.33 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -55,7 +55,7 @@ https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 
 ## Time-optimized car snap recovery (0.3.32)
 
-The per-source **Allow mixed routing** switch (off by default, available only in car mode) controls walking access to the car. When enabled, car routes minimize walking access time plus directed driving and fixed-target walking egress time. When disabled, the ordinary GPS snap is used, with a small optimistic car-cap distance correction, not a walking leg. Target attachment remains independent of this switch. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
+The per-source **Allow mixed routing** switch (off by default, available only in car mode) controls walking access to the car. When enabled, car routes minimize walking access time plus directed driving and fixed-target walking egress time. When disabled, the closest eligible public road projection in the largest connected public car-road component of the loaded graph is used, independently of destination, traffic and travel time. Private driveways and parking aisles are not GPS start candidates. The GPS correction contributes neither time nor route distance; the offset remains diagnostic and GPS sensitivity re-snaps perturbed positions. For a strict GPS driver with traffic enabled, sensitivity uses the pinned nominal matched costs without further API calls (or a labeled static delta if no overlay is available). Only the GPS-time difference from the nominal center is applied to the published ETA. If no eligible road is found in the normal radius, the configured GPS recovery cap may extend the search even if the reported accuracy is smaller. Competing open components prevent certification until resolved. This is a loaded-OSM network model, not a guarantee about unmapped private roads or the true road occupied by the driver. Target attachment remains independent of this switch. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
 configured walking speed for both connectors. The target coordinate remains
 unchanged. Every permitted normal-radius attachment competes on total time.
 The finite candidate domain comprises mapped edge projections, endpoints,

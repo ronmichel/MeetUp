@@ -803,6 +803,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'))
 
         before, after = signature(old), signature(new)
+        if old is not None and new is not None and old.attributes.get('friendly_name')!=new.attributes.get('friendly_name'):
+            self.async_update_listeners()
+            for listener in tuple(self._mode_listeners): listener()
         waiting = (getattr(self, 'data', None) or {}).get('status') == 'waiting_for_gps'
         if before == after and not waiting:
             return

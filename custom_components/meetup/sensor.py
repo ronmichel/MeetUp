@@ -103,7 +103,7 @@ class IndividualTime(MeetingEntity, SensorEntity):
     def extra_state_attributes(self):
         # Configuration metadata only; raw route data stays on MeetingStatus.
         mode=individual(self.result_data,'travel_modes',self.i)
-        out={'source_tracker': self.coordinator.trackers[self.i],
+        out={'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
              'speed_kmh': None if mode=='car' else individual(self.result_data, 'speeds_kmh', self.i)}
         if mode is not None: out['travel_mode']=mode
         return out
@@ -253,5 +253,5 @@ class DepartureTimestamp(ScheduleTimestamp):
     @property
     def extra_state_attributes(self):
         return {'schedule_kind': 'departure',
-                'source_tracker': self.coordinator.trackers[self.i],
+                'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
                 'stationary': individual(self.result_data, 'speeds_kmh', self.i) == 0}

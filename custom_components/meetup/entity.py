@@ -48,12 +48,32 @@ class MeetingEntity(CoordinatorEntity):
         """Only the dynamic fields published by this particular entity."""
         return self.available, getattr(self, 'native_value', None), self.extra_state_attributes
 
+    def sync_source_name(self):
+        """Update only the integration-provided name; never rename entity IDs."""
+        placeholders=getattr(self,'_attr_translation_placeholders',{})
+        if 'tracker' not in placeholders or not hasattr(self,'i'):
+            return False
+        from .sensor import source_name
+        name=source_name(self.coordinator,self.i)
+        if name==placeholders['tracker']: return False
+        self._attr_translation_placeholders={**placeholders,'tracker':name}
+        # HA caches the translated name and placeholders on the Entity.
+        self.__dict__.pop('translation_placeholders',None)
+        self.__dict__.pop('name',None)
+        from homeassistant.helpers import entity_registry as er
+        registry=er.async_get(self.hass)
+        registered=registry.async_get(self.entity_id)
+        if registered is not None and registered.original_name!=self.name:
+            registry.async_update_entity(self.entity_id,original_name=self.name)
+        return True
+
     @callback
     def _handle_coordinator_update(self):
         # Coordinator equality covers all entities together. A change to a
         # different sensor's diagnostics must not write this entity again.
+        name_changed=self.sync_source_name()
         signature = self.coordinator_state()
-        if signature == getattr(self, '_last_coordinator_signature', None):
+        if not name_changed and signature == getattr(self, '_last_coordinator_signature', None):
             return
         super()._handle_coordinator_update()
         # Own the values; a later mutation of coordinator data cannot mutate

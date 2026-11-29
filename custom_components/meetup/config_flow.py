@@ -255,6 +255,7 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
                 if user_input is None else dict(user_input))
         if user_input is None:
             self._sources=values
+            self._native_source_form=True
             return await self.async_step_settings()
         # Accept an already-open older options form, but source changes are
         # normally made using the native select entities.
@@ -269,6 +270,10 @@ class MeetUpOptionsFlow(config_entries.OptionsFlow):
     async def async_step_settings(self,user_input=None):
         count=person_count(self.config_entry.data)
         excluded=excluded_trackers(self.hass)
+        if getattr(self,'_native_source_form',False):
+            # A selector may have changed while this options form was open.
+            self._existing=entry_settings(self.config_entry.data,self.config_entry.options)
+            self._sources={f'tracker_{i}':self._existing.get(f'tracker_{i}','') for i in range(1,count+1)}
         if user_input is None:
             values={**self._existing,**self._sources}
         else:

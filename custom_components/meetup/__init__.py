@@ -52,6 +52,7 @@ async def async_setup_entry(hass, entry):
         entry.async_on_unload(coordinator.start())
         entry.async_on_unload(entry.add_update_listener(_reload))
         entry.async_on_unload(coordinator.slot_configuration.close)
+        coordinator.slot_configuration.start()
         coordinator.slot_configuration.changed()
         _DETAIL.debug('SETUP scheduling initial refresh')
         entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')

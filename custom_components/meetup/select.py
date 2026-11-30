@@ -47,13 +47,23 @@ class SourceSelect(MeetingEntity,SelectEntity):
     def options(self):
         if not self.available:return [UNASSIGNED]
         selected=configured_trackers(desired_settings(self._entry))
-        excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
-        candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
+        catalog=getattr(getattr(self.coordinator,'slot_configuration',None),'catalog',None)
+        if catalog is None:
+            candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
+            excluded=set(excluded_trackers(self.hass))
+        else:
+            snapshot=catalog.snapshot()
+            cache=getattr(self,'_source_options_cache',None)
+            if cache is not None and cache[0] is snapshot and cache[1]==tuple(selected):return list(cache[2])
+            candidates,excluded=map(set,snapshot)
+        excluded.update(t for i,t in enumerate(selected) if i!=self.i and t)
         own=selected[self.i]
         if own: candidates.add(own)  # unavailable sources remain selectable
         if all(is_zone_source(t) for i,t in enumerate(selected) if i!=self.i):
             candidates={t for t in candidates if not is_zone_source(t)}
-        return [UNASSIGNED,*sorted(candidates-excluded|({own} if own else set()))]
+        result=[UNASSIGNED,*sorted(candidates-excluded|({own} if own else set()))]
+        if catalog is not None:self._source_options_cache=(snapshot,tuple(selected),tuple(result))
+        return result
 
     @property
     def extra_state_attributes(self):
@@ -68,8 +78,9 @@ class SourceSelect(MeetingEntity,SelectEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
-        self.async_on_remove(async_track_state_added_domain(self.hass,DOMAINS,self._source_list_changed))
-        self.async_on_remove(async_track_state_removed_domain(self.hass,DOMAINS,self._source_list_changed))
+        if getattr(self.coordinator,'slot_configuration',None) is None:
+            self.async_on_remove(async_track_state_added_domain(self.hass,DOMAINS,self._source_list_changed))
+            self.async_on_remove(async_track_state_removed_domain(self.hass,DOMAINS,self._source_list_changed))
 
     @callback
     def _source_list_changed(self,event):

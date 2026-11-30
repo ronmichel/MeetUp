@@ -1,5 +1,7 @@
 """Permanent UI slots and a transactional, reload-free routing dimension."""
+import logging
 from .const import DOMAIN,MAX_PERSONS,DEFAULT_PERSONS,entry_settings,configured_trackers
+_LOGGER=logging.getLogger(__name__)
 SLOT_KEYS=('person','route','departure_status','departure_delay','departure',
            'coordinate_tracker','source','travel_mode','traffic_mode','walking_speed')
 
@@ -86,6 +88,79 @@ def restore_slot_preferences(coordinator,entry):
             coordinator.set_traffic(i,traffic,restore=True)
 
 
+class SourceCatalog:
+    """One cached catalog per HA instance; no scans on ordinary GPS updates."""
+    def __init__(self,hass):
+        self.hass=hass
+        self.cached=None
+        self.listeners=set()
+        self.unsubscribe=[]
+        self.handle=None
+
+    def snapshot(self):
+        if self.cached is None:
+            from .config_flow import excluded_trackers
+            excluded=frozenset(excluded_trackers(self.hass))
+            candidates=frozenset(state.entity_id for domain in ('person','device_tracker','zone')
+                                 for state in self.hass.states.async_all(domain))
+            self.cached=(candidates,excluded)
+        return self.cached
+
+    @staticmethod
+    def relevant_state(data):
+        entity=data.get('entity_id','')
+        if not entity.startswith(('person.','device_tracker.','zone.')):return False
+        old,new=data.get('old_state'),data.get('new_state')
+        if old is None or new is None:return True
+        return entity.startswith('person.') and any(
+            old.attributes.get(k)!=new.attributes.get(k) for k in ('source','device_trackers'))
+
+    @staticmethod
+    def relevant_registry(data):
+        entity=data.get('entity_id','')
+        if not entity.startswith(('person.','device_tracker.','zone.')):return False
+        return data.get('action') in ('create','remove') or bool(
+            {'entity_id','config_entry_id'} & data.get('changes',{}).keys())
+
+    def start(self):
+        from homeassistant.core import callback
+        listener=callback(lambda event:self.invalidate())
+        self.unsubscribe=[
+            self.hass.bus.async_listen('state_changed',listener,event_filter=callback(self.relevant_state)),
+            self.hass.bus.async_listen('entity_registry_updated',listener,event_filter=callback(self.relevant_registry))]
+
+    def invalidate(self):
+        self.cached=None
+        if self.handle is None:self.handle=self.hass.loop.call_soon(self.publish)
+
+    def publish(self):
+        self.handle=None
+        for listener in tuple(self.listeners):
+            try:listener()
+            except Exception:_LOGGER.exception('Source catalog listener failed')
+
+    def close(self):
+        if self.handle is not None:self.handle.cancel();self.handle=None
+        for unsubscribe in self.unsubscribe:unsubscribe()
+        self.unsubscribe.clear()
+
+
+def acquire_catalog(hass,listener):
+    catalog=hass.data.get('meetup_source_catalog')
+    if catalog is None:
+        catalog=hass.data['meetup_source_catalog']=SourceCatalog(hass)
+        catalog.start()
+    catalog.listeners.add(listener)
+    return catalog
+
+
+def release_catalog(hass,catalog,listener):
+    catalog.listeners.discard(listener)
+    if not catalog.listeners:
+        catalog.close()
+        if hass.data.get('meetup_source_catalog') is catalog:hass.data.pop('meetup_source_catalog')
+
+
 class SlotConfiguration:
     """Persist independent drafts; consume complete generations under lock."""
     DEBOUNCE_SECONDS=.5
@@ -103,6 +178,16 @@ class SlotConfiguration:
         self.visible=None
         self.catalog=None
 
+    def start(self):
+        if self.catalog is None:self.catalog=acquire_catalog(self.hass,self.catalog_changed)
+
+    def catalog_changed(self):
+        if self.closed:return
+        # Revalidate a completed/invalid draft, or an active configuration
+        # whose person wrapper may now refer to a MeetUp output.
+        self.changed(revalidate=True)
+        self._notify()
+
     def pending_data(self):
         return self.pending
 
@@ -113,11 +198,15 @@ class SlotConfiguration:
         self.closed=True
         self._cancel_timer()
         self.ready=None
+        if self.catalog is not None:
+            release_catalog(self.hass,self.catalog,self.catalog_changed)
+            self.catalog=None
 
     def resume(self):
         if not self.closed:return
         self.closed=False
         self.signature=None
+        self.start()
         self.changed()
 
     def _notify(self):
@@ -134,9 +223,10 @@ class SlotConfiguration:
                       'person_count':self.coordinator.person_count,'desired_person_count':count,
                       'unassigned_source_slots':missing}
 
-    def _validate(self,proposed):
+    def _validate(self,proposed,*,fresh=False):
         from .config_flow import excluded_trackers,validate_sources
-        return validate_sources(proposed,proposed['person_count'],excluded_trackers(self.hass))
+        excluded=excluded_trackers(self.hass) if fresh or self.catalog is None else self.catalog.snapshot()[1]
+        return validate_sources(proposed,proposed['person_count'],excluded)
 
     def _visibility(self):
         key=(self.coordinator.person_count,desired_count(self.entry))
@@ -151,7 +241,8 @@ class SlotConfiguration:
         trackers=tuple(configured_trackers(proposed))
         sig=(count,trackers,tuple(proposed[f'speed_{i+1}'] for i in range(count)))
         if sig==self.signature and not revalidate:return self.pending is not None
-        if sig==self.signature and revalidate and self.timer is not None:return True
+        if sig==self.signature and revalidate and (self.timer is not None or self.ready is not None):return True
+        edited=sig!=self.signature
         self.signature=sig
         self.generation+=1
         self.ready=None
@@ -172,14 +263,14 @@ class SlotConfiguration:
         self._visibility()
         if previous is not None or self.pending is not None:
             if previous is None or self.pending is None or self.ready is not None:self.coordinator._mode_changed()
-            elif previous!=self.pending:self._notify()
+            elif edited or previous!=self.pending:self._notify()
         return self.pending is not None
 
     def commit(self,generation=None):
         if self.closed or (generation is not None and generation!=self.generation):return
         self._cancel_timer()
         proposed=desired_settings(self.entry)
-        error=self._validate(proposed)
+        error=self._validate(proposed,fresh=True)
         if error:
             self.ready=None
             self._status(proposed,next(iter(error.values())))
@@ -192,7 +283,7 @@ class SlotConfiguration:
         """Under maintenance lock, with no awaits or active solver snapshot."""
         if self.closed or self.ready is None or self.ready!=self.generation:return False
         proposed=desired_settings(self.entry)
-        error=self._validate(proposed)
+        error=self._validate(proposed,fresh=True)
         if error:
             self.ready=None
             self._status(proposed,next(iter(error.values())))

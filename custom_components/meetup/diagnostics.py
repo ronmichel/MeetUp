@@ -14,7 +14,7 @@ SAFE_FIELDS=('walking_snap_network_pending', 'gps_snap_network_pending', 'walkin
              "snap_strategy", "snap_original_m", "snap_isolated_sources", "snap_recovery_sources", "snap_recovery_exhausted", "search_strategy", "search_pending", "search_exhausted", "search_area_km2", "search_area_limit_km2", "search_online_area_limit_km2",
              "overpass_budget_remaining_requests", "overpass_budget_remaining_bytes", "overpass_budget_limit_requests", "overpass_budget_limit_bytes",
              "overpass_next_fetch_at", "overpass_block_reason", "overpass_block_reasons", "uncertainty_status", "uncertainty_scenarios",
-             "uncertainty_failed_scenarios", "gps_age_status", "gps_ready_count", "gps_missing_sources", "gps_stale_sources", "position_quality", "gps_snapshot_superseded", "fetch_failures",
+             "uncertainty_failed_scenarios", "uncertainty_recovered_scenarios", "gps_age_status", "gps_ready_count", "gps_missing_sources", "gps_stale_sources", "position_quality", "gps_snapshot_superseded", "fetch_failures",
              "map_age_hours", "cache_age_hours", "osm_data_age_hours", "oldest_gps_age_seconds",
              "departure_statuses", "departure_delays_seconds",
              "uncertainty_scenarios_planned", "bound_scope", "calculation_mode", "person_count", "effective_person_count", "map_cache_expired", "fixed_target", "stationary_persons", "fixed_individual_lower_seconds")

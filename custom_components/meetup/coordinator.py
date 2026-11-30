@@ -689,7 +689,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             windows=cached.get('mode_windows',{})
             if cached.get('endpoint')==CACHE_SCHEMA and isinstance(windows,dict):
                 for mode,value in list(windows.items())[-12:]:
-                    if not isinstance(mode,str) or not 2<=len(mode.split(','))<=4 or any(m not in ('walking','car','stationary') for m in mode.split(',')): continue
+                    if not isinstance(mode,str) or not 2<=len(mode.split(','))<=4 or any(m not in ('walking','car','stationary','taxi') for m in mode.split(',')): continue
                     try:
                         candidate=snapshot_keys({'tile_keys':value})
                         if len(candidate)<=2048: self._mode_windows[mode]=frozenset(candidate)
@@ -1331,7 +1331,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if snapshots is None: snapshots=self._mode_snapshots={}
         # Keep at most one exact snapshot per physical mode combination.
         for old_key in list(snapshots):
-            if old_key[0]==key[0]: snapshots.pop(old_key)
+            if (old_key[0],old_key[5])==(key[0],key[5]): snapshots.pop(old_key)
         snapshots[key]=dict(version=version,graph=self.graph,kind=getattr(self,'_graph_kind','walking'),
             cache=self.cache,records=dict(self.active_records),coverage=self._coverage,
             profiles=getattr(self,'_profiles_cache',None),open_index=getattr(self,'_open_node_index',None),
@@ -1381,15 +1381,24 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.log('DECISION independent certified PBF mode snapshot reused')
         return self.graph,saved['result']
 
+    def mode_window_key(self):
+        return ','.join('taxi' if m=='car' and mixed else m
+                        for m,mixed in zip(self.physical_modes(),self.physical_mixed_routing()))
+
+    def mode_changed_since(self,previous):
+        prior=previous.get('travel_modes')
+        return bool(prior and (tuple(prior)!=self.physical_modes() or
+                    tuple(previous.get('mixed_routing_enabled',(False,)*len(prior)))!=self.physical_mixed_routing()))
+
     def mode_window(self,seeds):
-        keys=getattr(self,'_mode_windows',{}).get(','.join(self.physical_modes()),frozenset())
+        keys=getattr(self,'_mode_windows',{}).get(self.mode_window_key(),frozenset())
         return keys if keys and can_reuse_tiles(TileCoverage(keys),seeds) else frozenset()
 
     def remember_mode_window(self,keys):
         if not keys or len(keys)>2048: return
         windows=getattr(self,'_mode_windows',None)
         if windows is None: windows=self._mode_windows={}
-        mode=','.join(self.physical_modes())
+        mode=self.mode_window_key()
         windows.pop(mode,None)
         windows[mode]=frozenset(keys)
         while len(windows)>12: windows.pop(next(iter(windows)))
@@ -1674,8 +1683,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         provider=getattr(self,'pbf_provider',None)
         local_ready=bool(provider and getattr(self,'_pbf_ready',False))
         limit=max(online_limit,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if local_ready else online_limit
-        prior_modes=tuple((self.last_result or {}).get('travel_modes',()))
-        mode_changed=bool(prior_modes and prior_modes!=self.physical_modes())
+        mode_changed=self.mode_changed_since(self.last_result or {})
         warm=self.mode_window(seeds) if mode_changed else frozenset()
         if warm:
             # A mode's own footprint is preferable to the union with an
@@ -2945,6 +2953,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         preferred=None
         if (0 not in speeds and self.tolerance_seconds()>0 and previous.get('calculation_mode')!='co_located'
                 and tuple(previous.get('travel_modes',()))==self.physical_modes()
+                and not self.mode_changed_since(previous)
                 and previous.get('latitude') is not None and previous.get('longitude') is not None):
             preferred=(previous['latitude'],previous['longitude'])
         sources=self.active_traffic()
@@ -2993,6 +3002,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             error=None
         else:
             exact=None;bounds={};error=None
+            stage2_pending=None
             # One multi-source directed search covers stages 1/2/4 together:
             # every local attachment competes on total time, even if nearest works.
             for stage in (2,5):
@@ -3052,8 +3062,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self._fixed_progress.update(walking_snap_network_pending=True,gps_snap_frontier_keys=frontier)
                         bounds={'skip_reason':'walking_network_incomplete'}
                         self.log('WALK SNAP awaiting open network frontier_cells=%d',len(frontier))
-                if self._fixed_progress.get('walking_snap_network_pending'):
-                    break
                 if stage==2:
                     # A wider car/zone attachment cannot repair a missing
                     # walking start. Keep the failed source's normal radius.
@@ -3063,6 +3071,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
                     expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
                                    for i,m in enumerate(modes))
+                    if self._fixed_progress.get('walking_snap_network_pending'):
+                        if expanded==radii: break
+                        # A wider legal car/zone domain may make the original
+                        # pedestrian snap usable without expanding the map.
+                        stage2_pending=(dict(self._fixed_progress),bounds)
+                        continue
                     if (exact is None and error is None and expanded!=radii
                             and getattr(self,'_defer_wide_snap',False) and bounds.get('lower_seconds')!=inf
                             and not self._fixed_progress.get('gps_snap_network_pending')):
@@ -3071,6 +3085,16 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self.detail('CAR SNAP defer wider radius until corridor expansion')
                         break
                 if exact is not None: break
+            if exact is None and stage2_pending is not None:
+                # The wider stage did not establish a route. Do not lose the
+                # unresolved normal-domain frontier or mark it exhausted.
+                old_progress,old_bounds=stage2_pending
+                frontier=set(old_progress.get('gps_snap_frontier_keys',()))
+                frontier.update(self._fixed_progress.get('gps_snap_frontier_keys',()))
+                self._fixed_progress.update(walking_snap_network_pending=True,
+                                            gps_snap_frontier_keys=tuple(sorted(frontier)))
+                bounds={'skip_reason':'walking_network_incomplete'}
+                error=None
             self._fixed_progress.pop('walking_car_reachability',None)
             if clean and exact is not None and not exact.get('gps_snap_network_pending'):
                 self._static_mixed_memo=(profiles['car'],index,static_key,
@@ -3669,7 +3693,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         unchanged = unchanged and not (self.last_result or {}).get('gps_snapshot_superseded')
         prev=self.last_result or {}
         same_traffic=tuple(prev.get('traffic_enabled',(False,)*len(original_speeds)))==self.physical_traffic()
-        same_speeds=same_speeds and same_traffic
+        same_speeds=same_speeds and same_traffic and not self.mode_changed_since(prev)
         if any(self.physical_traffic()):
             expiry=getattr(self,'_traffic_expiry',None)
             due=expiry is not None and expiry<=self.traffic_clock()
@@ -3728,9 +3752,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         expired = self.map_expired(now)
         mode_key=self.static_mode_key(original_points,self.gps_accuracy,groups)
         memo=getattr(self,'_mode_result_memo',{}).get(mode_key)
-        prior_modes=(self.last_result or {}).get('travel_modes')
-        mode_switched=bool(prior_modes and tuple(prior_modes)!=self.physical_modes()
-                           and not (self.last_result or {}).get('gps_snapshot_superseded'))
+        mode_switched=(self.mode_changed_since(self.last_result or {})
+                       and not (self.last_result or {}).get('gps_snapshot_superseded'))
         if (mode_switched and not pbf_changed and not http_completed and not any(self.physical_traffic())
                 and not expired and (not memo or memo[0] is not self.graph)):
             memo=self.restore_mode_snapshot(mode_key)

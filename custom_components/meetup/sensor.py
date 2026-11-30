@@ -58,6 +58,11 @@ class MeetingTime(MeetingEntity, SensorEntity):
         return super().available and (self.result_pending or self.native_value is not None)
 
 
+def display_mode(data,index):
+    mode=individual(data,'travel_modes',index)
+    return 'taxi' if mode=='car' and individual(data,'mixed_routing_enabled',index) else mode
+
+
 class IndividualTime(MeetingEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.SECONDS
@@ -80,16 +85,16 @@ class IndividualTime(MeetingEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         # Configuration metadata only; geometry is on IndividualRoute.
-        mode=individual(self.result_data,'travel_modes',self.i)
+        mode=display_mode(self.result_data,self.i)
         out={'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
-             'speed_kmh': None if mode=='car' else individual(self.result_data, 'speeds_kmh', self.i)}
+             'speed_kmh': None if mode in ('car','taxi') else individual(self.result_data, 'speeds_kmh', self.i)}
         if mode is not None: out['travel_mode']=mode
         return out
 
     @property
     def icon(self):
-        return {'car':'mdi:car', 'stationary':'mdi:map-marker'}.get(
-            individual(self.result_data,'travel_modes',self.i), 'mdi:walk')
+        return {'car':'mdi:car','taxi':'mdi:taxi','stationary':'mdi:map-marker'}.get(
+            display_mode(self.result_data,self.i), 'mdi:walk')
 
 
 class IndividualRoute(MeetingEntity, SensorEntity):
@@ -133,7 +138,23 @@ class IndividualRoute(MeetingEntity, SensorEntity):
                    for mode in ('foot','car','snap')},
                 'grouped_start':any(self.i+1 in group and len(group)>1
                     for group in self.result_data.get('routing_groups',())),
-                'travel_mode':individual(self.result_data,'travel_modes',self.i)}
+                'travel_mode':display_mode(self.result_data,self.i)}
+
+
+    @property
+    def icon(self):
+        return {'car':'mdi:car','taxi':'mdi:taxi','walking':'mdi:walk'}.get(
+            display_mode(self.result_data,self.i),'mdi:routes')
+
+    def coordinator_state(self):
+        # Compare raw geometry only once, without building four FeatureCollections
+        # on every unrelated coordinator update. MeetingEntity still copies
+        # the signature after publication to guard against in-place mutations.
+        value=self.native_value
+        data=self.result_data
+        return (self.available,value,display_mode(data,self.i),
+                individual(data,'route_geometry',self.i) if value is not None else None,
+                any(self.i+1 in group and len(group)>1 for group in data.get('routing_groups',())))
 
 
 class DepartureStatus(MeetingEntity, SensorEntity):

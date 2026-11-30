@@ -203,7 +203,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
         if upper is None: base_args['alternative']=True
         try:
             lower_started=time.monotonic()
-            low,low_bounds=solve_profiles(**{**base_args,'optimistic_boundary':True},
+            low,low_bounds=solve_profiles(**{**base_args,'optimistic_boundary':True,'capture_route':False},
                                           car_times=lower_costs,car_pieces=lower_pieces,traffic_sources=sources,snap_options=snap_options)
             lower_seconds=time.monotonic()-lower_started
         except SnapError:

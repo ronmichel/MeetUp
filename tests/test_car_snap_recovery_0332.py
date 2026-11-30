@@ -307,6 +307,28 @@ class WalkingZoneAttachmentTests(unittest.TestCase):
             if result: self.assertAlmostEqual(result['travel_seconds'],ref['travel_seconds'],places=6)
 
 
+    def test_expanded_zone_sensitivity_uses_one_batch(self):
+        from tile_test.routing import solve_zone
+        from tile_test.uncertainty import estimate
+        from tile_test import uncertainty
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        a=BASE;b=east(a,1000);target=north(b,210)
+        graph=profiles(raw([a,b],[((1,2),{})]))['walking'].graph
+        speeds=(1.,0.)
+        selected=solve_zone(graph,[a,target],speeds,100.,500.)
+        selected.update(optimal_latitude=target[0],optimal_longitude=target[1],optimal_travel_seconds=selected['travel_seconds'])
+        coverage=SimpleNamespace(contains=lambda p:True,clearance=lambda p:math.inf)
+        with patch.object(uncertainty,'solve_zone',wraps=solve_zone) as solves:
+            result=estimate(graph,coverage,[a,target],[5.,0.],selected,speeds,100.,zone_recovery_radius=500.)
+            self.assertEqual(solves.call_count,1)
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertEqual(result['uncertainty_scenarios'],32)
+        self.assertEqual(result['uncertainty_recovered_scenarios'],0)
+        with patch.object(uncertainty,'solve_zone',side_effect=AssertionError('invalid mobile preflight')):
+            bad=estimate(graph,coverage,[a,target],[200.,0.],selected,speeds,100.)
+        self.assertEqual(bad['uncertainty_status'],'incomplete_scenarios')
+
     def test_zone_sensitivity_matches_independent_route_solves(self):
         from tile_test.routing import solve_zone
         from tile_test.uncertainty import estimate,zone_scenario_costs

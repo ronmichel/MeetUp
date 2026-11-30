@@ -4,6 +4,7 @@ from itertools import combinations
 from math import asin, atan2, ceil, cos, degrees, isfinite, radians, sin
 from .routing import R, distance, solve, solve_zone, nearest, travel_speeds, fixed_scenario_costs, SnapError
 from .cancellation import check_cancelled, SearchSuperseded
+from .search import SAFETY_M
 
 _LOGGER=logging.getLogger(__name__)
 _SCENARIO_LOGGER=logging.getLogger(__name__ + ".scenarios")
@@ -142,6 +143,8 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
     cases=list(scenarios(points,accuracy))
     base["uncertainty_scenarios_planned"]=len(cases)
     unique={tuple(p) for q in cases for p in q}
+    mobile_positions={tuple(p) for q in cases for i,p in enumerate(q) if speeds[i] and (not fixed or p!=q[speeds.index(0)])}
+    zone_targets={tuple(q[speeds.index(0)]) for q in cases} if zone else set()
     # Check each distinct location once; invalid coverage makes the entire
     # estimate unavailable regardless of successful remaining scenarios.
     clearances={p: coverage.clearance(p) for p in unique}
@@ -155,10 +158,14 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
             invalid.add(p)
             continue
         if zone:
-            # A complete domain is needed; a farther target may be optimal.
-            radius=max_snap
-            if clearances[p]<=radius: invalid.add(p)
-            continue
+            # Zone attachments are optimized over the whole selected radius;
+            # mobile starts still require a valid ordinary nearest snap.
+            radius=max(target_radius if p in zone_targets else 0.,max_snap if p in mobile_positions else 0.)
+            if clearances[p]<=radius+SAFETY_M:
+                invalid.add(p)
+                continue
+            if p not in mobile_positions:
+                continue
         try:
             _, _, offset = nearest(graph, p,max_distance=max_snap)
         except ValueError:
@@ -166,13 +173,16 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
             continue
         if offset > max_snap or clearances[p] <= offset:
             invalid.add(p)
+    if invalid:
+        base.update(uncertainty_status='incomplete_scenarios',
+                    uncertainty_failed_scenarios=sum(any(tuple(p) in invalid for p in q) for q in cases))
+        _SCENARIO_LOGGER.debug('UNCERTAINTY preflight failed: %d unavailable or uncovered positions',len(invalid))
+        return base
     kw={'cancel':cancel} if cancel is not None else {}
-    # Only valid scenarios enter a batch: one bad snap must not invalidate
-    # every other position sharing an anchor. Ordinary fixed-target queries
-    # retain the fast batched reverse-Dijkstra path.
-    eligible=[q for q in cases if not any(tuple(p) in invalid for p in q)]
-    fixed_results = (zone_scenario_costs(graph,eligible,speeds,max_snap,max_snap,**kw)
-                     if zone else fixed_scenario_costs(graph,eligible,speeds,max_snap,**kw)) if fixed else None
+    # Use the nominal zone's attachment domain for the fast reverse batch.
+    # An expanded nominal radius is not a recovered GPS sample.
+    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,**kw)
+                     if zone else fixed_scenario_costs(graph,cases,speeds,max_snap,**kw)) if fixed else None
     recovered=0
     # Recovery is intentionally offline: use exactly the nominal routing
     # helpers on the current coverage, never move the GPS sample or assume
@@ -195,7 +205,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
         if zone:
             # Follow the normal zone solver: widen only the target's
             # attachment domain, then recover pedestrian starts if needed.
-            if extended_radius>max_snap:
+            if extended_radius>target_radius:
                 r=zone_sample(q,extended_radius)
                 if r is not None:
                     return r,'expanded_zone'
@@ -213,20 +223,17 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
     for q in cases:
         check_cancelled(cancel)
         count+=1
-        if any(tuple(p) in invalid for p in q):
-            failures+=1
-            _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d snap unavailable or uncovered',count)
-            continue
         try:
             # A zone batch may fail because another start in the batch is
             # disconnected; retry this exact scenario individually.
             if fixed:
                 r=next(fixed_results,None)
                 if r is None and zone:
-                    r=zone_sample(q,max_snap)
+                    r=zone_sample(q,target_radius)
             else:
                 r=normal(q)
             recovery_success=False
+            reason=None
             if r is None or (not fixed and not r.get('preferred')):
                 r,reason=recover(q)
                 if r is not None and (fixed or r.get('preferred')):
@@ -238,19 +245,22 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
         except ValueError as exc:
             failures+=1
             _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d failed: %s',count,exc)
-            continue
+            break
         if not r or (not fixed and not r.get('preferred')):
             failures+=1
             _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d no route to selected point',count)
-            continue
+            break
         # Require simulated snap connectors to remain inside the known region.
         # Extended zone attachments require full target-domain coverage,
         # not just coverage of the chosen connector.
         if (any(clearances[tuple(p)]<=o for p,o in zip(q,r['snap_m'])) or
-                (zone and clearances[tuple(q[speeds.index(0)])]<=max(r.get('snap_domain_m',(max_snap,))))):
+                (recovery_success and reason=='alternative_local' and
+                 any(clearances[tuple(p)]<=max_snap+SAFETY_M for p in q)) or
+                (zone and clearances[tuple(q[speeds.index(0)])]<=
+                 (r.get('snap_domain_m') or (target_radius,)*len(q))[speeds.index(0)]+SAFETY_M)):
             failures+=1
             _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d snap outside covered region',count)
-            continue
+            break
         recovered+=int(recovery_success)
         displacement = None if fixed else distance(point, (r['latitude'], r['longitude']))
         selected_cost=r['travel_seconds'] if fixed else r['preferred']['travel_seconds']

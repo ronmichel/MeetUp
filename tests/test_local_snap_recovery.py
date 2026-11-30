@@ -85,8 +85,8 @@ class RecoveryTests(unittest.TestCase):
         bad=estimate(g,COVER,pts,accuracy,selected,speeds,15)
         self.assertEqual(bad['uncertainty_status'],'incomplete_scenarios')
         self.assertIsNone(bad['time_uncertainty_seconds'])
-        self.assertEqual(bad['uncertainty_scenarios']+bad['uncertainty_failed_scenarios'],32)
-        self.assertGreater(bad['uncertainty_scenarios'],0)
+        self.assertEqual(bad['uncertainty_scenarios_planned'],32)
+        self.assertLess(bad['uncertainty_scenarios']+bad['uncertainty_failed_scenarios'],32)
 
     def test_uncertainty_fixed_target_uses_same_recovery(self):
         raw,_=island();g=from_osm(raw)

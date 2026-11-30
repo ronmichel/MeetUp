@@ -172,10 +172,10 @@ class Client:
         if cancelled: raise asyncio.CancelledError
         return True
 
-    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None):
+    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None,refresh_before=None,allow_network=lambda:True):
         if metrics is not None: metrics["network_seconds"]=0.
         item=(kind,tile)
-        entry,status,task,owned=await self._launch(item,settings,cache_only,deadline,metrics)
+        entry,status,task,owned=await self._launch(item,settings,cache_only,deadline,metrics,allow_network,refresh_before=refresh_before)
         if status is not None: return entry,status
         try:
             return await self._await_download(item,task,owned,settings,deadline)
@@ -184,7 +184,7 @@ class Client:
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)
 
-    async def _launch(self,item,settings,cache_only,deadline,metrics,allow_network=lambda:True):
+    async def _launch(self,item,settings,cache_only,deadline,metrics,allow_network=lambda:True,*,refresh_before=None):
         """Authorize one request under the ledger lock; never wait for HTTP there."""
         kind,tile=item
         while True:
@@ -192,18 +192,18 @@ class Client:
             # All cache mutations run synchronously on this event loop.
             # Hits need not wait even for a slow durable ledger reservation.
             hit=self.get(kind,tile,settings.get('traffic_ttl',300))
-            if hit: return hit,'cache_hit',None,False
+            if hit and (refresh_before is None or hit.expires>refresh_before): return hit,'cache_hit',None,False
             if cache_only: return None,'cache_only',None,False
             async with self.lock:
                 if self._released or not allow_network(): return None,'cache_only',None,False
                 hit=self.get(kind,tile,settings.get('traffic_ttl',300))
-                if hit: return hit,'cache_hit',None,False
+                if hit and (refresh_before is None or hit.expires>refresh_before): return hit,'cache_hit',None,False
                 existing=self._inflight.get(item)
                 if existing is not None and not existing.done():
                     return None,None,existing,False
                 active=[task for task in self._inflight.values() if not task.done()]
                 if len(active)<3:
-                    entry,status=await self._prepare(kind,tile,settings,False,deadline,allow_network)
+                    entry,status=await self._prepare(kind,tile,settings,False,deadline,allow_network,refresh_before=refresh_before)
                     if status is not None: return entry,status,None,False
                     task=asyncio.create_task(self._download(kind,tile,settings,deadline,metrics))
                     self._inflight[item]=task
@@ -235,12 +235,12 @@ class Client:
             if hit.expires<=self.clock(): return None,'time_limit'
         return hit,'cache_hit'
 
-    async def _prepare(self,kind,tile,settings,cache_only,deadline,allow_network=lambda:True):
+    async def _prepare(self,kind,tile,settings,cache_only,deadline,allow_network=lambda:True,*,refresh_before=None):
         """Serialize cache lookup, rate spacing and durable quota reservation."""
         if self._released or not allow_network(): return None,'cache_only'
         self.purge()
         hit=self.get(kind,tile,settings.get('traffic_ttl',300))
-        if hit:
+        if hit and (refresh_before is None or hit.expires>refresh_before):
             _DETAIL.debug('TRAFFIC cache hit format=%s tile=%s remaining_ttl=%.1f',kind,tile,hit.expires-self.clock())
             return hit,'cache_hit'
         if cache_only: return None,'cache_only'
@@ -327,10 +327,10 @@ class Client:
                 metrics['network_seconds']=max(0.,self.clock()-started)
 
 
-    async def fetch_batch(self,items,settings,*,remaining,allow_network=lambda:True):
+    async def fetch_batch(self,items,settings,*,remaining,allow_network=lambda:True,refresh_before=None):
         """Pipeline at most three distinct already-authorized requests.
 
-        Keep the account lock through the entire batch, including cleanup.
+        Only reservations and launch decisions hold the account lock.
         Quota reservations and start spacing remain serialized. Each request
         receives a conservative share of the remaining aggregate HTTP budget.
         A terminal failure stops new launches; already-started requests count
@@ -348,7 +348,7 @@ class Client:
                 if any(task.done() and not task.cancelled() and task.result()[1] in terminal for _,task,_,_,_ in pending): break
                 deadline=self.clock()+share
                 metrics={}
-                entry,status,task,owned=await self._launch(item,settings,False,deadline,metrics,allow_network)
+                entry,status,task,owned=await self._launch(item,settings,False,deadline,metrics,allow_network,refresh_before=refresh_before)
                 if status is not None:
                     results[item]=(entry,status,0.)
                     if status in terminal: break

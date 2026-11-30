@@ -195,6 +195,7 @@ def partial_snap_needed(candidate, progress):
     its candidate remains eligible by route bound, and all snaps must still
     be certified before declaring an optimum. If the anchor is unknown, consider all snaps.
     """
+    if candidate.key in progress.get('gps_snap_frontier_keys',()): return True
     offsets = progress.get('snap_m')
     if offsets is None:
         return False
@@ -206,6 +207,7 @@ def partial_snap_needed(candidate, progress):
 
 def result_snap_needed(candidate, result):
     """Prioritize the complete snap domain, not just the selected offset."""
+    if candidate.key in result.get('gps_snap_frontier_keys',()): return True
     offsets=result.get('snap_domain_m',result.get('snap_m'))
     return offsets is not None and any(d<=o+SAFETY_M for d,o in zip(candidate.clearance_m,offsets))
 
@@ -236,7 +238,8 @@ def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progre
     def priority(c):
         snap_needed = (partial_snap_needed(c, progress) if result is None else
                        result_snap_needed(c,result))
-        return (not snap_needed, c.lower_cost, c.key or (0, 0))
+        frontier=(result or progress).get('gps_snap_frontier_keys',())
+        return (c.key not in frontier,not snap_needed, c.lower_cost, c.key or (0, 0))
     return sorted(candidates, key=priority)
 
 
@@ -275,7 +278,7 @@ def relevant_candidates(candidates, result, speeds, tolerance):
             # of another (shorter) route. Raw frontier candidates stay intact
             # for certification and the unfiltered diagnostic.
             updated = replace(c, lower_cost=rank_bound)
-            rank = (not snap_needed, -bottleneck, rank_bound, c.key or (0, 0))
+            rank = (c.key not in result.get('gps_snap_frontier_keys',()),not snap_needed, -bottleneck, rank_bound, c.key or (0, 0))
             ranked.append((rank, updated))
     return [candidate for _, candidate in sorted(ranked, key=lambda item: item[0])]
 
@@ -294,6 +297,7 @@ def rank_graph_frontier(candidates, scores, result, speeds, tolerance, fixed_pro
         if result:
             snap=result_snap_needed(c,result)
         else: snap=partial_snap_needed(c,progress)
+        if c.key in (result or progress).get('gps_snap_frontier_keys',()): return (-1,0,0,c.lower_cost,c.key or (0,0))
         if snap: return (0,0,0,c.lower_cost,c.key or (0,0))
         sources=[i for i,v in enumerate(speeds) if v]
         bottleneck=0.

@@ -101,6 +101,39 @@ jobs:
           print('FIXED_CAR_SWITCH_COMPARISON',json.dumps({'baseline_s':base['car_switch_s'],'candidate_s':new['car_switch_s'],'baseline_tiles':base['car_tiles'],'candidate_tiles':new['car_tiles'],'baseline_builds':base['car_graph_builds'],'candidate_builds':new['car_graph_builds'],'baseline_gap':base['car_gap_seconds'],'candidate_gap':new['car_gap_seconds'],'candidate_perf':new['car_performance']}))
           PY
 
+  short-switch-performance:
+    name: Short car-to-walking full refresh latency
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - name: Full-refresh baseline and sub-second candidate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base-short" "$BASE_SHA"
+          python scripts/benchmark_short_switch.py --repo "$RUNNER_TEMP/base-short" | tee "$RUNNER_TEMP/base-short.json"
+          python scripts/benchmark_short_switch.py --repo "$GITHUB_WORKSPACE" --require-subsecond | tee "$RUNNER_TEMP/new-short.json"
+          python - "$RUNNER_TEMP/base-short.json" "$RUNNER_TEMP/new-short.json" <<'PY'
+          import json,sys
+          a,b=(json.load(open(p)) for p in sys.argv[1:])
+          assert abs(a['travel_seconds']-b['travel_seconds'])<1e-6
+          assert a['gap_seconds']==b['gap_seconds']==0
+          print('SHORT_SWITCH_COMPARISON',json.dumps({'baseline_s':a['full_refresh_s'],'candidate_s':b['full_refresh_s'],'baseline_tiles':a['active_tiles'],'candidate_tiles':b['active_tiles'],'candidate_uncertainty':b['uncertainty_status']}))
+          PY
+      - name: Stress actual 600k-edge active car graph
+        run: python scripts/benchmark_short_switch.py --repo "$GITHUB_WORKSPACE" --dense-old --require-subsecond
+
   traffic-performance:
     name: Compare cold and incremental traffic matching
     if: github.event_name == 'pull_request'
@@ -163,7 +196,7 @@ jobs:
           exit "$status"
 
   release:
-    name: Publish validated v0.3.35
+    name: Publish validated v0.3.36
     needs: [tests, hassfest, hacs, secrets]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -176,7 +209,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish tested v0.3.35 once
+      - name: Publish tested v0.3.36 once
         id: create_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -184,7 +217,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(python -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
-          if [[ "$version" != "0.3.35" ]]; then
+          if [[ "$version" != "0.3.36" ]]; then
             echo "This one-time release job does not publish later versions."
             exit 0
           fi
@@ -198,7 +231,7 @@ jobs:
             echo "Release already exists."
             exit 0
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.35.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.36.md
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   attach-bundle:

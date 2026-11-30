@@ -29,6 +29,16 @@ class CompactLogging(unittest.TestCase):
         finally:
             for logger,level in zip((parent,local,root),levels): logger.setLevel(level)
 
+    def test_quiet_filter_only_hides_fast_success(self):
+        filt=logutil.QuietCoordinatorRefresh()
+        for elapsed,success,level,visible in ((.005,True,logging.DEBUG,False),(2.,True,logging.DEBUG,True),
+                (.005,False,logging.DEBUG,True),(.005,True,logging.WARNING,True)):
+            record=logging.LogRecord('test',level,'',0,'Finished fetching %s data in %.3f seconds (success: %s)',
+                                     ('meetup',elapsed,success),None)
+            self.assertEqual(filt.filter(record),visible)
+        record=logging.LogRecord('test',logging.DEBUG,'',0,'Finished fetching other data in .005 seconds (success: True)',(),None)
+        self.assertTrue(filt.filter(record))
+
     def test_unchanged_fast_refresh_is_bounded(self):
         data={"status":"within_tolerance","travel_seconds":20.}
         previous=logutil.refresh_summary_due(None,data,.1,100.)
@@ -62,6 +72,24 @@ class PhaseLogging(unittest.IsolatedAsyncioTestCase):
             count=len(messages)
             await asyncio.sleep(.025)
             self.assertEqual(len(messages),count)
+
+    async def test_nested_phase_does_not_repeat_child_duration(self):
+        messages=[]
+        class Fake:
+            def log(self,message,*args): messages.append(message%args)
+            @logutil.logged_phase('inner')
+            async def inner(self):
+                await asyncio.sleep(.035)
+            @logutil.logged_phase('outer')
+            async def outer(self):
+                await self.inner()
+        c=Fake()
+        with patch.object(logutil,'SLOW_PHASE_SECONDS',.02):
+            c._refresh_trace=logutil.RefreshTrace(c)
+            try:await c.outer()
+            finally:c._refresh_trace.close()
+        self.assertTrue(any('PHASE inner' in m for m in messages))
+        self.assertFalse(any('PHASE outer' in m for m in messages))
 
     async def test_child_task_does_not_overwrite_owner_phase(self):
         class Fake:

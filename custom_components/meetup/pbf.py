@@ -435,6 +435,9 @@ class PBFProvider:
         self._version=None
         self._rings=None
         self._coverage_cache={}
+        self._index_coverage_cache={}
+        self._index_cache_key=None
+        self._ready_cache=None
         self._probe_signature=None
         self._tile_failures={}
         self._warned_incomplete_version=None
@@ -491,26 +494,46 @@ class PBFProvider:
                 self._coverage_cache[key]=covered(box,self._rings)
             return self._coverage_cache[key]
 
+    def index_identity(self):
+        try:
+            st=self.index.stat()
+            return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+        except OSError: return None
+
     def coverage_mask(self,boxes):
-        """Potentially available local tiles, including known incomplete ways."""
+        """Cache immutable index coverage by version, epoch and file identity."""
+        boxes=list(map(tuple,boxes))
         if not self.ready() or self.status=='incomplete_extract':return [False]*len(boxes)
         now=time.monotonic()
+        identity=self.index_identity()
+        if identity is None:return [False]*len(boxes)
         with self._state_lock:
             version=self._version
             epoch=self._index_epoch
+            key=(version,epoch,identity)
+            if self._index_cache_key!=key:
+                self._index_coverage_cache.clear();self._index_cache_key=key
             self._tile_failures={k:v for k,v in self._tile_failures.items() if v>now}
-            allowed=[self.covers(b) and tuple(b) not in self._tile_failures for b in boxes]
+            allowed=[self.covers(b) and b not in self._tile_failures for b in boxes]
+            missing=set(b for b,ok in zip(boxes,allowed) if ok and b not in self._index_coverage_cache)
+            known={b:self._index_coverage_cache[b] for b,ok in zip(boxes,allowed)
+                   if ok and b in self._index_coverage_cache}
         try:
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
-                meta=db.execute('SELECT version,schema FROM metadata').fetchone()
-                if meta!=(version,INDEX_SCHEMA): return [False]*len(boxes)
-                def valid(b,covered):
-                    if not covered:return False
-                    s,w,n,e=rounded_bbox(b)
-                    return not db.execute('SELECT 1 FROM incomplete_space WHERE s<=? AND n>=? AND w<=? AND e>=? LIMIT 1',(n,s,e,w)).fetchone()
-                result=[valid(b,covered) for b,covered in zip(boxes,allowed)]
+            if missing:
+                with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                    meta=db.execute('SELECT version,schema FROM metadata').fetchone()
+                    if meta!=(version,INDEX_SCHEMA): return [False]*len(boxes)
+                    for box in missing:
+                        s,w,n,e=rounded_bbox(box)
+                        known[box]=not db.execute('SELECT 1 FROM incomplete_space WHERE s<=? AND n>=? AND w<=? AND e>=? LIMIT 1',(n,s,e,w)).fetchone()
             with self._state_lock:
-                return result if (version,epoch)==(self._version,self._index_epoch) else [False]*len(boxes)
+                if (version,epoch,self.index_identity())!=(self._version,self._index_epoch,identity):
+                    return [False]*len(boxes)
+                if self._index_cache_key==key:
+                    if len(self._index_coverage_cache)+len(missing)>8192:self._index_coverage_cache.clear()
+                    if len(missing)<=8192:
+                        self._index_coverage_cache.update((b,known[b]) for b in missing)
+                return [bool(ok and known.get(b) and self._tile_failures.get(b,0)<=time.monotonic()) for b,ok in zip(boxes,allowed)]
         except (OSError,sqlite3.Error):return [False]*len(boxes)
 
     def snapshot_timestamp(self):
@@ -530,15 +553,24 @@ class PBFProvider:
             return not (self._version==self._failed_version and time.monotonic()<self._retry_at)
 
     def ready(self):
-        with self._state_lock: version=self._version
-        if not version: return False
+        identity=self.index_identity()
+        with self._state_lock:
+            version=self._version;epoch=self._index_epoch
+            key=(version,epoch,identity)
+            if not version or identity is None:return False
+            cached=self._ready_cache
+            if cached is not None and cached[0]==key:
+                if cached[1]:self.status='incomplete_extract'
+                elif self.status=='incomplete_extract':self.status='ready'
+                return True
         try:
             with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 meta=db.execute('SELECT version,schema FROM metadata').fetchone()
                 incomplete=bool(meta==(version,INDEX_SCHEMA) and db.execute(
                     'SELECT 1 FROM incomplete_space WHERE s<=-90 AND n>=90 AND w<=-180 AND e>=180 LIMIT 1').fetchone())
             with self._state_lock:
-                valid=bool(meta and version==self._version and meta==(version,INDEX_SCHEMA))
+                valid=bool(meta and (version,epoch,identity)==(self._version,self._index_epoch,self.index_identity()) and meta==(version,INDEX_SCHEMA))
+                if valid:self._ready_cache=(key,incomplete)
                 if valid and incomplete:
                     self.status='incomplete_extract'
                     if self._warned_incomplete_version!=version:

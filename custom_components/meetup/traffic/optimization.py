@@ -9,7 +9,8 @@ feasible route with finite pessimistic costs, not merely a low estimated ETA.
 from math import inf, isfinite
 import logging,time
 
-_LOG=logging.getLogger(__name__)
+from ..logutil import DetailLogger
+_LOG=DetailLogger(__name__)
 from .matching import Observation
 from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices
 from ..routing import SnapError, radius_snaps

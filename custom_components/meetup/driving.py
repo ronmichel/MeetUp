@@ -115,35 +115,14 @@ class Profile:
     gps_edges: frozenset | None = None
 
     @cached_property
-    def gps_components(self):
-        """Weak components of public car roads, ranked by total road length.
+    def gps_component_state(self):
+        return build_gps_components(self)
 
-        The largest loaded public component is the nominal general network.
-        Direction and turn legality are enforced by the routing solver, not
-        by moving the driver's GPS position to a different road.
-        """
-        parent={}; size={}
-        def find(n):
-            while parent[n]!=n:
-                parent[n]=parent[parent[n]]
-                n=parent[n]
-            return n
-        eligible=self.gps_edges if self.gps_edges is not None else range(len(self.graph.edges))
-        for j in eligible:
-            e=self.graph.edges[j]
-            for n in (e.u,e.v):
-                if n not in parent: parent[n]=n;size[n]=1
-            a,b=find(e.u),find(e.v)
-            if a!=b:
-                if (size[a],-a)<(size[b],-b): a,b=b,a
-                parent[b]=a;size[a]+=size[b]
-        components={n:find(n) for n in parent}
-        lengths=defaultdict(float)
-        for j in sorted(eligible):
-            e=self.graph.edges[j]
-            lengths[components[e.u]]+=e.length
-        main=max(lengths,key=lambda k:(lengths[k],-k),default=None)
-        return components,main
+    @cached_property
+    def gps_components(self):
+        """Weak public-road components ranked by exact total road length."""
+        components,_,lengths=self.gps_component_state
+        return components,max(lengths,key=lambda k:(lengths[k],-k),default=None)
 
     @cached_property
     def adjacency(self):
@@ -206,6 +185,43 @@ class Profile:
             if kind.startswith('only_') and not matches: return False
             if kind.startswith('no_') and matches: return False
         return True
+
+
+def build_gps_components(profile, previous=None, start=0, cancel=None):
+    """Append-only union-find; old generations are never mutated.
+
+    Store lengths as exact binary integers so merging components in a new
+    generation produces the same ranking as a cold build, independent of
+    floating-point addition order. Root ties use the deterministic edge order.
+    """
+    if previous is None:
+        parent={};size={};lengths={}
+    else:
+        components,old_size,old_lengths=previous
+        parent=dict(components);size=dict(old_size);lengths=dict(old_lengths)
+    def find(n):
+        while parent[n]!=n:
+            parent[n]=parent[parent[n]]
+            n=parent[n]
+        return n
+    eligible=profile.gps_edges
+    for j in range(start,len(profile.graph.edges)):
+        if j&255==0: check_cancelled(cancel)
+        if eligible is not None and j not in eligible: continue
+        e=profile.graph.edges[j]
+        for n in (e.u,e.v):
+            if n not in parent: parent[n]=n;size[n]=1;lengths[n]=0
+        a,b=find(e.u),find(e.v)
+        if a!=b:
+            if (size[a],-a)<(size[b],-b): a,b=b,a
+            parent[b]=a;size[a]+=size.pop(b);lengths[a]+=lengths.pop(b)
+        numerator,denominator=e.length.as_integer_ratio()
+        lengths[a]+=numerator<<(1074-(denominator.bit_length()-1))
+    for i,n in enumerate(parent):
+        if i&8191==0: check_cancelled(cancel)
+        parent[n]=find(n)
+    check_cancelled(cancel)
+    return parent,size,lengths
 
 
 def reuse_profile_indexes(profile, previous, edge_count, arc_count):
@@ -324,6 +340,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
         profile.graph.reuse_geometry(previous.graph)
         reuse_profile_indexes(profile,previous,start,arc_start)
         profile._incremental=True
+        if 'gps_component_state' in previous.__dict__:
+            profile.gps_component_state=build_gps_components(profile,previous.gps_component_state,start,cancel)
     check_cancelled(cancel)
     return profile
 
@@ -365,7 +383,7 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
     return found if all_snaps else found[:1]
 
 
-def strict_gps_choices(profile,p,radius):
+def strict_gps_choices(profile,p,radius,diagnostics=None):
     """Exactly one closest projection in the loaded public main network.
 
     GPS correction is not a physical connector. Neither route time, target,
@@ -379,6 +397,12 @@ def strict_gps_choices(profile,p,radius):
     def component(c): return components[profile.graph.edges[c[0]].u]
     selected=next((c for c in public if component(c)==main),None)
     competing={component(c) for c in public if component(c)!=main}
+    if diagnostics is not None:
+        diagnostics.update(projected=len(found),public=len(public),excluded=len(found)-len(public),
+            outside_main=sum(component(c)!=main for c in public),
+            nearest_public_m=public[0][2] if public else None,
+            selected_m=selected[2] if selected else None,competing_components=len(competing),
+            open_components=0,frontier_cells=0)
     return ([selected] if selected is not None else []),competing
 
 
@@ -494,7 +518,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -552,10 +576,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]*(1.-1e-10)
             heuristics[i][node]=h
         return h
-    def horizon(i):
-        # Keep a little more than the certificate's two-metre safety margin.
-        # Any unsettled state's complete prefix+air bound is at least this.
-        return max(finals.get(i,(inf,))[0],fixed_proof_horizon)+(3./speeds[i] if astar else 0.)
+    # Only finish() can tighten a fixed-target horizon. Cache it per source
+    # rather than looking up finals and dividing for every popped state.
+    horizons=[inf]*n
+    def horizon(i): return horizons[i]
     common=set.intersection(*(set(profiles[modes[i]].stops) for i in mobile)) if anchor is None else set()
     shared = (set.intersection(*(set(profiles[modes[i]].meeting_segments) for i in mobile))
               if anchor is None else set())
@@ -606,7 +630,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     pending=[{} for _ in points]; settled=[{} for _ in points]; arrivals=[{} for _ in points]
     prev=[{} for _ in points]; lengths=[{} for _ in points]; start_offset=[{} for _ in points]
     heap=[]; target_choices={}; offsets=[0.]*n; best=inf; best_node=None; counts=defaultdict(int)
-    finals={}; start_choices={}; snap_edges=[set() for _ in points]; snap_positions=[[] for _ in points]; at_node=[defaultdict(list) for _ in points]
+    finals={}; start_choices={}; snap_edges=[set() for _ in points]; snap_positions=[[] for _ in points]; at_node=[defaultdict(list) for _ in points] if anchor is None else None
     def model_weight(i,a): return (car_times.get((a.edge,a.forward),a.base_time_s) if i in traffic_sources else a.base_time_s) if modes[i]=='car' else a.length/speeds[i]
     def weight(i,a):
         if allowed_arcs is not None and modes[i]=='car' and i in traffic_sources and (a.edge,a.forward) not in allowed_arcs:
@@ -637,33 +661,48 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     if optimize_car_snaps and fixed_progress is not None:
         fixed_progress.update(snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts)
     gps_network_pending=False
+    gps_frontier=set()
+    gps_diagnostics={}
     def attachment_options(i,target,position_filter,endpoint_edges):
         nonlocal gps_network_pending
         slot=anchor if target else i
         key=(i,target)
         profile=profiles[modes[i]]
         if not target and strict_gps(i):
-            found,competing=strict_gps_choices(profile,points[i],radii[i])
+            diagnostic={}
+            found,competing=strict_gps_choices(profile,points[i],radii[i],diagnostic)
+            gps_diagnostics[i+1]=diagnostic
             # An open competing component can still join the public network
             # when the OSM coverage grows. Never certify the snap meanwhile.
             if competing and coverage is not None:
                 components,_=profile.gps_components
                 if index is not None:
-                    pending=any(components.get(node) in competing for node,_ in index.nodes)
+                    open_nodes=[(node,p) for node,p in index.nodes if components.get(node) in competing]
                 else:
                     from .search import strictly_covered
                     boxes={}
-                    pending=any(c in competing and not strictly_covered(profile.graph.nodes[node],coverage.keys,boxes)
-                                for node,c in components.items())
-                gps_network_pending |= pending
+                    open_nodes=[(node,profile.graph.nodes[node]) for node,c in components.items()
+                                if c in competing and not strictly_covered(profile.graph.nodes[node],coverage.keys,boxes)]
+                gps_network_pending |= bool(open_nodes)
+                # Geographic ranking only: unscored cells remain eligible.
+                from .graph_bounds import OpenNodeIndex
+                targets={c.key:c.key for c in (candidates or ()) if c.key is not None}
+                frontier={k for _,p in open_nodes for k in OpenNodeIndex.rank_targets(p,targets)}
+                gps_frontier.update(frontier)
+                diagnostic.update(open_components=len({components[node] for node,_ in open_nodes}),
+                                  frontier_cells=len(frontier))
             if fixed_progress is not None:
-                fixed_progress['gps_snap_network_pending']=gps_network_pending
+                fixed_progress.update(gps_snap_network_pending=gps_network_pending,
+                                      gps_snap_frontier_keys=tuple(sorted(gps_frontier)),
+                                      gps_snap_diagnostics=gps_diagnostics)
             if key in snap_options:
                 # Upper proof may reject the strict snap, never substitute
                 # another. The optimistic lower solve uses the same snap.
                 found=[c for c in found if c in snap_options[key]]
             return found
         if key in snap_options: return snap_options[key]
+        if not target and modes[i]=='walking' and walking_start_choices and i in walking_start_choices:
+            return [walking_start_choices[i]]
         hint=snap_hints.get((i,target))
         if optimized(i) and (target or start_walk[i]):
             found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
@@ -676,14 +715,15 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # candidate is still independently checked and evaluated.
             found=sorted(found,key=lambda c:(c[2],distance(hint,interpolate(profile.graph.nodes[profile.graph.edges[c[0]].u],profile.graph.nodes[profile.graph.edges[c[0]].v],c[1])),c[0],c[1]))
         return found
-    def offer(i,state,t,metres,offset,link,root=None):
+    def offer(i,state,t,metres,offset,link,root=None,*,priority=None):
         if t < pending[i].get(state,inf):
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
             if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
-            heappush(heap,(t+remaining(i,state[0]),i,state,t))
+            heappush(heap,(t+remaining(i,state[0]) if priority is None else priority,i,state,t))
     def finish(i,t,metres,offset,state,tail,target_offset,root=None,target=None):
         if t < finals.get(i,(inf,))[0]:
             finals[i]=(t,metres,offset,state,tail,target_offset)
+            horizons[i]=max(t,fixed_proof_horizon)+(3./speeds[i] if astar else 0.)
             final_snaps[i]=(root if root is not None else roots[i].get(state),target)
     for i in mobile:
         profile=profiles[modes[i]]
@@ -694,7 +734,17 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         position_filter=position_allowed(profile,car_times,car_pieces) if endpoint_edges else None
         try: start=attachment_options(i,False,position_filter,endpoint_edges)
         except ValueError as exc: raise SnapError(i,f'{modes[i]}: {exc}') from exc
-        if not start: raise SnapError(i,'No accessible road with unobstructed mapped connector within configured snap radius for '+modes[i])
+        if not start:
+            if strict_gps(i):
+                diagnostic=gps_diagnostics.get(i+1,{})
+                if diagnostic.get('open_components'):
+                    reason='Public road found; connection to main network unresolved at open map boundary'
+                elif diagnostic.get('public'):
+                    reason='Public road found only in a disconnected loaded component'
+                else:
+                    reason='No public road projection within configured GPS snap radius'
+                raise SnapError(i,reason)
+            raise SnapError(i,'No accessible road with unobstructed mapped connector within configured snap radius for '+modes[i])
         candidate_counts[i]=len(start)
         offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
         if anchor is not None:
@@ -742,7 +792,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if anchor is not None and priority>horizon(i):
             continue
         settled[i][state]=t; node=state[0]; profile=profiles[modes[i]]
-        at_node[i][node].append(state)
+        if at_node is not None: at_node[i][node].append(state)
         if node not in arrivals[i]:
             arrivals[i][node]=(t,state)
             if anchor is None and node in common:
@@ -763,8 +813,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             w=weight(i,a)
             if not isfinite(w): continue
             nd=t+w
-            if nd<=best+extra and nd+remaining(i,a.v)<=h_limit:
-                offer(i,make_state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
+            if nd<=best+extra:
+                next_priority=nd+remaining(i,a.v)
+                if next_priority<=h_limit:
+                    offer(i,make_state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)),priority=next_priority)
     def path(i,state,tail=None):
         out=[] if tail is None else [tail]
         while state is not None:
@@ -894,6 +946,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['snap_domain_m']=list(radii)
         result['gps_free_snap_m']=list(free_radii)
         result['gps_snap_network_pending']=gps_network_pending
+        result['walking_snap_recovered']=bool(walking_start_choices)
+        result['gps_snap_frontier_keys']=tuple(sorted(gps_frontier))
         result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]
         result['snap_candidate_counts']=candidate_counts
         result['snap_target_candidate_counts']=target_counts

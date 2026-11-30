@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.4.2 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.4.3 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1679,3 +1679,9 @@ mode snapshots and persisted warm map windows. No water-specific rules.
 ## Reload-free source configuration (0.4.2)
 
 All four slot entities are loaded once, hidden when inactive and unavailable outside the applied dimension (optional departure timestamps remain independently opt-in). The source selects follow the draft count. Use `number.meetup_coordinate_source_count` (2–4, step 1), and `number.meetup_walking_speed_1` through `_4` (1–12 km/h). Draft source IDs are stored separately from applied IDs; only complete, validated configurations are committed together. Count changes are debounced for 0.5 seconds and applied under the maintenance lock, retaining the coordinator, graph, PBF provider, tile and traffic caches. No HA reload or 30-second registry delay is required. Same-count edits are staged immediately; routing waits for all sources. Global configuration settings still use the normal HA reload. Fresh setup required; no migration is supplied.
+
+Version 0.4.3 makes invalid or incomplete draft controls unavailable when their
+source no longer matches the applied source. Source changes show one continuous
+initializing status until the new calculation publishes. The source catalog is
+started before entity setup; source identity changes reset local PBF window hints,
+not the graph or permanent cache. Walking speed edits do not reset those hints.

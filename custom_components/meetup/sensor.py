@@ -214,9 +214,10 @@ class MeetingStatus(MeetingEntity, SensorEntity):
 
     @property
     def native_value(self):
-        if self.result_data.get('mode_change_pending'):
+        data=self.result_data
+        if data.get('mode_change_pending') and not data.get('slot_configuration_pending'):
             return None
-        value = self.result_data.get('status', 'initializing')
+        value = data.get('status', 'initializing')
         return value if value in STATUSES else None
 
     @property

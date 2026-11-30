@@ -44,6 +44,27 @@ class HotSourceRuntime(unittest.IsolatedAsyncioTestCase):
             self.assertIs(c.tile_disk,disk)
             self.assertFalse(c.request_source_settings({**settings,'max_area':123}))
 
+    async def test_pbf_window_hints_reset_only_when_source_identity_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            settings=self.configured(c)
+            await c._async_update_data()
+            graph=c.graph;disk=c.tile_disk;profiles=c._profiles_cache
+            anchor=tuple(c.last_points)
+            c._local_window_anchor=anchor
+            c._local_window_peak_span=10000.
+            self.assertTrue(c.request_source_settings({**settings,'speed_2':6.}))
+            c.apply_source_settings()
+            self.assertIs(c._local_window_anchor,anchor)
+            self.assertEqual(c._local_window_peak_span,10000.)
+            self.assertTrue(c.request_source_settings({**settings,'tracker_1':'zone.new'}))
+            c.apply_source_settings()
+            self.assertIsNone(c._local_window_anchor)
+            self.assertIsNone(c._local_window_peak_span)
+            self.assertIs(c.graph,graph)
+            self.assertIs(c.tile_disk,disk)
+            self.assertIs(c._profiles_cache,profiles)
+
     async def test_superseded_source_snapshot_never_published(self):
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
@@ -87,6 +108,7 @@ class HotSourceRuntime(unittest.IsolatedAsyncioTestCase):
                 c.request_source_settings({**settings,'tracker_1':''})
                 data=await c._async_update_data()
                 self.assertEqual(data['status'],'waiting_for_sources')
+                self.assertEqual(data['unassigned_source_slots'],[1])
                 self.assertFalse(data['route_available'])
                 self.assertEqual(subscriptions[-1],('person.a','person.b'))
                 self.assertEqual(len(removed),1)

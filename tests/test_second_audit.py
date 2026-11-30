@@ -180,10 +180,11 @@ def load_ui():
     m['homeassistant.helpers.device_registry'].DeviceEntryType=types.SimpleNamespace(SERVICE='service')
     m['homeassistant.helpers.entity'].EntityCategory=types.SimpleNamespace(DIAGNOSTIC='diagnostic')
     m['homeassistant.components.sensor'].SensorEntity=type('SensorEntity',(),{})
-    m['homeassistant.components.sensor'].SensorDeviceClass=types.SimpleNamespace(DURATION='duration',ENUM='enum',TIMESTAMP='timestamp')
+    m['homeassistant.components.sensor'].SensorDeviceClass=types.SimpleNamespace(DURATION='duration',ENUM='enum',TIMESTAMP='timestamp',DISTANCE='distance')
     m['homeassistant.components.device_tracker'].TrackerEntity=type('TrackerEntity',(),{})
     m['homeassistant.components.device_tracker'].SourceType=types.SimpleNamespace(GPS='gps')
     m['homeassistant.const'].UnitOfTime=types.SimpleNamespace(MINUTES='min',SECONDS='s')
+    m['homeassistant.const'].UnitOfLength=types.SimpleNamespace(KILOMETERS='km')
     m['homeassistant.const'].MATCH_ALL='*'
     with patch.dict(sys.modules,m):
         return tuple(importlib.import_module('tile_test.'+n) for n in ('config_flow','sensor','device_tracker'))

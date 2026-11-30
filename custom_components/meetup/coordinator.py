@@ -1614,7 +1614,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         data['input_gps_accuracy_m']=list(self.gps_accuracy)
         if result.get('snap_strategy')=='alternative_local': data['bound_scope']+='_selected_snaps'
         if groups.mode=='grouped_network': data['bound_scope']+='_grouped'
-        for key in ('individual_m','snap_m','snap_clearance_m'):
+        for key in ('individual_m','snap_m','snap_clearance_m','route_geometry'):
             if key in data: data[key]=groups.expand(data[key])
         if 'car' in self.physical_modes():
             # The 160 km/h cap is only a bound, never an ETA conversion.
@@ -2948,7 +2948,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+(min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if mixed[i] else float(self.settings.get('car_gps_recovery_m',500))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
+        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
         solve_started=time.monotonic()
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
@@ -3350,7 +3350,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
                 proof_payload=None;zone_domain=None;zone_missing=()
                 try:
-                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe()))
+                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
                     error=None
                 except SnapError as exc:
                     error=exc
@@ -3376,7 +3376,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     try:
                         exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,
                             normal,extended,start_choices=plan,progress=self._fixed_progress,
-                            boundary_probe=zone_probe,cancel=self.search_cancel_probe()))
+                            boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
                         error=None
                     except SnapError as exc:error=exc
                     if exact is None:graph_bounds={'skip_reason':'walking_recovery_route_unproven'}
@@ -3425,7 +3425,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.settings['max_snap'], preferred, speeds=speeds,
                 preference_extra_seconds=self.tolerance_seconds(),
                 fixed_progress=self._fixed_progress, boundary_probe=probe,
-                search_memo=walking_memo if local_clean else None,cancel=self.search_cancel_probe()))
+                search_memo=walking_memo if local_clean else None,cancel=self.search_cancel_probe(),capture_route=True))
         else:
             # Distinct weak components already prove that the ordinary
             # assignment cannot reach a common point. No failed Dijkstra.
@@ -3453,7 +3453,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 exact=await self.hass.async_add_executor_job(partial(solve,self.graph,points,
                     self.settings['max_snap'],preferred,speeds=speeds,
                     preference_extra_seconds=self.tolerance_seconds(),
-                    fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe,cancel=self.search_cancel_probe()))
+                    fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe,cancel=self.search_cancel_probe(),capture_route=True))
                 if exact is not None:
                     exact['snap_strategy']='alternative_local'
                     exact['snap_original_m']=[c[2] for c in recovery.original]
@@ -3851,7 +3851,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 data.update(await self.uncertainty(points,result,groups.accuracy))
                 # The solver works with effective sources; HA exposes all physical
                 # individuals. Members of a group share the route length.
-                for key in ('individual_m', 'snap_m', 'snap_clearance_m'):
+                for key in ('individual_m', 'snap_m', 'snap_clearance_m', 'route_geometry'):
                     if key in data:
                         data[key] = groups.expand(data[key])
                 if 'car' in self.physical_modes():

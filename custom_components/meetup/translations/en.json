@@ -200,6 +200,9 @@
       "individual_time": {
         "name": "Travel time {tracker}"
       },
+      "individual_route": {
+          "name": "Route distance {tracker}"
+        },
       "departure_time": {
         "name": "Departure time {tracker}"
       },

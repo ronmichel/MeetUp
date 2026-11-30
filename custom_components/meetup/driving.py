@@ -17,6 +17,7 @@ import re
 from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
 from .search import SAFETY_M
 from .cancellation import check_cancelled
+from .route_geometry import route_features
 
 CAR_CAP_KMH = 160.
 CONNECTOR_KMH = 5.
@@ -518,7 +519,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -939,11 +940,32 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             times[i]=t; ds[i]=metres; offsets[i]=offset; paths[i]=path(i,state,tail)
             offsets[anchor]=max(offsets[anchor],td)
         pos=points[anchor]
+    def geometry_for(i,segments,state,destination):
+        graph=profiles[modes[i]].graph
+        network=[]
+        for iteration,(j,_,a,b) in enumerate(segments):
+            if iteration&255==0: check_cancelled(cancel)
+            e=graph.edges[j];u,v=graph.nodes[e.u],graph.nodes[e.v]
+            for fraction in (a,b):
+                point=interpolate(u,v,fraction)
+                if not network or point!=network[-1]: network.append(point)
+        if not network and state is not None:
+            network=[graph.nodes[state[0]]]
+        if not network and tuple(points[i])!=tuple(destination):
+            return None  # do not invent a route without a witness
+        return route_features(points[i],destination,network,'car' if modes[i]=='car' else 'foot',
+                              strict=strict_gps(i),fixed=anchor is not None)
     if pos is not None:
         result={'latitude':pos[0],'longitude':pos[1],'travel_seconds':max(times),'individual_seconds':times,
                 'distance_m':max(ds),'individual_m':ds,'snap_m':offsets,'settled':sum(map(len,settled)),
                 'meeting_candidate_model':'shared_local_road_segments' if anchor is None else 'fixed_gps_target',
                 'route_paths':paths,'traffic_snap_edges':[sorted(e) for e in snap_edges],'traffic_snap_positions':snap_positions,'snap_strategy':'alternative_local' if alternative else 'nearest'}
+        if capture_route:
+            routes=[[] for _ in points]
+            for k,i in enumerate(mobile):
+                state=finals[i][3] if anchor is not None else best_arrivals[k][3]
+                routes[i]=geometry_for(i,paths[i],state,pos)
+            result['route_geometry']=routes
     if result is not None and optimize_car_snaps:
         result['zone_target_mixed']=bool(optimize_zone_target and anchor is not None)
         result['snap_strategy']='time_optimized'
@@ -990,6 +1012,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['preferred']={'latitude':preferred_pos[0],'longitude':preferred_pos[1],
                              'travel_seconds':max(ptimes),'individual_seconds':ptimes,
                              'distance_m':max(pdist),'individual_m':pdist,'snap_m':poffsets,'route_paths':ppaths}
+        if capture_route:
+            result['preferred']['route_geometry']=[geometry_for(i,segments,arrival[3],preferred_pos)
+                for i,segments,arrival in zip(mobile,ppaths,preferred_arrivals)]
         if optimize_car_snaps:
             metadata=result['preferred']
             starts=[None]*n;walk=[0.]*n;correction=[0.]*n

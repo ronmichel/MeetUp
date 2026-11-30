@@ -116,8 +116,10 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(b.extra_state_attributes,{})
         self.assertIn('*',a._unrecorded_attributes)
         c.data['mode_change_pending']=True
-        self.assertFalse(a.available)
+        self.assertTrue(a.available)
+        self.assertIsNone(a.native_value)
         self.assertEqual(a.extra_state_attributes,{})
+        self.assertFalse(b.available)
 
 
 class IntegrationGeometryTests(unittest.IsolatedAsyncioTestCase):

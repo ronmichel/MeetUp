@@ -117,11 +117,13 @@ class IndividualRoute(MeetingEntity, SensorEntity):
 
     @property
     def available(self):
-        return super().available and self.native_value is not None
+        if individual(self.result_data,'travel_modes',self.i)=='stationary':
+            return False
+        return super().available and (self.result_pending or self.native_value is not None)
 
     @property
     def extra_state_attributes(self):
-        if not self.available:
+        if not self.available or self.native_value is None:
             return {}
         features=individual(self.result_data,'route_geometry',self.i)
         if features is None:

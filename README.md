@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.43 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.44 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1629,8 +1629,8 @@ first evaluated with the ordinary routing model. If the nearest attachment
 fails, the same local snap recovery used by the nominal walking solver is tried;
 fixed zones also use their ordinary target-radius expansion and start recovery.
 Connector distances remain charged, and no water or land classification is used.
-All scenarios are evaluated, but a numerical estimate is still withheld if any
-cannot be solved on the available graph. `uncertainty_recovered_scenarios` counts
+As of 0.3.44, calculation stops at a definitive failure; a numerical estimate
+is withheld if any scenario cannot be solved on the available graph. `uncertainty_recovered_scenarios` counts
 successful fallback routes. Scenario recovery is offline; it does not initiate
 additional map downloads. Open or inconsistent map components are not assumed
 closed. Existing mixed/car sensitivity limits are unchanged.
@@ -1667,3 +1667,11 @@ entities:
   - entity: device_tracker.meetup_coordinate_source_2
     color: '#e65100'
 ```
+
+## GPS sensitivity and mode cache audit (0.3.44)
+
+Walking GPS sensitivity stops after preflight or an unrecoverable sample; all
+samples still use ordinary snap recovery before rejection. Planned sample count
+is distinct from completed and failed samples. Expanded nominal zones use their
+actual attachment radius in the reverse-search batch. Car and Taxi have separate
+mode snapshots and persisted warm map windows. No water-specific rules.

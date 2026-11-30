@@ -115,6 +115,13 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(b.available)
         self.assertEqual(b.extra_state_attributes,{})
         self.assertIn('*',a._unrecorded_attributes)
+        c.data.update(travel_modes=['car','stationary'],mixed_routing_enabled=[True,False])
+        self.assertEqual(a.extra_state_attributes['travel_mode'],'taxi')
+        self.assertEqual(a.icon,'mdi:taxi')
+        time_sensor=sensor.IndividualTime(c,e,0)
+        self.assertEqual(time_sensor.icon,'mdi:taxi')
+        self.assertEqual(time_sensor.extra_state_attributes['travel_mode'],'taxi')
+        self.assertIsNone(time_sensor.extra_state_attributes['speed_kmh'])
         c.data['mode_change_pending']=True
         self.assertTrue(a.available)
         self.assertIsNone(a.native_value)

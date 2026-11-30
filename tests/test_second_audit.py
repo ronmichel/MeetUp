@@ -53,21 +53,12 @@ class RoutingRegressions(unittest.TestCase):
         points=[(0,.002),(0,.004),(0,.006)]
         result=solve(g,points, speeds=(1.,)*len(points))
         result.update(optimal_distance_m=result['distance_m'],optimal_travel_seconds=result['travel_seconds'],optimal_latitude=result['latitude'],optimal_longitude=result['longitude'])
-        # Invalid samples must never reach Dijkstra, but other samples
-        # are evaluated independently so a single invalid one cannot hide
-        # recoverable attachments or other failures.
-        from tile_test.routing import nearest
-        def valid_solve(graph, positions, max_snap, **kw):
-            for p in positions:
-                self.assertLessEqual(nearest(graph,p,max_distance=max_snap)[2],max_snap)
-            return solve(graph,positions,max_snap,**kw)
-        with patch.object(uncertainty,'solve',side_effect=valid_solve) as searches:
+        with patch.object(uncertainty,'solve',side_effect=AssertionError('unexpected Dijkstra')):
             out=uncertainty.estimate(g,coverage_for_bbox((-.1,-.1,.1,.1)),points,[1,1,200],result,(1.,)*3,50)
         self.assertEqual(out['uncertainty_status'],'incomplete_scenarios')
         self.assertGreater(out['uncertainty_failed_scenarios'],0)
-        self.assertGreater(out['uncertainty_scenarios'],0)
-        self.assertEqual(out['uncertainty_scenarios']+out['uncertainty_failed_scenarios'],56)
-        self.assertEqual(searches.call_count,out['uncertainty_scenarios'])
+        self.assertEqual(out['uncertainty_scenarios'],0)
+        self.assertEqual(out['uncertainty_scenarios_planned'],56)
         self.assertIsNone(out['time_uncertainty_seconds'])
 
     def test_disk_stats_match_compressed_file_size(self):
@@ -156,10 +147,11 @@ class CacheRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_diagnostics_numeric_settings_only(self):
         from tile_test.diagnostics import async_get_config_entry_diagnostics
         private={'person_count':3,'endpoint':'https://secret.invalid','tracker_1':'person.secret','daily_requests':12,'speed_1':5.,'name':'secret'}
-        entry=types.SimpleNamespace(runtime_data=types.SimpleNamespace(data={'fetch_failures':3,'bound_scope':'osm_snapshot_model'},settings=private))
+        entry=types.SimpleNamespace(runtime_data=types.SimpleNamespace(data={'fetch_failures':3,'bound_scope':'osm_snapshot_model','uncertainty_recovered_scenarios':2},settings=private))
         out=await async_get_config_entry_diagnostics(None,entry)
         self.assertEqual(out['settings'],{'person_count':3,'daily_requests':12,'speed_1':5.})
         self.assertEqual(out['status']['fetch_failures'],3)
+        self.assertEqual(out['status']['uncertainty_recovered_scenarios'],2)
         self.assertNotIn('secret',json.dumps(out))
 
 

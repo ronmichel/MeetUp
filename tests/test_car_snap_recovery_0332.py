@@ -130,6 +130,48 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((r['latitude'],r['longitude']),target)
             self.assertEqual(len(c.calls),1)
 
+    async def test_pending_walking_recovery_does_not_block_expanded_zone(self):
+        import tempfile,time
+        from unittest.mock import patch
+        from test_mode_switches import init_modes
+        import test_tiles as fixtures
+        from test_local_snap_recovery import KEY,xy
+        a,b,walker,target=xy(-300),xy(300),xy(-100),xy(300,210)
+        data=raw([a,b],[((1,2),{'maxspeed':'36'})])
+        for success in (True,False):
+            with self.subTest(success=success), tempfile.TemporaryDirectory() as td:
+                c,mod=fixtures.CoordinatorTests().make(td,limit=1000)
+                init_modes(c,3)
+                c.trackers=['person.driver','person.walker','zone.target']
+                c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],tracker_3=c.trackers[2])
+                c.gps_accuracy=[5.,5.,0.]
+                c.set_travel_mode(0,'taxi')
+                c.set_mode(2,'stationary',True)
+                await c.activate({KEY:fixtures.record(KEY,data['elements'],when=time.time())})
+                actual=mod.solve_profiles
+                domains=[]
+                frontier=(KEY[0],KEY[1]+1)
+                def staged(**kwargs):
+                    domain=kwargs['snap_radii'];domains.append(domain)
+                    # Stage 2 has failed but an open walking component can
+                    # still become usable with an expanded zone attachment.
+                    if domain[2]==100. or not success:
+                        return None,{'skip_reason':'no_route'}
+                    return actual(**kwargs)
+                with patch.object(mod,'solve_profiles',side_effect=staged), \
+                     patch.object(mod,'walking_start_recovery',return_value=({},True,(frontier,))):
+                    result,_=await c.run_mixed_solver([a,walker,target])
+                self.assertEqual([d[2] for d in domains],[100.,500.])
+                if success:
+                    self.assertIsNotNone(result)
+                    self.assertTrue(result['snap_recovery_expanded'])
+                    self.assertFalse(c._fixed_progress.get('walking_snap_network_pending',False))
+                    self.assertEqual(result['snap_domain_m'][2],500.)
+                else:
+                    self.assertIsNone(result)
+                    self.assertTrue(c._fixed_progress['walking_snap_network_pending'])
+                    self.assertIn(frontier,c._fixed_progress['gps_snap_frontier_keys'])
+
     async def test_zone_only_expansion_does_not_imply_gps_uncertainty(self):
         import tempfile
         from test_mode_switches import init_modes
@@ -306,6 +348,28 @@ class WalkingZoneAttachmentTests(unittest.TestCase):
             self.assertEqual(result is None,ref is None)
             if result: self.assertAlmostEqual(result['travel_seconds'],ref['travel_seconds'],places=6)
 
+
+    def test_expanded_zone_sensitivity_uses_one_batch(self):
+        from tile_test.routing import solve_zone
+        from tile_test.uncertainty import estimate
+        from tile_test import uncertainty
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        a=BASE;b=east(a,1000);target=north(b,210)
+        graph=profiles(raw([a,b],[((1,2),{})]))['walking'].graph
+        speeds=(1.,0.)
+        selected=solve_zone(graph,[a,target],speeds,100.,500.)
+        selected.update(optimal_latitude=target[0],optimal_longitude=target[1],optimal_travel_seconds=selected['travel_seconds'])
+        coverage=SimpleNamespace(contains=lambda p:True,clearance=lambda p:math.inf)
+        with patch.object(uncertainty,'solve_zone',wraps=solve_zone) as solves:
+            result=estimate(graph,coverage,[a,target],[5.,0.],selected,speeds,100.,zone_recovery_radius=500.)
+            self.assertEqual(solves.call_count,1)
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertEqual(result['uncertainty_scenarios'],32)
+        self.assertEqual(result['uncertainty_recovered_scenarios'],0)
+        with patch.object(uncertainty,'solve_zone',side_effect=AssertionError('invalid mobile preflight')):
+            bad=estimate(graph,coverage,[a,target],[200.,0.],selected,speeds,100.)
+        self.assertEqual(bad['uncertainty_status'],'incomplete_scenarios')
 
     def test_zone_sensitivity_matches_independent_route_solves(self):
         from tile_test.routing import solve_zone

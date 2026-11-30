@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 from homeassistant.helpers import config_validation as cv
 from .const import PLATFORMS, DOMAIN
-from .slots import sync_slot_registry
+from .slots import sync_slot_registry,restore_slot_preferences
 from .coordinator import MeetingCoordinator
 from .tile_grid import CACHE_SCHEMA
 
@@ -43,6 +43,7 @@ async def async_setup_entry(hass, entry):
     coordinator = MeetingCoordinator(hass, entry)
     entry.runtime_data = coordinator
     try:
+        restore_slot_preferences(coordinator,entry)
         sync_slot_registry(hass,entry,coordinator.person_count)
         _DETAIL.debug('SETUP forwarding platforms: %r', PLATFORMS)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

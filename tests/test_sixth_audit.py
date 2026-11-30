@@ -164,8 +164,8 @@ class DefensiveAndPublicationTests(unittest.TestCase):
         valid={'person_count':3,'tracker_1':'person.a','tracker_2':'person.b','tracker_3':'person.c','endpoint':'https://example.org/api'}
         for invalid in ('device_tracker.','person.','person.a.b','person. ', 'person.a-b'):
             self.assertEqual(flow.validate({**valid,'tracker_1':invalid}),{'base':'invalid_tracker'})
-        for bad in (None, 123, ['bad'], 'bad'):
-            self.assertEqual(flow.flatten({**valid,'expert':bad}),valid)
-        self.assertEqual(flow.flatten({'expert':{'max_area':123,'name':'ignored'}}),
-                         {'max_area':123,'pbf_path':'','pbf_index_dir':'','overpass_fallbacks':'auto','traffic_api_key':''})
+        for bad in (None,123,['bad'],'bad',{'max_area':123}):
+            self.assertEqual(flow.validate(flow.flatten({**valid,'expert':bad})),{'base':'invalid_person_count'})
+        self.assertEqual(flow.flatten({'max_area':123,'name':' ignored '}),
+                         {'name':'ignored','max_area':123,'pbf_path':'','pbf_index_dir':'','overpass_fallbacks':'auto','traffic_api_key':''})
         self.assertIn('*',sensor.MeetingEntity._unrecorded_attributes)

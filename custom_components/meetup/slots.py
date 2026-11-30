@@ -1,5 +1,5 @@
 """Four permanent entity slots; active routing still has 2–4 sources."""
-from .const import DOMAIN,MAX_PERSONS,DEFAULT_SPEED,entry_settings
+from .const import DOMAIN,MAX_PERSONS
 
 # Unique-id prefixes, not mutable entity IDs. The departure timestamp
 # remains optional independently of slot activation.
@@ -55,3 +55,18 @@ def sync_slot_registry(hass,entry,count):
                 registry.async_update_entity(item.entity_id,disabled_by=None)
             if marked:
                 registry.async_update_entity_options(item.entity_id,DOMAIN,None)
+
+
+def restore_slot_preferences(coordinator,entry):
+    """Apply saved preferences before any platform is registered.
+
+    A user may disable the corresponding select or switch independently;
+    that must not alter the routing mode on restart.
+    """
+    for i in range(coordinator.person_count):
+        mode=preference(entry,f'mode_{i+1}')
+        traffic=preference(entry,f'traffic_{i+1}')
+        if mode in ('stationary','walking','car','taxi'):
+            coordinator.set_travel_mode(i,mode,restore=True)
+        if type(traffic) is bool:
+            coordinator.set_traffic(i,traffic,restore=True)

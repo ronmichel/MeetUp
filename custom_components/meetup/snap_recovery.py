@@ -217,12 +217,8 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
             options[i]=(o,);continue
         if coverage.clearance(points[i])<=max_snap+SAFETY_M:
             return {},True,components.frontier(open_labels,candidates)
-        if not distinct and serves(label):
+        if not distinct and serves(label) and components.bidirectional[label]:
             options[i]=(o,);continue
-        if serves(label,possible_shared_nodes):
-            # Nearest closed walking island may still be reachable by car
-            # once an open car component is joined.
-            return {},True,tuple(sorted(set(car_frontier)|set(components.frontier(open_labels,candidates))))
         alternatives=radius_snaps(graph,points[i],max_snap,directed_endpoints=True)
         options[i]=(o,*(c for c in alternatives if c!=o))
         for c in options[i]:components.label(c)
@@ -231,14 +227,39 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     common=set.intersection(*(set(components.label(c) for c in opts) for opts in options.values()))
     feasible=[]
     optimistic_car=[]
-    for label in common:
+    def score_for(selected):
+        return (sum(selected[i]!=original[i] for i in indices),
+                fsum(selected[i][2] for i in indices),
+                max(selected[i][2] for i in indices),tuple((i,selected[i]) for i in indices))
+    directed={label for label in common if not components.bidirectional[label] and serves(label,possible_shared_nodes)}
+    for label in common-directed:
         if not serves(label,possible_shared_nodes):continue
         selected={i:next(c for c in opts if components.label(c)==label) for i,opts in options.items()}
-        score=(sum(selected[i]!=original[i] for i in indices),
-               fsum(selected[i][2] for i in indices),
-               max(selected[i][2] for i in indices),tuple((i,selected[i]) for i in indices))
+        score=score_for(selected)
         if serves(label):feasible.append((score,selected))
         else:optimistic_car.append(score)
+    if directed:
+        # A shared weak component is insufficient on one-way footpaths.
+        # Split candidate positions once, reuse the ranked directed
+        # reachability traversal and consider only actual common car stops.
+        flat=[(i,c) for i,opts in options.items() for c in opts if components.label(c) in directed]
+        view,starts,_=snap(graph,[points[i] for i,c in flat],max_snap,False,choices=tuple(c for i,c in flat))
+        by_source={i:[] for i in indices}
+        for (i,c),node in zip(flat,starts):by_source[i].append((c,node))
+        reachable={i:reachability_labels(view,[node for c,node in by_source[i]],cancel=cancel) for i in indices}
+        smallest=min(reachable.values(),key=len)
+        seen=set()
+        for iteration,node in enumerate(smallest):
+            if iteration&255==0:check_cancelled(cancel)
+            if node not in possible_shared_nodes or not all(node in reachable[i] for i in indices):continue
+            ranks=tuple(reachable[i][node] for i in indices)
+            actual=node in shared_nodes
+            if (ranks,actual) in seen:continue
+            seen.add((ranks,actual))
+            selected={i:by_source[i][rank][0] for i,rank in zip(indices,ranks)}
+            score=score_for(selected)
+            if actual:feasible.append((score,selected))
+            else:optimistic_car.append(score)
     # Optimistically merge all open candidate components and allow a
     # future shared stop there. If this could select a geographically
     # preferable assignment, expand those boundaries before committing.
@@ -264,7 +285,7 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     return {i:c for i,c in selected.items() if c!=original[i]},False,()
 
 
-def reachability_labels(view, options):
+def reachability_labels(view, options, *, cancel=None):
     """Best-ranked snap able to reach each vertex, in directed graph order.
 
     Visit each vertex/arc at most once per source: an already reached node's
@@ -273,12 +294,15 @@ def reachability_labels(view, options):
     """
     labels = {}
     adj = view.adjacency
+    iterations=0
     for rank, start in enumerate(options):
         if start in labels:
             continue
         labels[start] = rank
         pending = [start]
         while pending:
+            iterations+=1
+            if iterations&255==0:check_cancelled(cancel)
             u = pending.pop()
             for v,_ in adj.get(u, ()):
                 if v not in labels:

@@ -85,9 +85,16 @@ async def _reload(hass, entry):
 
 async def async_unload_entry(hass, entry):
     _LOGGER.debug('UNLOAD begin: entry=%s', entry.entry_id)
-    result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    coordinator=getattr(entry,'runtime_data',None)
+    controller=getattr(coordinator,'slot_configuration',None)
+    if controller is not None:controller.close()
+    try:
+        result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    except BaseException:
+        if controller is not None:controller.resume()
+        raise
+    if not result and controller is not None:controller.resume()
     if result:
-        coordinator=getattr(entry,'runtime_data',None)
         if coordinator is not None and hasattr(coordinator,'async_stop_sources'): await coordinator.async_stop_sources()
         disk=getattr(coordinator,'prepared_disk',None)
         if disk is not None:

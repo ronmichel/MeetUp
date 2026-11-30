@@ -42,6 +42,15 @@ def pending_slot_data(coordinator):
     return controller.pending_data()
 
 
+def slot_controls_current(coordinator,index):
+    """Do not edit/mirror an obsolete active source during a draft change."""
+    controller=getattr(coordinator,'slot_configuration',None)
+    if controller is None:return True
+    entry=controller.entry
+    return (index<desired_count(entry) and
+            preference(entry,f'tracker_{index+1}','')==slot_source(coordinator,index))
+
+
 def notify_slot_edit(coordinator):
     controller=getattr(coordinator,'slot_configuration',None)
     if controller is not None:controller.changed()
@@ -157,9 +166,17 @@ class SlotConfiguration:
         self.closed=True
         self._cancel_timer()
 
+    def resume(self):
+        """Resume staging if Home Assistant could not unload the platforms."""
+        if not self.closed:return
+        self.closed=False
+        self.signature=None
+        self.changed()
+
     def changed(self):
         """Synchronous staging; called both by controls and the options listener."""
-        if self.closed:return False
+        # Ignore option callbacks from an unloading/obsolete coordinator.
+        if self.closed:return True
         desired=desired_count(self.entry)
         trackers=tuple(configured_trackers(desired_settings(self.entry)))
         sig=(desired,trackers)

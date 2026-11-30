@@ -5,7 +5,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DEFAULT_PERSONS,DEFAULT_SPEED,MIN_PERSONS,MAX_PERSONS,entry_settings,is_zone_source
 from .entity import MeetingEntity,source_name
 from .config_flow import excluded_trackers,validate_sources
-from .slots import slot_active,slot_source,preference,desired_count,desired_settings,notify_slot_edit
+from .slots import slot_active,slot_source,preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
 
 
 async def async_setup_entry(hass,entry,async_add_entities):
@@ -93,6 +93,7 @@ class WalkingSpeed(ConfigNumber):
     def available(self):
         return (slot_active(self.coordinator,self.i)
                 and self.i<desired_count(self._entry)
+                and slot_controls_current(self.coordinator,self.i)
                 and not is_zone_source(slot_source(self.coordinator,self.i)))
 
     @property

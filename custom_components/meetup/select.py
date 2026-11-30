@@ -6,7 +6,7 @@ from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
 from .const import DEFAULT_SPEED, MAX_PERSONS, entry_settings, is_zone_source, configured_trackers
-from .slots import slot_active,slot_source,preference,persist_preference,desired_count,desired_settings,notify_slot_edit
+from .slots import slot_active,slot_source,preference,persist_preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
 from .config_flow import excluded_trackers, validate_sources
 from .sensor import source_name
 
@@ -119,7 +119,7 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
 
     @property
     def available(self):
-        return bool(slot_source(self.coordinator,self.i))
+        return slot_controls_current(self.coordinator,self.i) and bool(slot_source(self.coordinator,self.i))
 
     @property
     def options(self):

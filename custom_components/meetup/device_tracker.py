@@ -4,7 +4,7 @@ from homeassistant.components.device_tracker import TrackerEntity, SourceType
 from homeassistant.core import callback
 from .entity import MeetingEntity, source_name
 from .const import MAX_PERSONS
-from .slots import slot_source
+from .slots import slot_source,slot_controls_current
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
 
     @property
     def source_entity(self):
-        return slot_source(self.coordinator,self.i)
+        return slot_source(self.coordinator,self.i) if slot_controls_current(self.coordinator,self.i) else ''
 
     def _source_state(self):
         hass=getattr(self.coordinator,'hass',None)
@@ -127,6 +127,10 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
 
     @callback
     def _sync_source(self):
+        self._handle_coordinator_update()
+
+    @callback
+    def _handle_coordinator_update(self):
         source=self.source_entity
         if source!=self._watched_source:
             self._unbind_source()
@@ -134,7 +138,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
             if source:
                 from homeassistant.helpers.event import async_track_state_change_event
                 self._unsubscribe_source=async_track_state_change_event(self.hass,[source],self._source_changed)
-        self._handle_coordinator_update()
+        super()._handle_coordinator_update()
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

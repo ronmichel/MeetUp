@@ -254,6 +254,36 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(registry.call_count,2)
             hass.config_entries.async_schedule_reload.assert_called_once_with('stage')
 
+    async def test_unload_suspends_timer_and_failed_unload_resumes(self):
+        flow,_,_=load_ui()
+        controller,hass,entry,c=self.make_controller()
+        with patch('tile_test.slots.sync_source_controls'), \
+             patch('tile_test.slots.sync_slot_registry') as registry, \
+             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+             patch.object(flow,'excluded_trackers',return_value=[]):
+            entry.options={'desired_person_count':3,'tracker_3':'person.c'}
+            controller.changed()
+            timer=controller.timer
+            controller.close()
+            timer.cancel.assert_called_once()
+            self.assertTrue(controller.changed())
+            controller.commit()
+            registry.assert_not_called()
+            controller.resume()
+            self.assertFalse(controller.closed)
+            self.assertIsNotNone(controller.timer)
+            self.assertEqual(hass.loop.call_later.call_count,2)
+
+    async def test_staged_replacement_disables_old_slot_controls(self):
+        from tile_test.slots import slot_controls_current
+        controller,hass,entry,c=self.make_controller()
+        self.assertTrue(slot_controls_current(c,0))
+        entry.options={'desired_person_count':4,'tracker_1':'zone.destination'}
+        self.assertFalse(slot_controls_current(c,0))
+        self.assertTrue(slot_controls_current(c,1))
+        entry.options={'desired_person_count':2,'tracker_1':'person.a'}
+        self.assertTrue(slot_controls_current(c,0))
+
     async def test_pending_refresh_does_not_run_routing(self):
         from unittest.mock import AsyncMock
         from test_mode_switches import init_modes

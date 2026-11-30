@@ -65,7 +65,9 @@ class CountAndSpeed(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(configured_speeds(c.settings),(6.5,5.))
                 with self.assertRaises(mod.HomeAssistantError):await speeds[2].async_set_native_value(6.)
                 await count.async_set_native_value(4)
-                expanded=entry_settings(entry.data,entry.options)
+                self.assertEqual(entry.options['desired_person_count'],4)
+                self.assertEqual(entry_settings(entry.data,entry.options)['person_count'],2)
+                expanded=mod.desired_settings(entry)
                 self.assertFalse(c.request_source_settings(expanded))
                 self.assertEqual(configured_trackers(expanded),['person.a','person.b','person.c',''])
                 self.assertEqual(configured_speeds(expanded),(6.5,5.,8.5,5.))
@@ -77,7 +79,7 @@ class CountAndSpeed(unittest.IsolatedAsyncioTestCase):
                 # A formerly inactive source has been reassigned to slot 2.
                 entry.options={**entry.options,'tracker_2':'person.c'}
                 await count.async_set_native_value(3)
-                self.assertEqual(configured_trackers(entry_settings(entry.data,entry.options)),['person.a','person.c',''])
+                self.assertEqual(configured_trackers(mod.desired_settings(entry)),['person.a','person.c',''])
                 self.assertEqual(entry.options['speed_3'],8.5)
 
     async def test_zone_speed_is_fixed_but_mobile_preference_is_not_lost(self):
@@ -103,7 +105,7 @@ class RegistryLifecycle(unittest.TestCase):
         records=[]
         for i in range(1,5):
             for prefix in SLOT_KEYS:
-                disabled='integration' if i>2 or prefix=='departure' else None
+                disabled='integration' if (i>2 and prefix!='source') or prefix=='departure' else None
                 if i==2 and prefix=='route':disabled='user'
                 records.append(types.SimpleNamespace(unique_id=f'e_{prefix}_{i}',entity_id=f'sensor.test_{prefix}_{i}',
                              platform='meetup',disabled_by=disabled,options={}))
@@ -125,7 +127,7 @@ class RegistryLifecycle(unittest.TestCase):
             self.assertEqual(by_id['sensor.test_route_2'].disabled_by,'user')
             by_id['sensor.test_departure_3'].disabled_by=None
             sync_slot_registry(None,entry,2)
-            self.assertTrue(all(r.disabled_by=='integration' for r in records if r.unique_id.endswith(('_3','_4'))))
+            self.assertTrue(all(r.disabled_by=='integration' for r in records if r.unique_id.endswith(('_3','_4')) and '_source_' not in r.unique_id))
             self.assertTrue(by_id['sensor.test_departure_3'].options['meetup']['slot_was_enabled'])
             sync_slot_registry(None,entry,4)
             self.assertIsNone(by_id['sensor.test_departure_3'].disabled_by)

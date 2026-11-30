@@ -152,7 +152,8 @@
           "traffic_optimality_unproven": "Verkehrsroute modelliert – Optimalität noch nicht nachgewiesen",
           "traffic_model_estimate": "Verkehrsschätzung – reales Optimum nicht bestätigt",
           "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz",
-          "optimization_not_certified": "Optimalität nicht nachgewiesen"
+          "optimization_not_certified": "Optimalität nicht nachgewiesen",
+          "waiting_for_sources": "Koordinatenquellen auswählen"
         }
       },
       "meeting_timestamp": {

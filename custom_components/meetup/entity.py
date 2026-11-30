@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo, DeviceEntryType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, ATTRIBUTION, VERSION
-from .slots import slot_active,slot_source
+from .slots import slot_active,slot_source,pending_slot_data
 
 _LOGGER = logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
@@ -66,12 +66,12 @@ class MeetingEntity(CoordinatorEntity):
 
     @property
     def result_data(self):
-        return self.coordinator.data or {}
+        return pending_slot_data(self.coordinator) or self.coordinator.data or {}
 
     @property
     def result_pending(self):
         data = self.result_data
-        return bool(data.get('mode_change_pending') or data.get('traffic_result_hidden'))
+        return bool(data.get('mode_change_pending') or data.get('traffic_result_hidden') or data.get('slot_configuration_pending'))
 
     @property
     def available(self):

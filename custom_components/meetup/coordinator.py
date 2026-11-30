@@ -2417,6 +2417,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         async with self._maintenance_lock:
             if getattr(self,'_sources_stopped',False):
                 raise asyncio.CancelledError
+            from .slots import pending_slot_data
+            pending=pending_slot_data(self)
+            if pending is not None:return pending
             self.apply_source_settings()
             self._search_cancel=Event()
             # Freeze the modes for every awaited step of this calculation.
@@ -2437,7 +2440,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._schedule_snapshot = None
                 self.uncertainty_key = self.uncertainty_result = None
             try:
-                return await self._refresh_locked()
+                result=await self._refresh_locked()
+                return pending_slot_data(self) or result
             finally:
                 self._mode_snapshot = None
                 self._mode_generation_snapshot = None

@@ -9,7 +9,8 @@ from .route_geometry import collection
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .entity import MeetingEntity, source_name
-from .const import DETAILS, STATUSES, DEPARTURE_STATUSES
+from .const import DETAILS, STATUSES, DEPARTURE_STATUSES, MAX_PERSONS
+from .slots import slot_source
 
 _LOGGER = logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
@@ -29,12 +30,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
     _DETAIL.debug('PLATFORM sensor setup: entry=%s', entry.entry_id)
     c = entry.runtime_data
     async_add_entities([MeetingTime(c, entry), MeetingStatus(c, entry), MeetingUncertainty(c, entry),
-                        *[IndividualTime(c, entry, i) for i in range(len(c.trackers))],
-                        *[IndividualRoute(c, entry, i) for i in range(len(c.trackers))],
-                        *[DepartureStatus(c, entry, i) for i in range(len(c.trackers))],
-                        *[DepartureDelay(c, entry, i) for i in range(len(c.trackers))],
+                        *[IndividualTime(c, entry, i) for i in range(MAX_PERSONS)],
+                        *[IndividualRoute(c, entry, i) for i in range(MAX_PERSONS)],
+                        *[DepartureStatus(c, entry, i) for i in range(MAX_PERSONS)],
+                        *[DepartureDelay(c, entry, i) for i in range(MAX_PERSONS)],
                         MeetingTimestamp(c, entry),
-                        *[DepartureTimestamp(c, entry, i) for i in range(len(c.trackers))]])
+                        *[DepartureTimestamp(c, entry, i) for i in range(MAX_PERSONS)]])
 
 
 def rounded_seconds(value):
@@ -86,7 +87,7 @@ class IndividualTime(MeetingEntity, SensorEntity):
     def extra_state_attributes(self):
         # Configuration metadata only; geometry is on IndividualRoute.
         mode=display_mode(self.result_data,self.i)
-        out={'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
+        out={'source_tracker': slot_source(self.coordinator,self.i) or None,
              'speed_kmh': None if mode in ('car','taxi') else individual(self.result_data, 'speeds_kmh', self.i)}
         if mode is not None: out['travel_mode']=mode
         return out
@@ -296,5 +297,5 @@ class DepartureTimestamp(ScheduleTimestamp):
     @property
     def extra_state_attributes(self):
         return {'schedule_kind': 'departure',
-                'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
+                'source_tracker': slot_source(self.coordinator,self.i) or None,
                 'stationary': individual(self.result_data, 'speeds_kmh', self.i) == 0}

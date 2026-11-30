@@ -121,9 +121,9 @@ class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
         for n in (2,3,4):
             _, entities, sensor = await self.entities(n)
             optional = [e for e in entities if getattr(e,'_attr_entity_registry_enabled_default',True) is False]
-            self.assertEqual(len(entities),5+6*n)
-            self.assertEqual(len(optional),1+n)
-            self.assertTrue(all(isinstance(e,sensor.ScheduleTimestamp) for e in optional))
+            self.assertEqual(len(entities),29)
+            self.assertEqual(len(optional),5+5*(4-n))
+            self.assertTrue(all(isinstance(e,sensor.ScheduleTimestamp) or e.i>=n for e in optional))
             self.assertEqual(len(entities)-len(optional),4+5*n)
             self.assertTrue(all('*' in e._unrecorded_attributes for e in entities))
 
@@ -161,7 +161,7 @@ class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_subsecond_duration_noise_and_diagnostics_only(self):
         c, entities, sensor = await self.entities(2)
         mod=fixtures.get_coordinator()
-        active=[e for e in entities if isinstance(e,(sensor.MeetingTime,sensor.IndividualTime,sensor.DepartureStatus,sensor.DepartureDelay))]
+        active=[e for e in entities if isinstance(e,(sensor.MeetingTime,sensor.IndividualTime,sensor.DepartureStatus,sensor.DepartureDelay)) and getattr(e,'i',-1)<2]
         c.data=mod.publication_data(mod.add_schedule(route([8.057,8.057]),NOW))
         writes=[]
         with patch.object(sensor.MeetingEntity.__mro__[1], '_handle_coordinator_update', lambda e:writes.append(e), create=True):
@@ -178,8 +178,8 @@ class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
         c, entities, sensor = await self.entities(2)
         mod=fixtures.get_coordinator()
         c.data=mod.publication_data(mod.add_schedule(route([0,8],[0,5]),NOW))
-        status=[e for e in entities if isinstance(e,sensor.DepartureStatus)]
-        delay=[e for e in entities if isinstance(e,sensor.DepartureDelay)]
+        status=[e for e in entities if isinstance(e,sensor.DepartureStatus) and e.i<2]
+        delay=[e for e in entities if isinstance(e,sensor.DepartureDelay) and e.i<2]
         self.assertEqual([e.native_value for e in status],['stationary','leave_now'])
         self.assertEqual([e.native_value for e in delay],[None,0])
         self.assertTrue(all(e.available for e in status))

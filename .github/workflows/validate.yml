@@ -196,7 +196,7 @@ jobs:
           exit "$status"
 
   release:
-    name: Publish validated v0.3.44
+    name: Publish validated v0.4.0
     needs: [tests, hassfest, hacs, secrets]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -209,7 +209,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish tested v0.3.44 once
+      - name: Publish tested v0.4.0 once
         id: create_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -217,7 +217,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(python -c 'import json; print(json.load(open("custom_components/meetup/manifest.json"))["version"])')"
-          if [[ "$version" != "0.3.44" ]]; then
+          if [[ "$version" != "0.4.0" ]]; then
             echo "This one-time release job does not publish later versions."
             exit 0
           fi
@@ -231,7 +231,7 @@ jobs:
             echo "Release already exists."
             exit 0
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.3.44.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MeetUp $tag" --notes-file RELEASE_NOTES_0.4.0.md
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   attach-bundle:

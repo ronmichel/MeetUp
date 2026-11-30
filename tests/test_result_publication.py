@@ -44,6 +44,9 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.data['mode_change_pending'])
             self.assertNotIn('individual_seconds',c.data)
             for e in entities:
+                if getattr(e,'i',-1)>=2:
+                    self.assertFalse(e.available)
+                    continue
                 if isinstance(e,CoordinateTracker):
                     self.assertTrue(e.available)
                     self.assertEqual((e.latitude,e.longitude),[BASE,east(200)][e.i])
@@ -59,7 +62,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(notifications),2)
             self.assertEqual(c.data['traffic_enabled'],[True,False])
             c.set_mode(0,'stationary',True)
-            delay=[e for e in entities if isinstance(e,sensor.DepartureDelay)]
+            delay=[e for e in entities if isinstance(e,sensor.DepartureDelay) and e.i<2]
             self.assertEqual([e.available for e in delay],[False,True])
             self.assertEqual([e.native_value for e in delay],[None,None])
             self.assertEqual(c.data['traffic_enabled'],[False,False])
@@ -96,6 +99,9 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('travel_seconds',raw);self.assertNotIn('travel_seconds',c.data)
                 self.assertNotIn('latitude',c.data);self.assertNotIn('meeting_timestamp',c.data)
                 for e in entities:
+                    if getattr(e,'i',-1)>=2:
+                        self.assertFalse(e.available)
+                        continue
                     if isinstance(e,CoordinateTracker):
                         self.assertFalse(e.available)  # no source state in this fixture
                         self.assertIsNone(e.latitude)

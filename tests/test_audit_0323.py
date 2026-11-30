@@ -68,25 +68,25 @@ class RetryGuards(unittest.IsolatedAsyncioTestCase):
 class FallbackSettings(unittest.TestCase):
     def test_missing_preserves_default_or_existing_and_off_is_explicit(self):
         flow,_,_=load_ui()
-        self.assertEqual(flow.flatten({'expert':{}})['overpass_fallbacks'],'auto')
-        self.assertEqual(flow.flatten({'expert':{}},previous={'overpass_fallbacks':''})['overpass_fallbacks'],'')
-        self.assertEqual(flow.flatten({'expert':{}},previous={'overpass_fallbacks':'https://example.invalid/api'})['overpass_fallbacks'],'https://example.invalid/api')
-        self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':'off'}},previous={'overpass_fallbacks':'auto'})['overpass_fallbacks'],'')
-        self.assertEqual(flow.flatten({'expert':{'overpass_fallbacks':''}})['overpass_fallbacks'],'')
+        self.assertEqual(flow.flatten({})['overpass_fallbacks'],'auto')
+        self.assertEqual(flow.flatten({},previous={'overpass_fallbacks':''})['overpass_fallbacks'],'')
+        self.assertEqual(flow.flatten({},previous={'overpass_fallbacks':'https://example.invalid/api'})['overpass_fallbacks'],'https://example.invalid/api')
+        self.assertEqual(flow.flatten({'overpass_fallbacks':'off'},previous={'overpass_fallbacks':'auto'})['overpass_fallbacks'],'')
+        self.assertEqual(flow.flatten({'overpass_fallbacks':''})['overpass_fallbacks'],'')
         self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{'base':'all_zone_sources'})
 
-    def test_expert_omissions_and_explicit_clears(self):
+    def test_flat_form_omissions_and_explicit_clears(self):
         flow,_,_=load_ui()
         prior={'pbf_path':'maps/test.pbf','pbf_index_dir':'maps/index','traffic_api_key':'example-key','overpass_fallbacks':'https://example.invalid/api'}
-        for payload in ({'interval':30},{'interval':30,'expert':{}},{'expert':{'daily_requests':12}}):
+        for payload in ({'interval':30},{},{'daily_requests':12}):
             values=flow.flatten(payload,previous=prior)
             self.assertEqual({key:values[key] for key in prior},prior)
         for clear in ('','!clear'):
             for key in ('pbf_path','pbf_index_dir','traffic_api_key'):
-                values=flow.flatten({'expert':{key:clear}},previous=prior)
+                values=flow.flatten({key:clear},previous=prior)
                 self.assertEqual({k:values[k] for k in prior},{**prior,key:''})
         for value,expected in ((' OFF ',''),('Off',''),('AUTO','auto'),('', '')):
-            values=flow.flatten({'expert':{'overpass_fallbacks':value}},previous=prior)
+            values=flow.flatten({'overpass_fallbacks':value},previous=prior)
             self.assertEqual(values['overpass_fallbacks'],expected)
 
 

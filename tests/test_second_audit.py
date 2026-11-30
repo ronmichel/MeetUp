@@ -198,7 +198,7 @@ class UIRegressions(unittest.TestCase):
         flow,_,_=load_ui()
         data=flow.flatten({'person_count':3,'name':'  Treffen  ','endpoint':' https://example.org/api ',
                            'tracker_1':'person.a','tracker_2':'device_tracker.b','tracker_3':'person.c',
-                           'expert':{'daily_requests':23.0}})
+                           'daily_requests':23.0})
         self.assertEqual(flow.validate(data),{})
         self.assertEqual(data['name'],'Treffen'); self.assertEqual(data['daily_requests'],23)
         self.assertIs(type(data['daily_requests']),int); self.assertNotIn('expert',data)

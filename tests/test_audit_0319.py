@@ -95,7 +95,8 @@ class CoordinatorHardening(unittest.IsolatedAsyncioTestCase):
             owner=shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='other')
             shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='failed')
             entry=SimpleNamespace(entry_id='failed',title='fixture')
-            with patch.object(integration,'MeetingCoordinator',return_value=SimpleNamespace(traffic_client=owner)):
+            with patch.object(integration,'MeetingCoordinator',return_value=SimpleNamespace(traffic_client=owner,person_count=2)), \
+                 patch.object(integration,'sync_slot_registry'),patch.object(integration,'restore_slot_preferences'):
                 with self.assertRaises(type(error)): await integration.async_setup_entry(hass,entry)
             self.assertEqual(set(owner.registrations),{'other'})
             release_client(hass,owner,'other')

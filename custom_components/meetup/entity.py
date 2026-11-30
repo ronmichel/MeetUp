@@ -8,6 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo, DeviceEntryType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, ATTRIBUTION, VERSION
+from .slots import slot_active,slot_source
 
 _LOGGER = logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
@@ -15,7 +16,7 @@ _DETAIL=DetailLogger(__name__)
 
 def source_name(coordinator, index):
     """Prefer the HA friendly name, even if a tracker has no GPS fix yet."""
-    entity_id = getattr(coordinator,'requested_trackers',lambda:coordinator.trackers)()[index]
+    entity_id = slot_source(coordinator,index)
     if not entity_id: return str(index+1)
     hass = getattr(coordinator, 'hass', None)
     if hass is not None:
@@ -48,6 +49,8 @@ class MeetingEntity(CoordinatorEntity):
 
     def __init__(self, coordinator, entry, key, *, entity_domain=None, object_id=None):
         super().__init__(coordinator)
+        if hasattr(self,'i') and not slot_active(coordinator,self.i):
+            self._attr_entity_registry_enabled_default=False
         self._attr_unique_id = f'{entry.entry_id}_{key}'
         # HA treats a pre-registration entity_id as a suggestion. The
         # registry remains authoritative for existing entries and resolves
@@ -73,7 +76,7 @@ class MeetingEntity(CoordinatorEntity):
     @property
     def available(self):
         # HA represents a None native value on an available entity as unknown.
-        return self.result_pending or super().available
+        return (not hasattr(self,'i') or slot_active(self.coordinator,self.i)) and (self.result_pending or super().available)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

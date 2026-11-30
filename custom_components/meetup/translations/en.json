@@ -3,54 +3,36 @@
     "step": {
       "user": {
         "title": "MeetUp",
-        "description": "The number of sources is fixed. Select persons, trackers and zones later using the source entities.",
+        "description": "MeetUp starts with two coordinate sources. Set the count, sources, travel modes and walking speeds using the entities.",
         "data": {
           "name": "Name",
-          "person_count": "Number of coordinate sources"
-        }
-      },
-      "settings": {
-        "title": "Configure routing",
-        "description": "Walking speeds apply only to mobile sources. Zones remain stationary.",
-        "data": {
-          "speed_1": "Walking speed source 1",
-          "speed_2": "Walking speed source 2",
-          "speed_3": "Walking speed source 3",
           "interval": "Check interval",
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "speed_4": "Walking speed source 4"
-        },
-        "sections": {
-          "expert": {
-            "name": "Advanced settings",
-            "data": {
-              "max_snap": "Maximum snap distance",
-              "max_area": "Maximum Overpass search area (at least start tiles)",
-              "cache_days": "Map cache validity",
-              "max_gps_age_seconds": "Maximum GPS report age (0 = off)",
-              "daily_requests": "HTTP attempts per 24h (default: 24)",
-              "daily_mib": "Network budget per 24h",
-              "max_response_mib": "Maximum decoded response size",
-              "cache_max_mib": "Tile cache limit (0 = unlimited)",
-              "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
-              "traffic_strategy": "Traffic strategy",
-              "traffic_vector_limit": "Monthly vector request limit",
-              "traffic_raster_limit": "Monthly raster request limit",
-              "traffic_reset_day": "Budget reset day (UTC, verify in account)",
-              "traffic_ttl": "Maximum traffic cache age",
-              "traffic_refresh_stationary": "Refresh traffic without GPS movement",
-              "traffic_zoom": "TomTom Traffic zoom",
-              "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
-              "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
-              "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
-              "pbf_max_area": "Maximum local search area (PBF)",
-              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
-              "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
-              "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
-            }
-          }
+          "max_snap": "Maximum snap distance",
+          "max_area": "Maximum Overpass search area (at least start tiles)",
+          "cache_days": "Map cache validity",
+          "max_gps_age_seconds": "Maximum GPS report age (0 = off)",
+          "daily_requests": "HTTP attempts per 24h (default: 24)",
+          "daily_mib": "Network budget per 24h",
+          "max_response_mib": "Maximum decoded response size",
+          "cache_max_mib": "Tile cache limit (0 = unlimited)",
+          "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
+          "traffic_strategy": "Traffic strategy",
+          "traffic_vector_limit": "Monthly vector request limit",
+          "traffic_raster_limit": "Monthly raster request limit",
+          "traffic_reset_day": "Budget reset day (UTC, verify in account)",
+          "traffic_ttl": "Maximum traffic cache age",
+          "traffic_refresh_stationary": "Refresh traffic without GPS movement",
+          "traffic_zoom": "TomTom Traffic zoom",
+          "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
+          "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
+          "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
+          "pbf_max_area": "Maximum local search area (PBF)",
+          "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
+          "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
+          "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
         }
       }
     },
@@ -62,7 +44,7 @@
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",
       "invalid_speed": "Enter 1–12 km/h.",
-      "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
+      "invalid_person_count": "Invalid coordinate source configuration.",
       "invalid_traffic": "Invalid traffic settings.",
       "conflicting_traffic_reset_day": "MeetUp entries using the same TomTom API key must use the same monthly reset day.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
@@ -72,58 +54,37 @@
   "options": {
     "step": {
       "init": {
-        "title": "Select coordinate sources",
-        "description": "Zones are fixed destinations at their centre. Distinct fixed centres produce a stationary conflict.",
+        "title": "Configure MeetUp",
+        "description": "All integration-wide settings. Count, sources and walking speeds are set using the entities.",
         "data": {
-          "tracker_1": "Source 1 (person, device tracker or zone)",
-          "tracker_2": "Source 2 (person, device tracker or zone)",
-          "tracker_3": "Source 3 (person, device tracker or zone)",
-          "tracker_4": "Source 4 (person, device tracker or zone)"
-        }
-      },
-      "settings": {
-        "title": "Configure routing",
-        "data": {
-          "speed_1": "Walking speed source 1",
-          "speed_2": "Walking speed source 2",
-          "speed_3": "Walking speed source 3",
           "interval": "Check interval",
           "movement": "Movement threshold (0 = exact)",
           "endpoint": "Overpass API URL",
           "optimization_tolerance": "Optimization tolerance (0 = exact)",
-          "speed_4": "Walking speed source 4"
-        },
-        "sections": {
-          "expert": {
-            "name": "Advanced settings",
-            "data": {
-              "max_snap": "Maximum snap distance",
-              "max_area": "Maximum Overpass search area (at least start tiles)",
-              "cache_days": "Map cache validity",
-              "max_gps_age_seconds": "Maximum GPS report age (0 = off)",
-              "daily_requests": "HTTP attempts per 24h (default: 24)",
-              "daily_mib": "Network budget per 24h",
-              "max_response_mib": "Maximum decoded response size",
-              "cache_max_mib": "Tile cache limit (0 = unlimited)",
-              "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
-              "traffic_strategy": "Traffic strategy",
-              "traffic_vector_limit": "Monthly vector request limit",
-              "traffic_raster_limit": "Monthly raster request limit",
-              "traffic_reset_day": "Budget reset day (UTC, verify in account)",
-              "traffic_ttl": "Maximum traffic cache age",
-              "traffic_refresh_stationary": "Refresh traffic without GPS movement",
-              "traffic_zoom": "TomTom Traffic zoom",
-              "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
-              "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
-              "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
-              "pbf_max_area": "Maximum local search area (PBF)",
-              "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
-              "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
-              "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
-            }
-          }
-        },
-        "description": "Walking speeds apply only to mobile sources. Zones remain stationary."
+          "max_snap": "Maximum snap distance",
+          "max_area": "Maximum Overpass search area (at least start tiles)",
+          "cache_days": "Map cache validity",
+          "max_gps_age_seconds": "Maximum GPS report age (0 = off)",
+          "daily_requests": "HTTP attempts per 24h (default: 24)",
+          "daily_mib": "Network budget per 24h",
+          "max_response_mib": "Maximum decoded response size",
+          "cache_max_mib": "Tile cache limit (0 = unlimited)",
+          "traffic_api_key": "TomTom API key (traffic only; !clear = remove)",
+          "traffic_strategy": "Traffic strategy",
+          "traffic_vector_limit": "Monthly vector request limit",
+          "traffic_raster_limit": "Monthly raster request limit",
+          "traffic_reset_day": "Budget reset day (UTC, verify in account)",
+          "traffic_ttl": "Maximum traffic cache age",
+          "traffic_refresh_stationary": "Refresh traffic without GPS movement",
+          "traffic_zoom": "TomTom Traffic zoom",
+          "pbf_path": "Local OSM PBF file (relative to /config or absolute; !clear = off)",
+          "overpass_fallbacks": "Overpass fallback servers (auto, off = disabled, or space/comma-separated URLs)",
+          "pbf_index_dir": "PBF index directory (!clear = auto /media/meetup or /config/meetup_cache)",
+          "pbf_max_area": "Maximum local search area (PBF)",
+          "traffic_geometry_cache_mib": "Geometry cache (0 = off; estimated RAM limit)",
+          "car_target_recovery_m": "Extended car target snap radius (0 = no extension)",
+          "car_gps_recovery_m": "Maximum additional car GPS snap radius (0 = off)"
+        }
       }
     },
     "error": {
@@ -134,7 +95,7 @@
       "invalid_name": "Enter a name.",
       "invalid_number": "Check the numeric settings and units.",
       "invalid_speed": "Enter 1–12 km/h.",
-      "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
+      "invalid_person_count": "Invalid coordinate source configuration.",
       "invalid_traffic": "Invalid traffic settings.",
       "conflicting_traffic_reset_day": "MeetUp entries using the same TomTom API key must use the same monthly reset day.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
@@ -244,6 +205,14 @@
           "car": "Car",
           "taxi": "Taxi"
         }
+      }
+    },
+    "number": {
+      "coordinate_source_count": {
+        "name": "Coordinate source count"
+      },
+      "walking_speed": {
+        "name": "Walking speed {tracker}"
       }
     }
   },

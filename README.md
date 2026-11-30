@@ -26,10 +26,9 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.44 supports 2, 3 or 4 coordinate sources.
-A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
-from older entry schemas; `person_count` must be explicitly configured. The
-current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
+The integration domain is `meetup`. Version 0.4.0 supports 2, 3 or 4 coordinate sources.
+Version 0.4.0 is intended for a fresh configuration. No migration of older
+entries is provided. Follow the clean-install steps below.
 
 1. For a clean install only: if installed, remove the old MeetUp or Treffpunkt OSM config entry in Home
    Assistant (Settings → Devices & services) before replacing its component
@@ -39,12 +38,12 @@ current entry schema uses version 1 for new installations. Remove any previous v
 2. Copy `custom_components/meetup/` from the archive into your Home Assistant
    configuration directory's `custom_components/` folder.
 3. Restart Home Assistant. Add the integration by searching for **MeetUp**.
-4. Choose a name and **2, 3 or 4 coordinate sources**, then configure routing settings.
-   No source needs to be selected during setup. The count is immutable for this entry.
+4. Choose a name and configure all general routing settings on one page.
+   No source needs to be selected during setup. The initial count is two; change it with the native count entity.
 5. Open the MeetUp device and assign each **Coordinate source** select entity to a
    distinct `person.*`, `device_tracker.*` or `zone.*`. The `__unassigned__` option
    clears a slot. MeetUp waits until all configured sources are available.
-   The options form changes speeds, tolerances, intervals, cache and network limits.
+   The options form changes tolerances, intervals, cache and network limits. Set individual walking speeds with the native number entities.
 
 Local branding is supported by Home Assistant 2026.3 and later: the included
 `brand/icon.png` (256×256) and `brand/icon@2x.png` (512×512) are transparent PNGs
@@ -68,7 +67,7 @@ If the normal-domain route is infeasible, the mobile radius is increased by
 reported GPS accuracy, capped by `car_gps_recovery_m` (default 500 m,
 range 0–1000 m). The independent fixed-target radius can grow to
 `car_target_recovery_m` (default 500 m, range 0–3000 m); zero disables that
-extension and the normal radius is never reduced. Both are advanced settings.
+extension and the normal radius is never reduced. Both are integration-wide settings.
 Recovery also applies when traffic closures disconnect the normal model, with
 the same pinned traffic observations and quota. Unreachable normal snaps do
 not by themselves prove disconnection. Geographic certification covers the
@@ -242,7 +241,7 @@ remain valid, with distinct fixed targets reported as conflicts.
 Choose a Home Assistant `zone.*` alongside `person.*` or `device_tracker.*`.
 The configured centre is a fixed target, regardless of occupancy, radius,
 or time since the last zone update. As of 0.3.30 the native source selects change these assignments live.
-The options form shows walking speeds only for mobile or unassigned sources. Zone mode switches
+The walking speed number is available only for active mobile or unassigned sources. Zone mode controls
 are unavailable and cannot change the fixed mode; their IDs are retained
 for compatibility if a mobile source is selected later. Even sub-threshold
 zone-centre edits trigger a new calculation. If the centre changes again during
@@ -1675,3 +1674,24 @@ samples still use ordinary snap recovery before rejection. Planned sample count
 is distinct from completed and failed samples. Expanded nominal zones use their
 actual attachment radius in the reverse-search batch. Car and Taxi have separate
 mode snapshots and persisted warm map windows. No water-specific rules.
+
+## Dynamic source slots and input fields (0.4.0)
+
+Fresh setup has one flat configuration page and starts with two active
+coordinate slots. All four slot entity IDs are registered from the beginning.
+Use `number.meetup_coordinate_source_count` (2–4, step 1, input box) to
+activate/deactivate trailing slots. Home Assistant reloads only the MeetUp
+entry to instantiate the existing solver with the new active dimension;
+permanent map tiles and shared traffic data are not cleared. Slots above the
+active count are disabled in the entity registry; activation re-enables normal
+entities, while user-disabled entities remain disabled. Optional timestamp
+sensors keep their separate opt-in setting. Source, walking speed, mode and
+traffic preferences survive deactivation. A conflicting source in a newly
+activated slot is cleared rather than creating duplicate routing inputs.
+
+`number.meetup_walking_speed_1` through `_4` (1–12 km/h, step 0.1, input box,
+default 5 km/h) use the existing hot source/speed update path without reloading.
+Zone speeds cannot be edited; the mobile preference is retained. The value also
+controls existing walking connectors for Car/Taxi. Use `number.set_value` for
+automations; separate input_number helpers are not necessary. There is no
+migration of older entries. All routing and traffic solvers are unchanged.

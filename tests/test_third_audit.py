@@ -277,7 +277,7 @@ class CacheRegressions(unittest.TestCase):
     def test_expert_null_and_unrecorded_diameter(self):
         from test_second_audit import load_ui
         flow,sensor,_=load_ui()
-        self.assertEqual(flow.flatten({'expert':None,'name':'  Test  '}),{'name':'Test'})
+        self.assertEqual(flow.flatten({'name':'  Test  '}),{'name':'Test','pbf_path':'','pbf_index_dir':'','traffic_api_key':'','overpass_fallbacks':'auto'})
         self.assertIn('*',sensor.MeetingStatus._unrecorded_attributes)
 
     def test_prune_does_not_count_external_deletion(self):

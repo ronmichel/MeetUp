@@ -3,12 +3,13 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from .entity import MeetingEntity
 from .sensor import source_name
-from .const import is_zone_source
+from .const import is_zone_source, MAX_PERSONS
+from .slots import slot_active,slot_source,preference,persist_preference
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     c=entry.runtime_data
-    async_add_entities([TrafficMode(c,entry,i) for i in range(len(c.trackers))])
+    async_add_entities([TrafficMode(c,entry,i) for i in range(MAX_PERSONS)])
 
 
 class ModeRestoreData(ExtraStoredData):
@@ -25,18 +26,19 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
 
     def __init__(self,c,entry,i):
         self.i=i
+        self._entry=entry
         super().__init__(c,entry,f'traffic_mode_{i+1}',entity_domain='switch')
         self._attr_translation_key='traffic_mode'
         self._attr_translation_placeholders={'tracker':source_name(c,i)}
 
     @property
     def available(self):
-        source=self.coordinator.requested_trackers()[self.i]
+        source=slot_source(self.coordinator,self.i)
         return bool(source) and not is_zone_source(source) and self.coordinator.requested_modes()[self.i]=='car'
 
     @property
     def is_on(self):
-        return self.coordinator.requested_traffic()[self.i]
+        return slot_active(self.coordinator,self.i) and self.coordinator.requested_traffic()[self.i]
 
     @property
     def extra_state_attributes(self):
@@ -63,14 +65,19 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        preference=await self._restore_preference('traffic_preference')
-        if type(preference) is bool:self.coordinator.set_traffic(self.i,preference,restore=True)
+        saved=preference(self._entry,f'traffic_{self.i+1}')
+        if type(saved) is not bool:saved=await self._restore_preference('traffic_preference')
+        if type(saved) is bool:self.coordinator.set_traffic(self.i,saved,restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature=self.coordinator_state()
 
     async def async_turn_on(self,**kwargs):
-        if self.available:self.coordinator.set_traffic(self.i,True)
+        if self.available:
+            self.coordinator.set_traffic(self.i,True)
+            persist_preference(self,self._entry,f'traffic_{self.i+1}',True)
 
     async def async_turn_off(self,**kwargs):
-        if self.available:self.coordinator.set_traffic(self.i,False)
+        if self.available:
+            self.coordinator.set_traffic(self.i,False)
+            persist_preference(self,self._entry,f'traffic_{self.i+1}',False)

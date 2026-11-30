@@ -62,8 +62,8 @@ class GraphPerformanceTests(unittest.TestCase):
         stable=recover_local_snap(g,COVER,points,(1,1,1),100,prove_stable=True)
         self.assertTrue(stable.stable);self.assertIsNotNone(stable.choices)
         # Main road and a closer competing alternative are open on opposite
-        # sides; future tiles could join them. The chosen connector must not
-        # be reused as invariant across expansion.
+        # sides; future tiles could join them. The closer alternative must
+        # remain unresolved until we examine the relevant open boundaries.
         a,b,c,d,e=raw['elements'][:5]
         s,w,n,x=tile_bbox(KEY)
         main_out={'type':'node','id':6,'lat':CENTER[0],'lon':w-.0005}
@@ -74,7 +74,8 @@ class GraphPerformanceTests(unittest.TestCase):
                {'type':'way','id':902,'nodes':[7,8],'tags':{'highway':'footway'}}]
         open_graph=from_osm({'elements':raw['elements']+extra})
         pending=recover_local_snap(open_graph,COVER,[points[0],points[2]],(1,1),100,prove_stable=True)
-        self.assertIsNotNone(pending.choices)
+        self.assertIsNone(pending.choices)
+        self.assertTrue(pending.pending)
         self.assertFalse(pending.stable)
 
     def test_side_bounds_cache_exact(self):

@@ -325,8 +325,8 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
     for i,p in enumerate(points):
         o = original[i]
         # Preserve nearest as first even in floating-point ties.
-        candidates = radius_snaps(graph,p,max_snap,directed_endpoints=True)
-        options.append((o, *(c for c in candidates if c != o)))
+        snap_candidates = radius_snaps(graph,p,max_snap,directed_endpoints=True)
+        options.append((o, *(c for c in snap_candidates if c != o)))
     choice_labels = [set(components.label(c) for c in choices) for choices in options]
     common = set.intersection(*choice_labels)
     # Filter only impossible weak components for the loaded-graph feasibility

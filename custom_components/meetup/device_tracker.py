@@ -3,6 +3,8 @@ from .logutil import DetailLogger
 from homeassistant.components.device_tracker import TrackerEntity, SourceType
 from homeassistant.core import callback
 from .entity import MeetingEntity, source_name
+from .const import MAX_PERSONS
+from .slots import slot_source
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -12,7 +14,7 @@ _DETAIL=DetailLogger(__name__)
 async def async_setup_entry(hass,entry,async_add_entities):
     _DETAIL.debug("PLATFORM device_tracker setup: entry=%s",entry.entry_id)
     c=entry.runtime_data
-    async_add_entities([MeetingTracker(c,entry),*[CoordinateTracker(c,entry,i) for i in range(len(c.trackers))]])
+    async_add_entities([MeetingTracker(c,entry),*[CoordinateTracker(c,entry,i) for i in range(MAX_PERSONS)]])
 
 
 class MeetingTracker(MeetingEntity,TrackerEntity):
@@ -69,7 +71,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
 
     @property
     def source_entity(self):
-        return getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i]
+        return slot_source(self.coordinator,self.i)
 
     def _source_state(self):
         hass=getattr(self.coordinator,'hass',None)

@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.44 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.4.0 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1675,3 +1675,24 @@ samples still use ordinary snap recovery before rejection. Planned sample count
 is distinct from completed and failed samples. Expanded nominal zones use their
 actual attachment radius in the reverse-search batch. Car and Taxi have separate
 mode snapshots and persisted warm map windows. No water-specific rules.
+
+## Dynamic source slots and input fields (0.4.0)
+
+Fresh setup has one flat configuration page and starts with two active
+coordinate slots. All four slot entity IDs are registered from the beginning.
+Use `number.meetup_coordinate_source_count` (2–4, step 1, input box) to
+activate/deactivate trailing slots. Home Assistant reloads only the MeetUp
+entry to instantiate the existing solver with the new active dimension;
+permanent map tiles and shared traffic data are not cleared. Slots above the
+active count are disabled in the entity registry; activation re-enables normal
+entities, while user-disabled entities remain disabled. Optional timestamp
+sensors keep their separate opt-in setting. Source, walking speed, mode and
+traffic preferences survive deactivation. A conflicting source in a newly
+activated slot is cleared rather than creating duplicate routing inputs.
+
+`number.meetup_walking_speed_1` through `_4` (1–12 km/h, step 0.1, input box,
+default 5 km/h) use the existing hot source/speed update path without reloading.
+Zone speeds cannot be edited; the mobile preference is retained. The value also
+controls existing walking connectors for Car/Taxi. Use `number.set_value` for
+automations; separate input_number helpers are not necessary. There is no
+migration of older entries. All routing and traffic solvers are unchanged.

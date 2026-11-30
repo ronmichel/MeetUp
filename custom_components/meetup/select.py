@@ -5,7 +5,8 @@ from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
-from .const import DEFAULT_SPEED, entry_settings, is_zone_source, configured_trackers
+from .const import DEFAULT_SPEED, MAX_PERSONS, entry_settings, is_zone_source, configured_trackers
+from .slots import slot_active,slot_source,preference,persist_preference
 from .config_flow import excluded_trackers, validate_sources
 from .sensor import source_name
 
@@ -16,8 +17,8 @@ TRAVEL_OPTIONS=('stationary','walking','car','taxi')
 
 async def async_setup_entry(hass,entry,async_add_entities):
     c=entry.runtime_data
-    async_add_entities([SourceSelect(c,entry,i) for i in range(len(c.trackers))]+
-                       [TravelModeSelect(c,entry,i) for i in range(len(c.trackers))])
+    async_add_entities([SourceSelect(c,entry,i) for i in range(MAX_PERSONS)]+
+                       [TravelModeSelect(c,entry,i) for i in range(MAX_PERSONS)])
 
 
 class SourceSelect(MeetingEntity,SelectEntity):
@@ -32,15 +33,16 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def available(self):
-        return True
+        return slot_active(self.coordinator,self.i)
 
     @property
     def current_option(self):
-        return self.coordinator.requested_trackers()[self.i] or UNASSIGNED
+        return slot_source(self.coordinator,self.i) or UNASSIGNED
 
     @property
     def options(self):
         selected=configured_trackers(entry_settings(self._entry.data,self._entry.options))
+        if not self.available or self.i>=len(selected):return [UNASSIGNED]
         excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
         candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
         own=selected[self.i]
@@ -51,7 +53,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def extra_state_attributes(self):
-        return {'source_tracker':self.coordinator.requested_trackers()[self.i] or None,
+        return {'source_tracker':slot_source(self.coordinator,self.i) or None,
                 'source_name':source_name(self.coordinator,self.i)}
 
     def coordinator_state(self):
@@ -68,11 +70,13 @@ class SourceSelect(MeetingEntity,SelectEntity):
         self._handle_coordinator_update()
 
     async def async_select_option(self,option):
-        if option not in self.options:
+        if not self.available or option not in self.options:
             raise HomeAssistantError('Invalid or already selected coordinate source')
         entity='' if option==UNASSIGNED else option
         entry=self._entry
         settings=entry_settings(entry.data,entry.options)
+        if self.i>=settings['person_count']:
+            raise HomeAssistantError('Coordinate slot is inactive')
         key=f'tracker_{self.i+1}';speed=f'speed_{self.i+1}'
         if settings.get(key,'')==entity: return
         settings[key]=entity
@@ -80,7 +84,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
         mobile_speed=entry.options.get(speed,entry.data.get(speed,DEFAULT_SPEED)) or DEFAULT_SPEED
         if not is_zone_source(entity) and not settings.get(speed):
             settings[speed]=mobile_speed
-        if validate_sources(settings,len(self.coordinator.trackers),excluded_trackers(self.hass),allow_unassigned=True):
+        if validate_sources(settings,settings['person_count'],excluded_trackers(self.hass),allow_unassigned=True):
             raise HomeAssistantError('Invalid or duplicate coordinate source')
         # Persist through the normal options listener, which applies this change
         # in-place. No RestoreEntity race and no separate helper configuration.
@@ -101,40 +105,44 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
 
     def __init__(self,c,entry,i):
         self.i=i
+        self._entry=entry
         super().__init__(c,entry,f'travel_mode_{i+1}',entity_domain='select')
         self._attr_translation_key='travel_mode'
         self._attr_translation_placeholders={'tracker':source_name(c,i)}
 
     @property
     def available(self):
-        return bool(self.coordinator.requested_trackers()[self.i])
+        return bool(slot_source(self.coordinator,self.i))
 
     @property
     def options(self):
-        return ['stationary'] if self.coordinator.requested_source_is_zone(self.i) else list(TRAVEL_OPTIONS)
+        return [] if not slot_active(self.coordinator,self.i) else ['stationary'] if self.coordinator.requested_source_is_zone(self.i) else list(TRAVEL_OPTIONS)
 
     @property
     def current_option(self):
+        if not slot_active(self.coordinator,self.i):return None
         mode=self.coordinator.requested_modes()[self.i]
         return 'taxi' if mode=='car' and self.coordinator.requested_mixed_routing()[self.i] else mode
 
     @property
     def icon(self):
-        return {'stationary':'mdi:map-marker','walking':'mdi:walk','car':'mdi:car','taxi':'mdi:taxi'}[self.current_option]
+        return {'stationary':'mdi:map-marker','walking':'mdi:walk','car':'mdi:car','taxi':'mdi:taxi'}.get(self.current_option,'mdi:walk')
 
     @property
     def extra_restore_state_data(self):
         # A forced stationary zone or unavailable source must not overwrite
         # the latent mobile selection on shutdown.
-        return TravelModeRestoreData(self.coordinator.travel_mode_preference(self.i))
+        return TravelModeRestoreData(self.coordinator.travel_mode_preference(self.i) if slot_active(self.coordinator,self.i) else preference(self._entry,f'mode_{self.i+1}','walking'))
 
     def coordinator_state(self):
         return self.available,self.current_option,tuple(self.options),self.extra_restore_state_data.preference
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        saved=await self.async_get_last_extra_data()
-        mode=saved.as_dict().get('preference') if saved is not None else None
+        mode=preference(self._entry,f'mode_{self.i+1}')
+        if mode not in TRAVEL_OPTIONS:
+            saved=await self.async_get_last_extra_data()
+            mode=saved.as_dict().get('preference') if saved is not None else None
         if mode not in TRAVEL_OPTIONS:
             previous=await self.async_get_last_state()
             if previous is not None and previous.state in TRAVEL_OPTIONS and not self.coordinator.requested_source_is_zone(self.i):
@@ -148,4 +156,6 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
     async def async_select_option(self,option):
         if not self.available or option not in self.options:
             raise HomeAssistantError('Invalid travel mode for the selected coordinate source')
+        if self.coordinator.requested_source_is_zone(self.i):return
         self.coordinator.set_travel_mode(self.i,option)
+        persist_preference(self,self._entry,f'mode_{self.i+1}',option)

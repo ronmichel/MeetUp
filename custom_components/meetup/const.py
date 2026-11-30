@@ -1,13 +1,13 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.44'
+VERSION = '0.4.0'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
 MAX_PERSONS = 4
-DEFAULT_PERSONS = 3
+DEFAULT_PERSONS = 2
 DEFAULT_SPEED = 5.0
 MIB = 1024 * 1024
-PLATFORMS = ['sensor', 'device_tracker', 'switch', 'select']
+PLATFORMS = ['sensor', 'device_tracker', 'switch', 'select', 'number']
 ATTRIBUTION = '© OpenStreetMap contributors — https://www.openstreetmap.org/copyright'
 DEFAULTS = {'name':'MeetUp','interval':20,'movement':5,'optimization_tolerance':10,'max_snap':100,'car_target_recovery_m':500,'car_gps_recovery_m':500,'max_area':64,'cache_days':7,'max_gps_age_seconds':0,'daily_requests':24,'daily_mib':10,'max_response_mib':32,'cache_max_mib':0,'endpoint':'https://overpass-api.de/api/interpreter'}
 
@@ -80,7 +80,7 @@ STATUSES = ('initializing', 'waiting_for_gps', 'not_available', 'no_common_path'
 
 
 def person_count(settings):
-    """Structural count is mandatory for every entry."""
+    """Validate the active routing dimension."""
     count = settings.get('person_count')
     if type(count) is not int or not MIN_PERSONS <= count <= MAX_PERSONS:
         raise ValueError('Invalid configured person count')
@@ -108,8 +108,8 @@ def default_settings(count):
 
 
 def entry_settings(data, options):
-    """Combine only known settings; options never override structural count."""
-    count = person_count(data)
+    """Project persisted preferences onto only the active routing slots."""
+    count = person_count({'person_count':options.get('person_count',data.get('person_count'))})
     active = {f'{prefix}_{i}' for prefix in ('tracker', 'speed') for i in range(1, count+1)}
     mutable = (set(DEFAULTS) - {'name'}) | active
     out = {**default_settings(count), 'person_count': count}

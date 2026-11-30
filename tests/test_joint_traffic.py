@@ -164,8 +164,12 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(result)
             c.last_result=result
             c._traffic_run=Run.start()
-            mod=fixtures.get_coordinator()
-            with patch.object(mod,'solve_profiles',wraps=mod.solve_profiles) as solver:
+            # Other test modules may reload the coordinator under the HA
+            # stubs. Patch the exact function globals of this instance.
+            globals_=type(c).run_mixed_solver.__wrapped__.__globals__
+            from unittest.mock import Mock
+            solver=Mock(wraps=globals_['solve_profiles'])
+            with patch.dict(globals_,{'solve_profiles':solver}):
                 warm,_=await c.run_mixed_solver(points)
                 self.assertEqual(solver.call_count,0)
                 self.assertAlmostEqual(warm['travel_seconds'],result['travel_seconds'])

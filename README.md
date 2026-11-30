@@ -4,7 +4,7 @@
 
 MeetUp calculates a time-optimal common meeting point for two to four Home Assistant
 `person`, `device_tracker` or `zone` entities on pedestrian paths or car-accessible roads from OpenStreetMap. Each
-person has native Car and Stationary switches (mutually exclusive), plus an optional per-car
+person has a native Stationary / Walking / Car / Taxi select, plus an optional per-car/taxi
 Use traffic information switch. Routing stays local on OSM; optional TomTom Flow observations
 modify directed car travel time estimates.
 Routes are computed locally. Missing map tiles are generated from an optional
@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.42 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.43 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -55,7 +55,7 @@ https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 
 ## Time-optimized car snap recovery (0.3.32)
 
-The per-source **Allow mixed routing** switch (off by default, available only in car mode) controls walking access to the car. When enabled, car routes minimize walking access time plus directed driving and fixed-target walking egress time. When disabled, the closest eligible public road projection in the largest connected public car-road component of the loaded graph is used, independently of destination, traffic and travel time. Private driveways and parking aisles are not GPS start candidates. The GPS correction contributes neither time nor route distance; the offset remains diagnostic and GPS sensitivity re-snaps perturbed positions. For a strict GPS driver with traffic enabled, sensitivity uses the pinned nominal matched costs without further API calls (or a labeled static delta if no overlay is available). Only the GPS-time difference from the nominal center is applied to the published ETA. If no eligible road is found in the normal radius, the configured GPS recovery cap may extend the search even if the reported accuracy is smaller. Competing open components prevent certification until resolved. This is a loaded-OSM network model, not a guarantee about unmapped private roads or the true road occupied by the driver. Target attachment remains independent of this switch. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
+The per-source **Taxi** mode enables the former mixed-routing behavior. In Taxi mode, car routes minimize walking access time plus directed driving and fixed-target walking egress time. In Car mode, the closest eligible public road projection in the largest connected public car-road component of the loaded graph is used, independently of destination, traffic and travel time. Private driveways and parking aisles are not GPS start candidates. The GPS correction contributes neither time nor route distance; the offset remains diagnostic and GPS sensitivity re-snaps perturbed positions. For a strict GPS driver with traffic enabled, sensitivity uses the pinned nominal matched costs without further API calls (or a labeled static delta if no overlay is available). Only the GPS-time difference from the nominal center is applied to the published ETA. If no eligible road is found in the normal radius, the configured GPS recovery cap may extend the search even if the reported accuracy is smaller. Competing open components prevent certification until resolved. This is a loaded-OSM network model, not a guarantee about unmapped private roads or the true road occupied by the driver. Target attachment remains independent of the Car/Taxi selection. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's
 configured walking speed for both connectors. The target coordinate remains
 unchanged. Every permitted normal-radius attachment competes on total time.
 The finite candidate domain comprises mapped edge projections, endpoints,
@@ -125,10 +125,10 @@ sensors and switches have generic, language-independent default entity IDs:
 | Departure status | `sensor.meetup_departure_status_1` |
 | Departure delay | `sensor.meetup_departure_delay_1` |
 | Departure time (optional) | `sensor.meetup_departure_time_1` |
-| Car mode | `switch.meetup_car_mode_1` |
-| Stationary mode | `switch.meetup_stationary_mode_1` |
+| Source mirror | `device_tracker.meetup_coordinate_source_1` |
+| Coordinate source | `select.meetup_coordinate_source_1` |
+| Travel mode | `select.meetup_travel_mode_1` |
 | Traffic mode | `switch.meetup_traffic_mode_1` |
-| Mixed routing | `switch.meetup_mixed_routing_mode_1` |
 
 Slot numbers run from 1 to the configured source count. The shared sensors use
 `sensor.meetup_meeting_time`, `sensor.meetup_meeting_time_uncertainty`,
@@ -1634,3 +1634,36 @@ cannot be solved on the available graph. `uncertainty_recovered_scenarios` count
 successful fallback routes. Scenario recovery is offline; it does not initiate
 additional map downloads. Open or inconsistent map components are not assumed
 closed. Existing mixed/car sensitivity limits are unchanged.
+
+## Coordinate mirrors and travel mode select (0.3.43)
+
+Each configured slot has a read-only `device_tracker.meetup_coordinate_source_N`
+that follows the selected source's original coordinates, GPS accuracy, name and
+entity picture independently of the routing calculation. It updates on every
+source state change, including movements below the routing threshold. A zone
+uses its exact centre with zero GPS error. Invalid or unassigned sources have no
+location. MeetUp-generated trackers remain excluded as routing inputs.
+
+`select.meetup_travel_mode_N` exposes the four options `stationary`, `walking`,
+`car`, and `taxi`. Taxi is exactly the previous Car + Mixed Routing combination;
+Car is the previous strict GPS model. The selection updates the existing routing
+flags atomically. The existing `switch.meetup_traffic_mode_N` is available in
+Car and Taxi; its preference survives other modes. Zones force Stationary while
+preserving the latent mobile selection. A fresh setup defaults to Walking for
+mobile sources. No migration of old mode switches is included; use a fresh setup
+and update dashboard references. All underlying routing/traffic algorithms remain
+unchanged.
+
+Example map markers for two slots:
+
+```yaml
+type: custom:map-card
+title: MeetUp
+entities:
+  - entity: device_tracker.meetup_meeting_point
+    color: '#e53935'
+  - entity: device_tracker.meetup_coordinate_source_1
+    color: '#1976d2'
+  - entity: device_tracker.meetup_coordinate_source_2
+    color: '#e65100'
+```

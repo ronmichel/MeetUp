@@ -33,6 +33,9 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             c._mode_started=True
             c._queue_mode_refresh=lambda:None
             c.data=mod.publication_data(mod.add_schedule(example(traffic_enabled=[False,False],travel_modes=['walking','walking'],speeds_kmh=[5,5]),NOW))
+            CoordinateTracker=type(entities[-1])
+            from test_zone_sources import state
+            c.hass.states={t:state(p) for t,p in zip(c.trackers,[BASE,east(200)])}
             for e in entities: e.coordinator=c
             notifications=[]
             c.async_update_listeners=lambda:notifications.append(dict(c.data))
@@ -41,6 +44,10 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.data['mode_change_pending'])
             self.assertNotIn('individual_seconds',c.data)
             for e in entities:
+                if isinstance(e,CoordinateTracker):
+                    self.assertTrue(e.available)
+                    self.assertEqual((e.latitude,e.longitude),[BASE,east(200)][e.i])
+                    continue
                 self.assertTrue(e.available)
                 if hasattr(e,'native_value'): self.assertIsNone(e.native_value)
                 else:
@@ -80,6 +87,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
     async def test_traffic_no_key_pending_and_budget_hide_static_result(self):
         mod=fixtures.get_coordinator()
         c,entities,sensor=await departure_tests.EntityStabilityTests().entities(2)
+        CoordinateTracker=type(entities[-1])
         for state,reason,expected in [('unavailable','no_api_key','traffic_api_key_missing'),('pending','osm_first','waiting_for_osm_tiles'),('unavailable','budget_exhausted','waiting_for_traffic_budget'),('paused_or_cache_only','cache_only','waiting_for_traffic_cache'),('partial','unobserved_or_ambiguous_path','traffic_matching_incomplete')]:
             with self.subTest(reason=reason):
                 raw=mod.add_schedule(example(traffic_status=state,traffic_reason=reason,traffic_path_states={'unknown':4,'unmonitored':1}),NOW)
@@ -88,6 +96,10 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('travel_seconds',raw);self.assertNotIn('travel_seconds',c.data)
                 self.assertNotIn('latitude',c.data);self.assertNotIn('meeting_timestamp',c.data)
                 for e in entities:
+                    if isinstance(e,CoordinateTracker):
+                        self.assertFalse(e.available)  # no source state in this fixture
+                        self.assertIsNone(e.latitude)
+                        continue
                     self.assertTrue(e.available)
                     if isinstance(e,sensor.MeetingStatus): self.assertEqual(e.native_value,expected)
                     elif hasattr(e,'native_value'): self.assertIsNone(e.native_value)

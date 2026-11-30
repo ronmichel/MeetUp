@@ -201,8 +201,8 @@
         "name": "Travel time {tracker}"
       },
       "individual_route": {
-          "name": "Route distance {tracker}"
-        },
+        "name": "Route distance {tracker}"
+      },
       "departure_time": {
         "name": "Departure time {tracker}"
       },
@@ -222,25 +222,28 @@
     "device_tracker": {
       "location": {
         "name": "Meeting point"
+      },
+      "coordinate_source": {
+        "name": "{tracker}"
       }
     },
     "switch": {
-      "car_mode": {
-        "name": "Car mode {tracker}"
-      },
-      "stationary_mode": {
-        "name": "Stationary {tracker}"
-      },
       "traffic_mode": {
         "name": "Use traffic information {tracker}"
-      },
-      "mixed_routing_mode": {
-        "name": "Allow mixed routing ({tracker})"
       }
     },
     "select": {
       "source": {
         "name": "Coordinate source {slot}"
+      },
+      "travel_mode": {
+        "name": "Travel mode {tracker}",
+        "state": {
+          "stationary": "Stationary",
+          "walking": "Walking",
+          "car": "Car",
+          "taxi": "Taxi"
+        }
       }
     }
   },

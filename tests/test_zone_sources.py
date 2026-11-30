@@ -189,38 +189,35 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
                 entry=types.SimpleNamespace(entry_id='fixture',title='MeetUp',runtime_data=c)
                 entities=[]
                 await mod.async_setup_entry(None,entry,entities.extend)
-            self.assertEqual(len(entities),12)
+            self.assertEqual(len(entities),3)
             before=[(e.entity_id,e._attr_unique_id) for e in entities]
             self.assertEqual([e.entity_id for e in entities],
-                [f'switch.meetup_{mode}_mode_{i}' for i in range(1,4)
-                 for mode in ('car','stationary','traffic','mixed_routing')])
-            for entity in entities[:4]:
+                [f'switch.meetup_traffic_mode_{i}' for i in range(1,4)])
+            for entity in entities:
                 self.assertFalse(entity.available)
                 await entity.async_turn_on()
                 await entity.async_turn_off()
             self.assertEqual(c.requested_modes()[0],'stationary')
             self.assertFalse(c.requested_traffic()[0])
-            self.assertTrue(entities[4].available)
-            self.assertTrue(entities[5].available)
-            self.assertFalse(entities[6].available)
-            self.assertFalse(entities[7].available)
-            # Reconfiguring this slot as mobile makes the same entity IDs
-            # usable without an entity registry migration.
             c.trackers[0]='person.replacement'
             with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i]):
                 recreated=[]
                 await mod.async_setup_entry(None,entry,recreated.extend)
             self.assertEqual([(e.entity_id,e._attr_unique_id) for e in recreated],before)
             self.assertEqual(recreated[0]._attr_translation_placeholders,{'tracker':'person.replacement'})
-            self.assertTrue(entities[0].available)
-            self.assertTrue(entities[1].available)
-            c.set_mode(0,'car',True);c.set_traffic(0,True)
+            for mode in ('car','taxi'):
+                c.set_travel_mode(0,mode)
+                self.assertTrue(entities[0].available)
+                await entities[0].async_turn_on()
+                self.assertTrue(entities[0].is_on)
+            c.set_travel_mode(0,'walking')
+            self.assertFalse(entities[0].available)
+            await entities[0].async_turn_off()
             c.trackers[0]='zone.example'
-            self.assertFalse(entities[0].available);self.assertFalse(entities[2].available)
-            for entity in (entities[0],entities[2]):
-                saved=entity.extra_restore_state_data
-                self.assertEqual(saved.as_dict(),{'preference':True})
-                entity.async_get_last_extra_data=AsyncMock(return_value=saved)
-                entity.async_get_last_state=AsyncMock(return_value=types.SimpleNamespace(state='unavailable',attributes={}))
-                self.assertTrue(await entity._restore_preference('traffic_preference' if entity.mode=='traffic' else 'mode_preference'))
-                entity.async_get_last_state.assert_not_awaited()
+            self.assertFalse(entities[0].available)
+            saved=entities[0].extra_restore_state_data
+            self.assertEqual(saved.as_dict(),{'preference':True})
+            entities[0].async_get_last_extra_data=AsyncMock(return_value=saved)
+            entities[0].async_get_last_state=AsyncMock(return_value=types.SimpleNamespace(state='unavailable',attributes={}))
+            self.assertTrue(await entities[0]._restore_preference('traffic_preference'))
+            entities[0].async_get_last_state.assert_not_awaited()

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--repo',type=Path,required=True)
 parser.add_argument('--require-subsecond',action='store_true')
+parser.add_argument('--dense-old',action='store_true',help='stress an actually activated ~615k-edge old car graph')
 args=parser.parse_args()
 sys.path.insert(0,str(args.repo.resolve()/'tests'))
 import test_tiles as fixtures
@@ -43,14 +44,22 @@ def elements(key,ordinal,side):
             p=xy(center,(j-side//2)*20,(i-side//2)*20)
             k=base+i*side+j
             nodes.append({'type':'node','id':k,'lat':p[0],'lon':p[1]})
-            if j:ways.append({'type':'way','id':base+10000+len(ways),'nodes':[k-1,k],'tags':{'highway':'residential','maxspeed':'36'}})
-            if i:ways.append({'type':'way','id':base+10000+len(ways),'nodes':[k-side,k],'tags':{'highway':'residential','maxspeed':'36'}})
+            if not (args.dense_old and ordinal):
+                if j:ways.append({'type':'way','id':base+10000+len(ways),'nodes':[k-1,k],'tags':{'highway':'residential','maxspeed':'36'}})
+                if i:ways.append({'type':'way','id':base+10000+len(ways),'nodes':[k-side,k],'tags':{'highway':'residential','maxspeed':'36'}})
+    if args.dense_old and ordinal:
+        # Full-length ways preserve all routing vertices but avoid allocating
+        # hundreds of thousands of independent synthetic way dictionaries.
+        for i in range(side):
+            for refs in ([base+i*side+j for j in range(side)],
+                         [base+j*side+i for j in range(side)]):
+                ways.append({'type':'way','id':base+10000+len(ways),'nodes':refs,'tags':{'highway':'residential','maxspeed':'36'}})
     return nodes+ways
 def build_records():
     keys=[KEY]+[(KEY[0]+i,KEY[1]+j) for i in range(-9,10) for j in range(-10,10) if (i,j)!=(0,0)]
     out={}
     for i,k in enumerate(keys[:376]):
-        out[k]={**fixtures.record(k,elements(k,i,55 if i==0 else 8),when=time.time()),
+        out[k]={**fixtures.record(k,elements(k,i,55 if i==0 else 29 if args.dense_old else 8),when=time.time()),
                 'source':'pbf','pbf_version':VERSION}
     return out
 
@@ -85,6 +94,8 @@ async def run():
         print(json.dumps(report,indent=2),flush=True)
         assert result['within_tolerance'] and result['optimality_gap_seconds']==0
         assert not c.calls and not c.fetch_times
+        if args.dense_old:
+            assert old_edges>=600_000,report
         if args.require_subsecond:
             assert len(c.active_records)==1,report
             assert result.get('uncertainty_status')=='estimated',report

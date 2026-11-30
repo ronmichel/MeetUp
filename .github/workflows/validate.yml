@@ -131,6 +131,8 @@ jobs:
           assert a['gap_seconds']==b['gap_seconds']==0
           print('SHORT_SWITCH_COMPARISON',json.dumps({'baseline_s':a['full_refresh_s'],'candidate_s':b['full_refresh_s'],'baseline_tiles':a['active_tiles'],'candidate_tiles':b['active_tiles'],'candidate_uncertainty':b['uncertainty_status']}))
           PY
+      - name: Stress actual 600k-edge active car graph
+        run: python scripts/benchmark_short_switch.py --repo "$GITHUB_WORKSPACE" --dense-old --require-subsecond
 
   traffic-performance:
     name: Compare cold and incremental traffic matching

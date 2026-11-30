@@ -320,6 +320,9 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
             await c._async_update_data()
             self.assertIsNotNone(c.graph)
             graph=c.graph
+            # Offline fixtures bypass __init__; production initializes this
+            # array before entity setup.
+            c.traffic_modes=[False]*c.person_count
             c.hass.states['person.d']=state(east(500))
             entry=types.SimpleNamespace(entry_id='worker',data=data,options={})
             hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
@@ -388,3 +391,35 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(c.person_count,applied['person_count'])
                 self.assertEqual(c.trackers,ids)
             hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+class CatalogTests(unittest.TestCase):
+    def test_one_catalog_scan_for_multiple_entries_and_gps_updates(self):
+        from tile_test.slots import SourceCatalog
+        flow,_,_=load_ui()
+        state=types.SimpleNamespace(entity_id='person.a',attributes={'source':'device_tracker.a','latitude':47.})
+        other=types.SimpleNamespace(entity_id='person.a',attributes={'source':'device_tracker.a','latitude':48.})
+        hass=types.SimpleNamespace(loop=Mock(),states=types.SimpleNamespace(async_all=Mock(return_value=[state])))
+        catalog=SourceCatalog(hass)
+        first=Mock();second=Mock();catalog.listeners.update((first,second))
+        with patch.dict(sys.modules,{'tile_test.config_flow':flow}),patch.object(flow,'excluded_trackers',return_value=[]) as excluded:
+            original=catalog.snapshot()
+            self.assertIs(catalog.snapshot(),original)
+            self.assertEqual(hass.states.async_all.call_count,3)
+            self.assertFalse(catalog.relevant_state({'entity_id':'person.a','old_state':state,'new_state':other}))
+            self.assertFalse(catalog.relevant_registry({'entity_id':'device_tracker.meetup','action':'update','changes':{'hidden_by':None}}))
+            other.attributes['source']='device_tracker.b'
+            self.assertTrue(catalog.relevant_state({'entity_id':'person.a','old_state':state,'new_state':other}))
+            catalog.invalidate();catalog.invalidate()
+            hass.loop.call_soon.assert_called_once_with(catalog.publish)
+            catalog.publish()
+            first.assert_called_once();second.assert_called_once()
+            self.assertIsNot(catalog.snapshot(),original)
+            self.assertEqual(excluded.call_count,2)
+            self.assertEqual(hass.states.async_all.call_count,6)
+            catalog.invalidate();handle=catalog.handle
+            catalog.close();handle.cancel.assert_called_once()
+
+    def test_optional_timestamp_visibility_does_not_schedule_native_reload(self):
+        from tile_test.slots import SourceCatalog
+        self.assertFalse(SourceCatalog.relevant_registry({'entity_id':'sensor.meetup_departure_time_4','action':'update','changes':{'hidden_by':None}}))

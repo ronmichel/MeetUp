@@ -186,8 +186,17 @@ class SlotConfiguration:
         if self.closed:return
         # Revalidate a completed/invalid draft, or an active configuration
         # whose person wrapper may now refer to a MeetUp output.
+        # Even if the draft did not change, selectable options may have.
         self.changed(revalidate=True)
         self._notify()
+
+    def global_reload_failed(self):
+        if not self.closed:
+            self._cancel_timer()
+            self.ready=None
+            self.signature=None
+            self._status(desired_settings(self.entry),'Global configuration reload failed')
+            self._notify()
 
     def pending_data(self):
         return self.pending

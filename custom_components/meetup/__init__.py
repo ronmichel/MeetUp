@@ -89,7 +89,11 @@ async def _reload(hass, entry):
         return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
     try:
-        await hass.config_entries.async_reload(entry.entry_id)
+        ok=await hass.config_entries.async_reload(entry.entry_id)
+        if not ok and controller is not None:controller.global_reload_failed()
+    except Exception:
+        if controller is not None:controller.global_reload_failed()
+        raise
     finally:
         if controller is not None:controller.global_reload_requested=False
 

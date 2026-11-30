@@ -30,6 +30,34 @@ def detours(*,oneway=False):
 class JointLazyTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self,fn,*args): return fn(*args)
 
+    async def test_warm_partial_vector_proof_deferred_and_finally_required(self):
+        args,a,b,c,slow=detours()
+        initial,bb=solve_profiles(**args)
+        async def scenario(fail):
+            matcher=Matcher(args['profiles']['car'])
+            client=FakeClient({('vector',b):()})
+            client.cache['vector',a]=Tile((slow,),time.monotonic()+120)
+            calls=[]
+            async def execute(fn,*values):
+                if fn is bounds_and_incumbent: calls.append(len(client.calls))
+                return fn(*values)
+            if fail:
+                async def blocked(kind,tile,settings,**kw):
+                    client.calls.append((kind,tile));return None,'budget_exhausted'
+                client.fetch=blocked
+            result,_,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),matcher,execute,args,initial,bb,{0},prefer_missing_nominal=True)
+            self.assertTrue(client.calls)
+            # Proof must happen AFTER a download attempt, even if it fails.
+            self.assertTrue(calls)
+            self.assertGreater(calls[0],0)
+            return result,meta
+        result,meta=await scenario(False)
+        self.assertIsNotNone(result)
+        self.assertTrue(meta['traffic_model_complete'])
+        result,meta=await scenario(True)
+        self.assertIsNotNone(result)
+        self.assertFalse(meta['traffic_model_complete'])
+
     async def test_static_shortcut_avoids_all_alternative_tiles(self):
         args,a,b,c,_=detours();p=Matcher(args['profiles']['car']);r,bb=solve_profiles(**args)
         client=FakeClient({})
@@ -128,6 +156,23 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
             timeline.append((kind,tile));return await fetch(kind,tile,*args,**kw)
         c0.download_tile=map_download;client.fetch=traffic_download
         return c0,[a,b],tile,other,timeline
+
+    async def test_static_solver_memo_only_reuses_identical_graph_inputs(self):
+        with tempfile.TemporaryDirectory() as td:
+            c,points,a,b,timeline=self.setup_map(td,slow_static=True)
+            result,_,_=await c.search_tiles(points)
+            self.assertIsNotNone(result)
+            c.last_result=result
+            c._traffic_run=Run.start()
+            mod=fixtures.get_coordinator()
+            with patch.object(mod,'solve_profiles',wraps=mod.solve_profiles) as solver:
+                warm,_=await c.run_mixed_solver(points)
+                self.assertEqual(solver.call_count,0)
+                self.assertAlmostEqual(warm['travel_seconds'],result['travel_seconds'])
+                # A changed GPS point requires a new static solve.
+                moved=[east(points[0],1),points[1]]
+                await c.run_mixed_solver(moved)
+                self.assertGreater(solver.call_count,0)
 
     async def test_map_first_before_first_traffic_request(self):
         with tempfile.TemporaryDirectory() as td:

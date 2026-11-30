@@ -1341,6 +1341,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return None
         self._merge_builder=None
         self._walking_search_memo={}
+        self._static_mixed_memo=None
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
         self.protect_active_tiles()
@@ -2892,11 +2893,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # modeled inputs and the exact profile and proof index identities.
         static_key=(tuple(map(tuple,points)),tuple(modes),tuple(speeds),normal,
                     radii,expanded,tuple(foot),mixed,zone_target,tuple(accuracy),
-                    tuple(sorted(hints.items())),tuple(candidates),coverage.keys,clean)
+                    tuple(sorted((k,tuple(v)) for k,v in hints.items())),tuple(candidates),coverage.keys,clean)
         memo=getattr(self,'_static_mixed_memo',None)
         static_reused=bool(sources and clean and memo is not None and
                            memo[0] is profiles['car'] and memo[1] is index and memo[2]==static_key)
         if static_reused:
+            check_cancelled(self.search_cancel_probe())
             exact,bounds,progress,domain,expanded,recover=deepcopy(memo[3])
             self._fixed_progress.update(progress)
             solve_kwargs.update(snap_radii=domain,recover_car_start=recover)

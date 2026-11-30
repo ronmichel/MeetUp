@@ -138,6 +138,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
 
     while True:
         check_cancelled(cancel)
+        gate_preapproved=False
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
@@ -187,6 +188,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 # nominal gate rejects, fall back to the regular proof.
                 if defer and before_fetch is not None:
                     defer=await before_fetch(result,bounds,obs,raster_tiles)
+                    gate_preapproved=defer
             if defer:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
                 proof_pending=True;proof_deferred+=1
@@ -279,7 +281,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         gate_candidate=optimistic if optimistic is not None else query_result
         gate_bounds=({**optimistic_bounds,'traffic_optimistic_model':not relaxed or optimistic_bounds.get('optimistic_boundary',False),
                       'traffic_relaxed_snap_domain':relaxed} if gate_candidate is optimistic else bounds)
-        if before_fetch is not None and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
+        if before_fetch is not None and not gate_preapproved and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
             blocked='osm_first';break
         if run.requests>=run.max_requests or run.iterations>=run.max_iterations or run.remaining<=0.:
             blocked='refresh_limit';break

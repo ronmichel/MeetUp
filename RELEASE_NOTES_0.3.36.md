@@ -17,3 +17,5 @@ No migration or new dependencies.
 - Fixed-target solver caches horizons and avoids unused node-state lists and duplicate heuristic evaluation.
 
 - Reserve part of each traffic request budget for newly discovered alternatives; optional early renewals capped at eight and preserve three seconds of network budget. Strict start history and accuracy-only changes that do not alter recovery radii no longer invalidate static memo keys.
+
+- Walking snaps remain geographic nearest with charged obstacle-filtered connectors. Open disconnected pedestrian components prioritize their actual map frontier; alternative starts are considered only after a closed component is established. The same policy applies to mixed-mode and zone searches. Zone coordinate and per-mode time-optimized target attachments remain unchanged. Alternative-start uncertainty is reported as unavailable rather than mixing attachment models. Selected snap distances are logged separately from search radii.

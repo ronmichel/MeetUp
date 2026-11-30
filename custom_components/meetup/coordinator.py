@@ -1824,7 +1824,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             sealed = result is None and recovery is not None and recovery.exhausted
             graph_sealed = result is None and not self._fixed_progress.get('walking_snap_network_pending') and (self.boundary_details or {}).get('graph_no_route', False)
             priority_result=getattr(self,'_map_priority_result',None) or result
-            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, max(self._fixed_progress.get('snap_m',(self.settings['max_snap'],))) if 'car' in self.active_modes() else self.settings['max_snap'], None if self._fixed_progress.get('gps_snap_network_pending') else failed_index,
+            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, max(self._fixed_progress.get('snap_m',(self.settings['max_snap'],))) if 'car' in self.active_modes() else self.settings['max_snap'], None if (self._fixed_progress.get('gps_snap_network_pending') or self._fixed_progress.get('walking_snap_network_pending')) else failed_index,
                                   fixed_progress=self._fixed_progress)
             # If there is an upper bound, never fetch a cell that cannot
             # improve it by the requested tolerance, except to certify snaps.
@@ -2624,7 +2624,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if result is None:
             # Nearest-snap proof alone is insufficient for abandoning the
             # radius-based recovery policy. Require the entire snap domain.
-            no_route = (not self._fixed_progress.get('walking_snap_network_pending') and graph_checked and diagnostics['graph_snap_radius_covered']
+            no_route = (not getattr(self,'_fixed_progress',{}).get('walking_snap_network_pending') and graph_checked and diagnostics['graph_snap_radius_covered']
                         and (graph_bounds['lower_seconds'] == inf or graph_bounds.get('fixed_unreachable_sealed',False)))
             recovery = getattr(self, '_snap_recovery', None)
             decisive = no_route and not (recovery and recovery.exhausted)
@@ -2958,7 +2958,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
                                    for i,m in enumerate(modes))
                 if exact is not None: break
-            if clean and exact is None and 'walking' in modes and not self._fixed_progress.get('gps_snap_network_pending'):
+            if (clean and exact is None and 'walking' in modes and not self._fixed_progress.get('gps_snap_network_pending')
+                    and (error is None or modes[error.index]=='walking')):
                 anchor=modes.index('stationary') if 'stationary' in modes else None
                 slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
                 domain=solve_kwargs['snap_radii']
@@ -2966,7 +2967,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
                     profiles['walking'].graph,coverage,points,slots,normal,candidates,
                     target=points[anchor] if anchor is not None else None,
-                    target_radius=domain[anchor] if anchor is not None else None,
+                    target_radius=domain[anchor] if anchor is not None else None,target_all=zone_target,
                     shared_nodes=shared,cancel=self.search_cancel_probe()))
                 if plan:
                     solve_kwargs['walking_start_choices']=plan
@@ -2978,6 +2979,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         error=exc;exact=None;bounds={'skip_reason':'snap_failed'}
                     self._fixed_progress['snap_m']=domain
                     self._fixed_progress['recovery_stage']=5 if solve_kwargs['recover_car_start'] else 2
+                    if exact is None:
+                        # One geographic recovery assignment is not a proof
+                        # that all alternative walking attachments fail.
+                        bounds={'skip_reason':'walking_recovery_route_unproven'}
                     self.log('WALK SNAP recovery sources=%s offsets_m=%s found=%s',tuple(i+1 for i in plan),
                              tuple(round(c[2],2) for c in plan.values()),exact is not None)
                 if pending:
@@ -3277,12 +3282,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             boundary_probe=zone_probe,cancel=self.search_cancel_probe()))
                         error=None
                     except SnapError as exc:error=exc
+                    if exact is None:graph_bounds={'skip_reason':'walking_recovery_route_unproven'}
                     self.log('WALK ZONE SNAP recovery sources=%s offsets_m=%s found=%s',tuple(i+1 for i in plan),
                              tuple(round(c[2],2) for c in plan.values()),exact is not None)
                 if pending:
                     self._fixed_progress.update(walking_snap_network_pending=True,gps_snap_frontier_keys=frontier)
                     graph_bounds={'skip_reason':'walking_network_incomplete'}
             if error is not None: raise error
+            if exact is not None:
+                self.log('WALK ZONE SNAP selected offsets_m=%s radii_m=%s recovery=%s',
+                         tuple(round(v,2) for v in exact['snap_m']),tuple(exact['snap_domain_m']),
+                         bool(exact.get('walking_snap_recovered')))
             checked=await self.check_boundary(points,exact,candidates,graph_bounds=graph_bounds)
             return select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds),checked
         exact=None
@@ -3356,6 +3366,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                  time.monotonic()-start,selected is not None,(selected or {}).get('travel_seconds'),
                  (selected or {}).get('optimality_gap_seconds'),checked)
         if selected:
+            self.log('WALK SNAP selected offsets_m=%s recovery=%s',tuple(round(v,2) for v in selected['snap_m']),
+                     selected.get('snap_strategy')=='alternative_local')
             self.detail('TOLERANCE gap_s=%.3f allowed_s=%.3f within=%s held_previous=%s exact_boundary=%s',selected['optimality_gap_seconds'],self.tolerance_seconds(),selected['within_tolerance'],selected['held_previous_point'],checked)
         return selected,checked
 
@@ -3410,6 +3422,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.uncertainty_key=(self.graph,key)
             self.uncertainty_result=data
             self.log('UNCERTAINTY mixed elapsed=%.3fs status=%s',self._uncertainty_elapsed,data['uncertainty_status'])
+            return data
+        if result.get('walking_snap_recovered'):
+            data=empty_estimate(accuracy,fixed=0 in self.routing_speeds(points))
+            data.update(uncertainty_status='alternative_snap',uncertainty_method='not_evaluated')
             return data
         if result.get('snap_strategy') == 'alternative_local':
             # Ordinary GPS scenarios use nearest-only snapping; mixing the

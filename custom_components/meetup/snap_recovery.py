@@ -85,7 +85,7 @@ class Components:
 
 
 def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,target=None,
-                           target_radius=None,shared_nodes=None,cancel=None):
+                           target_radius=None,target_all=True,shared_nodes=None,cancel=None):
     """Geographic recovery only after failure of the normal walking route.
 
     A pedestrian may use a small closed component when it serves the actual
@@ -106,7 +106,9 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
         # No target-domain certificate until every possible attachment is loaded.
         if coverage.clearance(target)<=target_radius+SAFETY_M:
             return {},True,components.frontier(set(labels.values()),candidates)
-        targets=radius_snaps(graph,target,target_radius,directed_endpoints=True,endpoint_edges=range(len(graph.edges)))
+        targets=radius_snaps(graph,target,target_radius,directed_endpoints=target_all,
+                             endpoint_edges=range(len(graph.edges)) if target_all else ())
+        if not target_all: targets=targets[:1]
         possible={components.label(c) for c in targets}
     else:
         possible=None
@@ -136,11 +138,20 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
         options[i]=(o,*(c for c in alternatives if c!=o))
         for c in options[i]:components.label(c)
     if target is not None:
-        changed={}
+        changed={};unresolved=set()
+        targets_open=any(not components.closed[label] for label in possible)
         for i,opts in options.items():
             if serves(labels[i]):continue
-            selected=next((c for c in opts if serves(components.label(c)) and components.closed[labels[i]]),None)
-            if selected is not None and selected!=original[i]:changed[i]=selected
+            for c in opts:
+                label=components.label(c)
+                if serves(label):
+                    if c!=original[i]:changed[i]=c
+                    break
+                # An earlier open candidate may still join an open target
+                # component. Don't replace it with a farther one yet.
+                if targets_open and not components.closed[label]:
+                    unresolved.add(label)
+        if unresolved:return {},True,components.frontier(unresolved,candidates)
         return changed,False,()
     # A common weak component containing a shared stopping point. Prefer
     # retaining nearest starts, then geometric connector lengths.
@@ -153,8 +164,26 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
                fsum(selected[i][2] for i in indices),
                max(selected[i][2] for i in indices),tuple((i,selected[i]) for i in indices))
         feasible.append((score,selected))
-    if not feasible:return {},False,()
-    _,selected=min(feasible)
+    # Optimistically merge all open candidate components and allow a
+    # future shared stop there. If this could select a geographically
+    # preferable assignment, expand those boundaries before committing.
+    open_label=object()
+    def relaxed(c):
+        label=components.label(c)
+        return label if components.closed[label] else open_label
+    relaxed_common=set.intersection(*(set(relaxed(c) for c in opts) for opts in options.values()))
+    best=min(feasible) if feasible else None
+    if open_label in relaxed_common:
+        selected_open={i:next(c for c in opts if relaxed(c) is open_label) for i,opts in options.items()}
+        score=(sum(selected_open[i]!=original[i] for i in indices),
+               fsum(selected_open[i][2] for i in indices),
+               max(selected_open[i][2] for i in indices),tuple((i,selected_open[i]) for i in indices))
+        if best is None or score<best[0]:
+            unresolved={components.label(c) for opts in options.values() for c in opts
+                        if relaxed(c) is open_label}
+            return {},True,components.frontier(unresolved,candidates)
+    if best is None:return {},False,()
+    _,selected=best
     return {i:c for i,c in selected.items() if c!=original[i]},False,()
 
 

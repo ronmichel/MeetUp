@@ -3008,7 +3008,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         break
                 if exact is not None: break
             if (clean and exact is None and 'walking' in modes and not self._fixed_progress.get('wide_snap_deferred') and not self._fixed_progress.get('gps_snap_network_pending')
-                    and (error is None or modes[error.index]=='walking')):
+                    and error is None):
                 anchor=modes.index('stationary') if 'stationary' in modes else None
                 slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
                 domain=solve_kwargs['snap_radii']
@@ -3119,9 +3119,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     prior_items=witness[4] if (static_reused and static_ready and clean and witness is not None
                         and witness[0] is profiles['car'] and witness[1] is index
                         and witness[2] is client and witness[3]==witness_key
-                        and previous.get('within_tolerance') and previous.get('traffic_model_complete')) else ()
+                        and (previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')) and previous.get('traffic_model_complete')) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance')),previous_witness=prior_items)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')),previous_witness=prior_items)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
@@ -3355,7 +3355,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     proof_payload=None
                     self.detail('ZONE SNAP defer wider radius until corridor expansion')
                     break
-            if exact is None and coverage is not None and not self.map_conflicting() and not self._fixed_progress.get('wide_snap_deferred'):
+            if exact is None and error is None and coverage is not None and not self.map_conflicting() and not self._fixed_progress.get('wide_snap_deferred'):
                 anchor=speeds.index(0)
                 slots=[i for i,v in enumerate(speeds) if v and points[i]!=points[anchor]]
                 plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,

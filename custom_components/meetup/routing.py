@@ -101,7 +101,10 @@ class Graph:
 
     @cached_property
     def spatial_index(self):
-        return self._build_index()
+        started=time.monotonic()
+        result=self._build_index()
+        _LOGGER.debug('ROUTING INDEX spatial edges=%d elapsed=%.3fs',len(self.edges),time.monotonic()-started)
+        return result
 
     def reuse_geometry(self, previous):
         """Reuse only identical edge-index/coordinate prefixes, never snaps.
@@ -153,21 +156,27 @@ class Graph:
 
     @cached_property
     def incidence(self):
+        started=time.monotonic()
         result=defaultdict(list)
         for i,e in enumerate(self.edges):
             result[e.u].append(i)
             result[e.v].append(i)
-        return dict(result)
+        result=dict(result)
+        _LOGGER.debug('ROUTING INDEX incidence nodes=%d elapsed=%.3fs',len(result),time.monotonic()-started)
+        return result
 
     @cached_property
     def adjacency(self):
+        started=time.monotonic()
         result=defaultdict(list)
         for e in self.edges:
             if e.forward:
                 result[e.u].append((e.v,e.length))
             if e.backward:
                 result[e.v].append((e.u,e.length))
-        return dict(result)
+        result=dict(result)
+        _LOGGER.debug('ROUTING INDEX adjacency nodes=%d elapsed=%.3fs',len(result),time.monotonic()-started)
+        return result
 
 
     @cached_property
@@ -178,6 +187,7 @@ class Graph:
         the existing forward adjacency is also the reverse adjacency.
         Directed graphs need a separate index; parallel arcs are retained.
         """
+        started=time.monotonic()
         if all(e.forward == e.backward for e in self.edges):
             return self.adjacency
         result = defaultdict(list)
@@ -186,7 +196,9 @@ class Graph:
                 result[e.v].append((e.u, e.length))
             if e.backward:
                 result[e.u].append((e.v, e.length))
-        return dict(result)
+        result=dict(result)
+        _LOGGER.debug('ROUTING INDEX reverse_adjacency nodes=%d elapsed=%.3fs',len(result),time.monotonic()-started)
+        return result
 
     @cached_property
     def snap_cache(self):
@@ -217,8 +229,14 @@ class GraphView:
             self.extra_incidence[e.u].append(j)
             self.extra_incidence[e.v].append(j)
         self.affected = affected
+        self.edge_count=len(base.edges)-len(self.removed)+len(self.added)
+
+    @cached_property
+    def adjacency(self):
+        # Fixed targets use incoming arcs only. Never build a second,
+        # forward adjacency dictionary solely to construct a GPS view.
         overlay={}
-        for u in affected:
+        for u in self.affected:
             arcs=[]
             for j in self.incident(u):
                 e=self.edge(j)
@@ -227,14 +245,14 @@ class GraphView:
                 if e.v==u and e.backward:
                     arcs.append((e.u,e.length))
             overlay[u]=arcs
-        self.adjacency=ChainMap(overlay,base.adjacency)
-        self.edge_count=len(base.edges)-len(self.removed)+len(self.added)
+        return ChainMap(overlay,self.base.adjacency)
 
     @cached_property
     def reverse_adjacency(self):
         """Share unaffected incoming arcs; replace split endpoints only."""
         base = self.base.reverse_adjacency
-        if base is self.base.adjacency:
+        if base is self.base.__dict__.get('adjacency'):
+            # Do not force forward adjacency construction to test identity.
             # Split edges inherit the direction of their base edge.
             return self.adjacency
         overlay = {}

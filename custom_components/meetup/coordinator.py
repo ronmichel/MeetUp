@@ -628,7 +628,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if peak is None and old is not None:
             peak=max((distance(a,b) for i,a in enumerate(old) for b in old[i+1:]),default=0.)
         peak=max(span,peak or 0.) if car and old is not None else span
-        contracted=old is not None and span<=peak/2 and peak-span>=3000.
+        prior_peak=peak
+        contracted=old is not None and span<=prior_peak/2 and prior_peak-span>=3000.
+        if not car and old is not None:
+            prior_span=max((distance(a,b) for i,a in enumerate(old) for b in old[i+1:]),default=0.)
+            contracted=span<=prior_span/2 and prior_span-span>=3000.
         self._local_window_peak_span=peak
         # Short trips should not inherit a large earlier driving or walking
         # region. A seed-only window is a hint: the ordinary snap/route

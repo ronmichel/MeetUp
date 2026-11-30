@@ -127,7 +127,8 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
                 c.request_source_settings(mod.entry_settings(e.data,e.options))
             hass=types.SimpleNamespace(states=states,config_entries=types.SimpleNamespace(async_update_entry=update))
             entities=[]
-            await mod.async_setup_entry(hass,entry,entities.extend)
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):
+                await mod.async_setup_entry(hass,entry,entities.extend)
             self.assertEqual(len(entities),6)
             for item in entities: item.hass=hass
             with patch.object(mod,'excluded_trackers',return_value=['device_tracker.meetup']),patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):

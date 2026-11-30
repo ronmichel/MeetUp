@@ -332,9 +332,10 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
             c._mode_listeners=set();c._explicit_modes=set();c._restored_modes={};c._mode_defaults=(False,False);c._mode_started=False; c._mode_generation=0
             entry=types.SimpleNamespace(entry_id='e',title='MeetUp',runtime_data=c)
             entities=[];await mod.async_setup_entry(None,entry,entities.extend)
-            self.assertEqual(len(entities),8);self.assertEqual(entities[0]._attr_unique_id,'e_car_mode_1')
-            a,b,traffic,mixed,other,_,_,_=entities
-            self.assertTrue(a.available);self.assertFalse(a.is_on)
+            self.assertEqual(len(entities),2)
+            self.assertEqual([e._attr_unique_id for e in entities],['e_traffic_mode_1','e_traffic_mode_2'])
+            traffic,other=entities
+            self.assertFalse(traffic.available);self.assertFalse(traffic.is_on)
             writes=[]
             for i,item in enumerate(entities):
                 item.entity_id=f'switch.test_{i}'
@@ -342,23 +343,24 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
                 item.async_on_remove=lambda fn:None
                 item.async_get_last_state=AsyncMock(return_value=None)
                 item.async_get_last_extra_data=AsyncMock(return_value=None)
-            a.async_get_last_state=AsyncMock(return_value=types.SimpleNamespace(state='on'))
+            traffic.async_get_last_extra_data=AsyncMock(return_value=mod.ModeRestoreData(True))
             base=mod.MeetingEntity.__mro__[1]
             with patch.object(mod.MeetingEntity,'async_added_to_hass',new=AsyncMock()), patch.object(base,'_handle_coordinator_update',lambda item:item.async_write_ha_state(),create=True):
                 for item in entities: await item.async_added_to_hass()
-                self.assertTrue(a.is_on); self.assertFalse(b.is_on);self.assertTrue(traffic.available)
+                self.assertFalse(traffic.available);self.assertFalse(traffic.is_on)
+                self.assertEqual(traffic.extra_restore_state_data.as_dict(),{'preference':True})
+                c.set_travel_mode(0,'car')
+                self.assertTrue(traffic.available);self.assertTrue(traffic.is_on)
+                c.set_travel_mode(0,'taxi')
+                self.assertTrue(traffic.available);self.assertTrue(traffic.is_on)
+                await traffic.async_turn_off();self.assertFalse(traffic.is_on)
                 await traffic.async_turn_on();self.assertTrue(traffic.is_on)
-                self.assertTrue(mixed.available);self.assertFalse(mixed.is_on)
-                await mixed.async_turn_on();self.assertTrue(mixed.is_on)
-                self.assertEqual(mixed.extra_restore_state_data.as_dict(),{'preference':True})
-                writes.clear(); await b.async_turn_on()
-                self.assertEqual(set(writes),{('e_car_mode_1',False),('e_stationary_mode_1',True),('e_traffic_mode_1',False),('e_mixed_routing_mode_1',False)})
-                self.assertTrue(b.is_on);self.assertFalse(a.is_on);self.assertFalse(traffic.available)
-                writes.clear(); await b.async_turn_on();self.assertEqual(writes,[])
-                await a.async_turn_on();self.assertTrue(a.is_on);self.assertFalse(b.is_on);self.assertTrue(mixed.is_on)
-                await a.async_turn_off();self.assertFalse(a.is_on);self.assertFalse(b.is_on);self.assertFalse(mixed.available)
-                self.assertEqual(mixed.extra_restore_state_data.as_dict(),{'preference':True})
-                self.assertFalse(other.is_on)
+                c.set_travel_mode(0,'stationary')
+                self.assertFalse(traffic.available);self.assertFalse(traffic.is_on)
+                self.assertEqual(traffic.extra_restore_state_data.as_dict(),{'preference':True})
+                writes.clear();c.set_travel_mode(0,'stationary');self.assertEqual(writes,[])
+                c.set_travel_mode(0,'car')
+                self.assertTrue(traffic.is_on);self.assertFalse(other.is_on)
 
 
 

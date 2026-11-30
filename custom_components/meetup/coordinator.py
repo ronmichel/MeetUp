@@ -2466,7 +2466,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # The completed frozen model stays usable. This is only a
                 # freshness diagnostic, never a failure or a solver blocker.
                 run=getattr(self,'_traffic_run',None)
-                count=max(1,sum(t<=time.monotonic() for t in getattr(run,'used_expiries',())))
+                now=self.traffic_clock()
+                count=max(1,sum(t<=now for t in getattr(run,'used_expiries',())))
                 meta=dict(traffic_refresh_due=True,traffic_tiles_past_ttl=count)
                 raw={**raw,**meta}
                 if self.last_result is not None: self.last_result.update(meta)
@@ -2974,6 +2975,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 domain=radii if stage==2 else expanded
                 if stage==5 and expanded==radii: break
                 solve_kwargs['recover_car_start']=stage==5
+                solve_kwargs.pop('walking_start_choices',None)
                 self._fixed_progress.clear()
                 solve_kwargs['snap_radii']=domain
                 try:
@@ -2992,6 +2994,42 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self.log('GPS SNAP source=%s projected=%s public=%s excluded=%s outside_main=%s nearest_m=%s selected_m=%s open_components=%s frontier_cells=%s',
                                  slot,diagnostic['projected'],diagnostic['public'],diagnostic['excluded'],diagnostic['outside_main'],
                                  diagnostic['nearest_public_m'],diagnostic['selected_m'],diagnostic['open_components'],diagnostic['frontier_cells'])
+                if (clean and exact is None and 'walking' in modes and not self._fixed_progress.get('gps_snap_network_pending')
+                        and error is None):
+                    anchor=modes.index('stationary') if 'stationary' in modes else None
+                    slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
+                    domain=solve_kwargs['snap_radii']
+                    reach=self._fixed_progress.pop('walking_car_reachability',None)
+                    shared,possible,car_frontier=(await self.hass.async_add_executor_job(partial(car_stop_reachability,
+                        profiles['car'].graph,coverage,*reach,index.nodes,candidates,self.search_cancel_probe()))
+                        if reach is not None else (set(),set(),()))
+                    plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
+                        profiles['walking'].graph,coverage,points,slots,normal,candidates,
+                        target=points[anchor] if anchor is not None else None,
+                        target_radius=domain[anchor] if anchor is not None else None,target_all=zone_target,
+                        shared_nodes=shared,possible_shared_nodes=possible,car_frontier=car_frontier,cancel=self.search_cancel_probe()))
+                    if plan:
+                        solve_kwargs['walking_start_choices']=plan
+                        self._fixed_progress.clear()
+                        try:
+                            exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                            error=None
+                        except SnapError as exc:
+                            error=exc;exact=None;bounds={'skip_reason':'snap_failed'}
+                        self._fixed_progress['snap_m']=domain
+                        self._fixed_progress['recovery_stage']=5 if solve_kwargs['recover_car_start'] else 2
+                        if exact is None:
+                            # One geographic recovery assignment is not a proof
+                            # that all alternative walking attachments fail.
+                            bounds={'skip_reason':'walking_recovery_route_unproven'}
+                        self.log('WALK SNAP recovery sources=%s offsets_m=%s found=%s',tuple(i+1 for i in plan),
+                                 tuple(round(c[2],2) for c in plan.values()),exact is not None)
+                    if pending:
+                        self._fixed_progress.update(walking_snap_network_pending=True,gps_snap_frontier_keys=frontier)
+                        bounds={'skip_reason':'walking_network_incomplete'}
+                        self.log('WALK SNAP awaiting open network frontier_cells=%d',len(frontier))
+                if self._fixed_progress.get('walking_snap_network_pending'):
+                    break
                 if stage==2:
                     # A wider car/zone attachment cannot repair a missing
                     # walking start. Keep the failed source's normal radius.
@@ -3009,40 +3047,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self.detail('CAR SNAP defer wider radius until corridor expansion')
                         break
                 if exact is not None: break
-            if (clean and exact is None and 'walking' in modes and not self._fixed_progress.get('wide_snap_deferred') and not self._fixed_progress.get('gps_snap_network_pending')
-                    and error is None):
-                anchor=modes.index('stationary') if 'stationary' in modes else None
-                slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
-                domain=solve_kwargs['snap_radii']
-                reach=self._fixed_progress.pop('walking_car_reachability',None)
-                shared,possible,car_frontier=(await self.hass.async_add_executor_job(partial(car_stop_reachability,
-                    profiles['car'].graph,coverage,*reach,index.nodes,candidates,self.search_cancel_probe()))
-                    if reach is not None else (set(),set(),()))
-                plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
-                    profiles['walking'].graph,coverage,points,slots,normal,candidates,
-                    target=points[anchor] if anchor is not None else None,
-                    target_radius=domain[anchor] if anchor is not None else None,target_all=zone_target,
-                    shared_nodes=shared,possible_shared_nodes=possible,car_frontier=car_frontier,cancel=self.search_cancel_probe()))
-                if plan:
-                    solve_kwargs['walking_start_choices']=plan
-                    self._fixed_progress.clear()
-                    try:
-                        exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
-                        error=None
-                    except SnapError as exc:
-                        error=exc;exact=None;bounds={'skip_reason':'snap_failed'}
-                    self._fixed_progress['snap_m']=domain
-                    self._fixed_progress['recovery_stage']=5 if solve_kwargs['recover_car_start'] else 2
-                    if exact is None:
-                        # One geographic recovery assignment is not a proof
-                        # that all alternative walking attachments fail.
-                        bounds={'skip_reason':'walking_recovery_route_unproven'}
-                    self.log('WALK SNAP recovery sources=%s offsets_m=%s found=%s',tuple(i+1 for i in plan),
-                             tuple(round(c[2],2) for c in plan.values()),exact is not None)
-                if pending:
-                    self._fixed_progress.update(walking_snap_network_pending=True,gps_snap_frontier_keys=frontier)
-                    bounds={'skip_reason':'walking_network_incomplete'}
-                    self.log('WALK SNAP awaiting open network frontier_cells=%d',len(frontier))
             self._fixed_progress.pop('walking_car_reachability',None)
             if clean and exact is not None and not exact.get('gps_snap_network_pending'):
                 self._static_mixed_memo=(profiles['car'],index,static_key,
@@ -3173,17 +3177,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if self._map_priority_result is None: self._map_priority_result=static_selected
                         self._traffic_meta['traffic_static_map_pending']=True
         if exact is not None:
-            uncertain=recovery and any(offset>normal+1e-6 and ((m=='car' and (mixed[i] or accuracy[i] is None or offset>float(accuracy[i])+1e-6)) or (m=='stationary' and not self.source_is_zone(members[i][0]))) for i,(m,offset) in enumerate(zip(modes,exact['snap_m'])))
-            exact.update(snap_recovery_stage=5 if recovery else 2,snap_recovery_expanded=recovery,snap_recovery_uncertain=bool(uncertain))
+            exact.update(snap_recovery_stage=5 if recovery else 2,snap_recovery_expanded=recovery)
             exact['car_unsupported_restrictions']=profiles['car'].unsupported
             exact['car_model']='osm_traffic_estimate' if sources and self._traffic_meta.get('traffic_status') in ('vector_model','green_interval_model','partial') else 'osm_static_estimate'
             if sources: exact.update(self._traffic_meta)
-        if exact is not None:
-            self.log('SNAP selected modes=%s offsets_m=%s radii_m=%s walking_recovery=%s',
-                     tuple(modes),tuple(round(v,2) for v in exact['snap_m']),tuple(radii),
-                     bool(exact.get('walking_snap_recovered')))
         checked=await self.check_boundary(points,exact,candidates,graph_bounds=bounds)
         selected=select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds)
+        if selected is not None:
+            selected['snap_recovery_uncertain']=bool(recovery and any(
+                offset>normal+1e-6 and ((m=='car' and (mixed[i] or accuracy[i] is None or offset>float(accuracy[i])+1e-6))
+                or (m=='stationary' and not self.source_is_zone(members[i][0])))
+                for i,(m,offset) in enumerate(zip(modes,selected['snap_m']))))
+            self.log('SNAP selected modes=%s offsets_m=%s radii_m=%s walking_recovery=%s',
+                     tuple(modes),tuple(round(v,2) for v in selected['snap_m']),tuple(radii),
+                     bool(selected.get('walking_snap_recovered')))
         if selected and sources:
             if self._traffic_meta.get('traffic_reason')=='osm_first' or self._traffic_meta.get('traffic_static_map_pending'):
                 selected['within_tolerance']=False

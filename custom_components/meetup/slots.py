@@ -1,6 +1,6 @@
 """Permanent UI slots and a transactional, reload-free routing dimension."""
 import logging
-from .const import DOMAIN,MAX_PERSONS,DEFAULT_PERSONS,entry_settings,configured_trackers
+from .const import DOMAIN,MAX_PERSONS,DEFAULT_PERSONS,DEFAULTS,entry_settings,configured_trackers
 _LOGGER=logging.getLogger(__name__)
 SLOT_KEYS=('person','route','departure_status','departure_delay','departure',
            'coordinate_tracker','source','travel_mode','traffic_mode','walking_speed')
@@ -177,6 +177,7 @@ class SlotConfiguration:
         self.closed=False
         self.visible=None
         self.catalog=None
+        self.global_reload_requested=False
 
     def start(self):
         if self.catalog is None:self.catalog=acquire_catalog(self.hass,self.catalog_changed)
@@ -205,6 +206,7 @@ class SlotConfiguration:
     def resume(self):
         if not self.closed:return
         self.closed=False
+        self.global_reload_requested=False
         self.signature=None
         self.start()
         self.changed()
@@ -283,6 +285,10 @@ class SlotConfiguration:
         """Under maintenance lock, with no awaits or active solver snapshot."""
         if self.closed or self.ready is None or self.ready!=self.generation:return False
         proposed=desired_settings(self.entry)
+        current=getattr(self.coordinator,'_configured_settings',None) or self.coordinator.settings
+        if any(current.get(k)!=proposed.get(k) for k in DEFAULTS):
+            # Do not accidentally mark unrelated global options as applied.
+            return False
         error=self._validate(proposed,fresh=True)
         if error:
             self.ready=None
@@ -291,6 +297,7 @@ class SlotConfiguration:
         options={**self.entry.options,'person_count':proposed['person_count'],'max_area':proposed['max_area']}
         for i,source in enumerate(configured_trackers(proposed),1):options[f'tracker_{i}']=source
         self.coordinator.apply_slot_configuration(proposed,self.entry)
+        self.coordinator.data=self.coordinator.pending_mode_data()
         self.ready=None
         self.pending=None
         if options!=self.entry.options:self.hass.config_entries.async_update_entry(self.entry,options=options)

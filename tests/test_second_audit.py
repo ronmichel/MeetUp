@@ -206,7 +206,7 @@ class UIRegressions(unittest.TestCase):
         for endpoint in ('https://example.org:abc/api','https://example.org:65536/api','https://example.org:0/api','https://a b.org/api','https://user@a.org/api'):
             self.assertEqual(flow.validate({**data,'endpoint':endpoint}),{'endpoint':'invalid_endpoint'})
         self.assertEqual(flow.validate({**data,'name':''}),{'name':'invalid_name'})
-        self.assertEqual(flow.validate({**data,'daily_requests':1.5}),{'base':'invalid_number'})
+        self.assertEqual(flow.validate({**data,'daily_requests':1.5}),{'daily_requests':'invalid_number'})
 
     def test_entities_handle_none_and_short_arrays(self):
         _,sensor,tracker=load_ui()

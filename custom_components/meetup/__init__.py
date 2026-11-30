@@ -77,17 +77,21 @@ async def _reload(hass, entry):
     coordinator=getattr(entry,'runtime_data',None)
     controller=getattr(coordinator,'slot_configuration',None)
     if controller is not None:
-        if controller.closed:return
+        if controller.closed or controller.global_reload_requested:return
         from .const import DEFAULTS
         current=coordinator._configured_settings
         proposed=entry_settings(entry.data,entry.options)
         if all(current.get(k)==proposed.get(k) for k in DEFAULTS):
             controller.changed()
             return
+        controller.global_reload_requested=True
     elif coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
         return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
-    await hass.config_entries.async_reload(entry.entry_id)
+    try:
+        await hass.config_entries.async_reload(entry.entry_id)
+    finally:
+        if controller is not None:controller.global_reload_requested=False
 
 
 async def async_unload_entry(hass, entry):

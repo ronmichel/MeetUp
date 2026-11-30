@@ -46,9 +46,15 @@ class MeetingEntity(CoordinatorEntity):
     # auxiliary diagnostics. Suppressing changing states is a separate concern.
     _unrecorded_attributes = frozenset({MATCH_ALL})
 
-    def __init__(self, coordinator, entry, key):
+    def __init__(self, coordinator, entry, key, *, entity_domain=None, object_id=None):
         super().__init__(coordinator)
         self._attr_unique_id = f'{entry.entry_id}_{key}'
+        # HA treats a pre-registration entity_id as a suggestion. The
+        # registry remains authoritative for existing entries and resolves
+        # collisions across independent MeetUp configurations. Never derive
+        # this suggestion from a source name, language or device title.
+        if entity_domain is not None:
+            self.entity_id = f'{entity_domain}.{DOMAIN}_{object_id or key}'
         self._attr_translation_key = key
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,

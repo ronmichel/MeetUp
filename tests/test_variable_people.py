@@ -330,8 +330,40 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                     entity=next(e for e in entities if e._attr_unique_id=='e_'+key)
                     self.assertEqual(entity._attr_translation_key,translation)
                     self.assertEqual(entity._attr_translation_placeholders,{'tracker':f'Tracker Name {i+1}'})
+            expected={'individual_time':'travel_time','individual_route':'route_distance',
+                      'departure_time':'departure_time','departure_status':'departure_status',
+                      'departure_delay':'departure_delay'}
+            per_slot=[e for e in entities if e._attr_translation_key in expected]
+            before=[(e.entity_id,e._attr_unique_id) for e in per_slot]
+            for e in per_slot:
+                self.assertEqual(e.entity_id,f'sensor.meetup_{expected[e._attr_translation_key]}_{e.i+1}')
+            globals_={e._attr_translation_key:e.entity_id for e in entities if isinstance(e,sensor.SensorEntity) and not hasattr(e,'i')}
+            self.assertEqual(globals_,{'meeting_time':'sensor.meetup_meeting_time',
+                'time_uncertainty':'sensor.meetup_meeting_time_uncertainty',
+                'status':'sensor.meetup_status','meeting_timestamp':'sensor.meetup_meeting_timestamp'})
+            # Change every source and name. The suggested IDs do not change,
+            # even if a different device title is used when constructing them.
+            c.trackers=[f'person.replacement_{i+1}' for i in range(n)]
+            for i,t in enumerate(c.trackers):
+                states[t]=types.SimpleNamespace(attributes={'friendly_name':f'Changed {i+1}'})
+            entry.title='Another configuration title'
+            new=[];await sensor.async_setup_entry(c.hass,entry,new.extend)
+            self.assertEqual([(e.entity_id,e._attr_unique_id) for e in new if e._attr_translation_key in expected],before)
+            self.assertTrue(all(e._attr_translation_placeholders['tracker']==f'Changed {e.i+1}' for e in new if e._attr_translation_key in expected))
+            # The live name update changes registry original_name only,
+            # not a custom registered ID or the persistent unique ID.
+            entity=per_slot[0]
+            entity.entity_id='sensor.user_custom_route'
+            entity.hass=c.hass
+            registry=types.SimpleNamespace(async_get=lambda eid:types.SimpleNamespace(original_name='Old name'),
+                async_update_entity=unittest.mock.Mock())
+            with patch.object(sensor.MeetingEntity,'name','Changed display name',create=True), patch.object(sensor.er,'async_get',return_value=registry,create=True):
+                self.assertTrue(entity.sync_source_name())
+            registry.async_update_entity.assert_called_once_with('sensor.user_custom_route',original_name='Changed display name')
+            self.assertEqual(entity.entity_id,'sensor.user_custom_route')
+            self.assertEqual(entity._attr_unique_id,before[0][1])
             c.hass=None
-            self.assertEqual(sensor.source_name(c,0),trackers[0])
+            self.assertEqual(sensor.source_name(c,0),c.trackers[0])
 
     async def test_schedule_rejects_mismatched_physical_lengths(self):
         mod=fixtures.get_coordinator();now=datetime(2026,11,25,18,tzinfo=timezone.utc)

@@ -24,7 +24,7 @@ class ModeSwitch(MeetingEntity, SwitchEntity, RestoreEntity):
     def __init__(self, c, entry, i):
         self.i = i
         key = self.mode + '_mode'
-        super().__init__(c, entry, f'{key}_{i+1}')
+        super().__init__(c, entry, f'{key}_{i+1}', entity_domain='switch')
         self._attr_translation_key = key
         self._attr_translation_placeholders = {'tracker': source_name(c, i)}
 

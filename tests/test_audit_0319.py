@@ -1,5 +1,7 @@
 """Regressions for the v0.3.18 audit, applied to v0.3.19."""
 import asyncio
+import sys
+import types
 import ast
 import sqlite3
 import tempfile
@@ -97,9 +99,11 @@ class CoordinatorHardening(unittest.IsolatedAsyncioTestCase):
             owner=shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='other')
             shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='failed')
             entry=SimpleNamespace(entry_id='failed',title='fixture')
+            core=types.ModuleType('homeassistant.core')
+            core.callback=lambda f:f
             with patch.object(integration,'MeetingCoordinator',return_value=SimpleNamespace(traffic_client=owner,person_count=2)), \
                  patch.object(integration,'sync_slot_registry'),patch.object(integration,'restore_slot_preferences'), \
-                 patch.object(integration,'sync_source_controls'):
+                 patch.dict(sys.modules,{'homeassistant.core':core}):
                 with self.assertRaises(type(error)): await integration.async_setup_entry(hass,entry)
             self.assertNotIn('meetup_source_catalog',hass.data)
             for unsubscribe in unsubscribers:unsubscribe.assert_called_once()

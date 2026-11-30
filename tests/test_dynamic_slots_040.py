@@ -467,6 +467,7 @@ class DraftControlRegression(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
             entry=types.SimpleNamespace(entry_id='z',title='MeetUp',data=c.settings,options={},runtime_data=c)
+            c.hass.states['zone.example'].attributes['friendly_name']='Destination'
             speed=mod.WalkingSpeed(c,entry,0)
             self.assertFalse(speed.available)
             c.trackers[0]=''
@@ -486,3 +487,16 @@ class DraftControlRegression(unittest.IsolatedAsyncioTestCase):
             ('traffic_refresh_stationary','bad','invalid_traffic')):
             with self.subTest(key=key):
                 self.assertEqual(flow.validate({**base,key:value}),{key:error})
+
+
+    def test_catalog_start_failure_unsubscribes_partial_listener(self):
+        from tile_test.slots import SourceCatalog
+        unsubscribe=Mock()
+        core=types.ModuleType('homeassistant.core')
+        core.callback=lambda f:f
+        hass=types.SimpleNamespace(bus=types.SimpleNamespace(async_listen=Mock(side_effect=[unsubscribe,RuntimeError('second listener failed')])))
+        catalog=SourceCatalog(hass)
+        with patch.dict(sys.modules,{'homeassistant.core':core}):
+            with self.assertRaises(RuntimeError):catalog.start()
+        unsubscribe.assert_called_once()
+        self.assertEqual(catalog.unsubscribe,[])

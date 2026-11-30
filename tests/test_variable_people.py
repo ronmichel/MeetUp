@@ -314,7 +314,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
         flow,_,_=load_ui()
         data={**settings(2),'traffic_api_key':'fixture-key','traffic_reset_day':7}
         entry=types.SimpleNamespace(entry_id='other',data=data,options={'traffic_reset_day':9})
-        self.assertEqual(flow.validate(dict(data),entries=[entry]),{'base':'conflicting_traffic_reset_day'})
+        self.assertEqual(flow.validate(dict(data),entries=[entry]),{'traffic_reset_day':'conflicting_traffic_reset_day'})
         self.assertEqual(flow.validate({**data,'traffic_reset_day':9},entries=[entry]),{})
         self.assertEqual(flow.validate(dict(data),entries=[entry],entry_id='other'),{})
         self.assertEqual(flow.validate({**data,'traffic_api_key':'different'},entries=[entry]),{})

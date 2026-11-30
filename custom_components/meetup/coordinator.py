@@ -611,7 +611,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.detail('CACHE budget loaded: %d request records, %d download records',
                  len(self.fetch_times), len(self.downloads))
 
-    async def local_working_set(self, keys, points):
+    async def local_working_set(self, keys, points, *, mode_changed=False):
         """Reduce an oversized warm-start footprint, not the durable cache.
 
         A one-cell halo around the connecting corridor is only a seed set;
@@ -628,17 +628,29 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if peak is None and old is not None:
             peak=max((distance(a,b) for i,a in enumerate(old) for b in old[i+1:]),default=0.)
         peak=max(span,peak or 0.) if car and old is not None else span
+        contracted=old is not None and span<=peak/2 and peak-span>=3000.
         self._local_window_peak_span=peak
-        if old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
+        # Short trips should not inherit a large earlier driving or walking
+        # region. A seed-only window is a hint: the ordinary snap/route
+        # certificate may demand more cells. Never trim on every GPS tick.
+        seeds={point_tile(p) for p in points}
+        short=span<=max(1000.,4*float(self.settings['max_snap']))
+        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted):
+            covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
+            if all(covered):
+                self._local_window_anchor=tuple(points)
+                self._local_window_peak_span=span
+                self.log('TILE LOCAL WINDOW old=%d retained=%d reason=short_trip permanent_cache_unchanged=True',len(keys),len(seeds))
+                return seeds
+        if not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
             return set(keys)
         # Mere translation of the starts is not evidence that a car route
         # needs fewer tiles. Only a substantial contraction of trip scale
         # justifies a live trim (half the peak span, at least 3 km shorter).
         # Cold starts, distant teleports and hard area caps remain separate.
-        if old is not None and car and not (span<=peak/2 and peak-span>=3000.):
+        if not mode_changed and old is not None and car and not contracted:
             return set(keys)
         self._local_window_anchor=tuple(points)
-        seeds={point_tile(p) for p in points}
         corridor=set(self.local_corridor(points))|seeds
         window=corridor|{(y+dy,x+dx) for y,x in corridor for dy in (-1,0,1) for dx in (-1,0,1)
                          if 0<=y+dy<(1<<OSM_ZOOM) and 0<=x+dx<(1<<OSM_ZOOM)}
@@ -693,8 +705,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # Do not decompress its tiles or construct an unused graph.
                     self.log('CACHE old active region distant from current starts; keep permanent tiles only')
                     return
-            if points is None or not self.mode_window({point_tile(p) for p in points}):
-                keys = await self.local_working_set(keys,points)
+            # Reassess even a remembered mode window on a cold restore.
+            keys = await self.local_working_set(keys,points,mode_changed=True)
             records = await self.read_tiles(keys)
             if set(records) != keys:
                 self.log('CACHE active snapshot incomplete; rebuild via search')
@@ -1655,20 +1667,23 @@ class MeetingCoordinator(DataUpdateCoordinator):
         local_ready=bool(provider and getattr(self,'_pbf_ready',False))
         limit=max(online_limit,float(self.settings.get('pbf_max_area',DEFAULTS['pbf_max_area']))) if local_ready else online_limit
         prior_modes=tuple((self.last_result or {}).get('travel_modes',()))
-        warm=self.mode_window(seeds) if prior_modes!=self.physical_modes() else frozenset()
+        mode_changed=bool(prior_modes and prior_modes!=self.physical_modes())
+        warm=self.mode_window(seeds) if mode_changed else frozenset()
         if warm:
-            # Use remembered certified cells as hints only. Prefer an active
-            # superset at unchanged coordinates to retain both RAM profiles.
+            # A mode's own footprint is preferable to the union with an
+            # unrelated much larger graph. Small existing graphs may still
+            # profit from retaining a shared RAM profile.
             union=keys|set(warm)
-            if TileCoverage(frozenset(union)).area<=limit+1e-8:
+            own=set(warm)|seeds
+            if local_ready and len(union)>max(4,2*len(own)) and TileCoverage(frozenset(own)).area<=limit+1e-8:
+                keys=own
+            elif TileCoverage(frozenset(union)).area<=limit+1e-8:
                 keys=union
-            elif TileCoverage(warm|seeds).area<=limit+1e-8:
-                keys=set(warm)|seeds
-            self._local_window_anchor=tuple(points)
-            self._local_window_peak_span=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
+            elif TileCoverage(frozenset(own)).area<=limit+1e-8:
+                keys=own
             self.detail('TILE mode window hint cells=%d',len(warm))
-        elif local_ready:
-            keys=await self.local_working_set(keys,points)
+        if local_ready:
+            keys=await self.local_working_set(keys,points,mode_changed=mode_changed)
         if TileCoverage(frozenset(keys)).area > limit + 1e-8:
             keys = trim_active_tiles(keys, seeds, points, limit)
         records = await self.read_tiles(keys)
@@ -3227,39 +3242,66 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._fixed_progress = {}
         graph_bounds = {'skip_reason': 'incomplete_or_conflicting_osm'}
         probe = None
+        proof_payload=None
         coverage = self.coverage()
         if coverage is not None and not (self.cache or {}).get('tile_conflicts') and not (self.cache or {}).get('tile_missing_refs'):
             if candidates is None:
                 candidates = await self.hass.async_add_executor_job(coverage.candidates, points, speeds)
-            cached = getattr(self, '_open_node_index', None)
-            if cached is None or cached[0] is not self.graph or cached[1] != coverage.keys:
-                index = await self.hass.async_add_executor_job(OpenNodeIndex.build, self.graph, coverage)
-                cached = self._open_node_index = (self.graph, coverage.keys, index)
-                self.detail('BOUNDARY open-node index: %d/%d nodes', len(index.nodes), len(self.graph.nodes))
             def probe(offsets, settled, cutoff):
+                nonlocal proof_payload
+                # Ownership remains with this calculation; no copies of the
+                # settled maps and no expensive global index until needed.
+                proof_payload=(offsets,settled,cutoff)
+            async def finish_proof(exact, *, force=False, zone_domain=None, missing=()):
+                nonlocal proof_payload
+                payload,proof_payload=proof_payload,None
+                if payload is None or self._fixed_progress.get('walking_snap_network_pending'):
+                    return
+                if exact is not None and not force:
+                    geometric=await self.hass.async_add_executor_job(partial(coverage.certificate,points,exact,candidates,speeds=speeds))
+                    if geometric['checked']:
+                        graph_bounds.clear()
+                        graph_bounds['skip_reason']='geometric_certificate_sufficient'
+                        return
+                def evaluate():
+                    check_cancelled(self.search_cancel_probe())
+                    cached=getattr(self,'_open_node_index',None)
+                    if cached is None or cached[0] is not self.graph or cached[1]!=coverage.keys:
+                        started=time.monotonic()
+                        index=OpenNodeIndex.build(self.graph,coverage)
+                        cached=self._open_node_index=(self.graph,coverage.keys,index)
+                        _LOGGER.debug('WALK INDEX open_nodes=%d elapsed=%.3fs',len(index.nodes),time.monotonic()-started)
+                    return evaluate_graph_bounds(cached[2],coverage,candidates,points,speeds,*payload)
+                evaluated=await self.hass.async_add_executor_job(evaluate)
                 graph_bounds.clear()
-                graph_bounds.update(evaluate_graph_bounds(cached[2], coverage, candidates, points, speeds, offsets, settled, cutoff))
-        elif coverage is None:
-            graph_bounds = {'skip_reason': 'no_coverage'}
+                graph_bounds.update(evaluated)
+                if zone_domain is not None:
+                    graph_bounds['snap_domain_m']=zone_domain
+                    if missing and 'source_bounds' in graph_bounds:
+                        graph_bounds['fixed_unreachable_sealed']=any(graph_bounds['source_bounds'][i]==inf for i in missing)
+        else:
+            async def finish_proof(exact, **kwargs): pass
+            if coverage is None: graph_bounds={'skip_reason':'no_coverage'}
         context=getattr(self,'_routing_context',None)
         members=context[0].members if context else tuple((i,) for i in range(len(points)))
         if 0 in speeds and self.source_is_zone(members[speeds.index(0)][0]):
             self._snap_recovery=None
             normal=float(self.settings['max_snap'])
             extended=max(normal,float(self.settings.get('car_target_recovery_m',500)))
+            zone_domain=None;zone_missing=()
             def zone_probe(radii,settled,cutoff,missing):
+                nonlocal zone_domain,zone_missing
                 if probe is None: return
                 clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
                 graph_bounds.clear()
                 if not all(d>r+SAFETY_M for d,r in zip(clearance,radii)):
                     graph_bounds['skip_reason']='snap_not_covered';return
                 probe(tuple(0. for _ in points),settled,cutoff)
-                graph_bounds['snap_domain_m']=radii
-                if missing and 'source_bounds' in graph_bounds:
-                    graph_bounds['fixed_unreachable_sealed']=any(graph_bounds['source_bounds'][i]==inf for i in missing)
+                zone_domain,zone_missing=radii,missing
             exact=None;error=None
             for radius,alternative in dict.fromkeys(((normal,False),(extended,False))):
                 self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
+                proof_payload=None;zone_domain=None;zone_missing=()
                 try:
                     exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe()))
                     error=None
@@ -3276,6 +3318,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     target_radius=extended,cancel=self.search_cancel_probe()))
                 if plan:
                     self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
+                    proof_payload=None;zone_domain=None;zone_missing=()
                     try:
                         exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,
                             normal,extended,start_choices=plan,progress=self._fixed_progress,
@@ -3293,6 +3336,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.log('WALK ZONE SNAP selected offsets_m=%s radii_m=%s recovery=%s',
                          tuple(round(v,2) for v in exact['snap_m']),tuple(exact['snap_domain_m']),
                          bool(exact.get('walking_snap_recovered')))
+            if not (exact is None and graph_bounds.get('skip_reason')=='walking_recovery_route_unproven'):
+                await finish_proof(exact,zone_domain=zone_domain,missing=zone_missing)
             checked=await self.check_boundary(points,exact,candidates,graph_bounds=graph_bounds)
             return select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds),checked
         exact=None
@@ -3350,6 +3395,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # proof applies to exactly the same selected connectors.
                 # Other recoveries retain the conservative geometric proof.
                 alt_probe=probe if local_clean and recovery.stable else None
+                proof_payload=None
                 exact=await self.hass.async_add_executor_job(partial(solve,self.graph,points,
                     self.settings['max_snap'],preferred,speeds=speeds,
                     preference_extra_seconds=self.tolerance_seconds(),
@@ -3360,6 +3406,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self.log('SNAP RECOVERY selected offsets_m=%r original_m=%r',exact['snap_m'],exact['snap_original_m'])
         elif local_clean:
             self._local_recovery_memo=None
+        await finish_proof(exact,force=bool(recovery and recovery.choices))
         checked=await self.check_boundary(points,exact,candidates, graph_bounds=graph_bounds)
         selected=select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds)
         self.log('ROUTING done elapsed=%.3fs found=%s travel_s=%s gap_s=%s certified=%s',

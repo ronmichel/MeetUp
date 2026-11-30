@@ -88,6 +88,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(bad['uncertainty_scenarios_planned'],32)
         self.assertLess(bad['uncertainty_scenarios']+bad['uncertainty_failed_scenarios'],32)
 
+    def test_recovered_scenario_requires_complete_radius_and_stops_early(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from tile_test import uncertainty
+        raw,_=island();g=from_osm(raw)
+        pts=[xy(-200),xy(0)];speeds=(1.,1.)
+        selected=solve(g,pts,speeds=speeds)
+        selected.update(optimal_latitude=selected['latitude'],optimal_longitude=selected['longitude'],
+                        optimal_travel_seconds=selected['travel_seconds'])
+        # Nearest and recovered projections are inside coverage, but other
+        # admissible alternatives may exist outside the covered 50 m.
+        coverage=SimpleNamespace(keys=COVER.keys,contains=COVER.contains,clearance=lambda p:50.)
+        with patch.object(uncertainty,'solve',wraps=solve) as solves:
+            out=estimate(g,coverage,pts,[1.,25.],selected,speeds,100)
+        self.assertEqual(out['uncertainty_status'],'incomplete_scenarios')
+        self.assertEqual(out['uncertainty_recovered_scenarios'],0)
+        self.assertEqual(out['uncertainty_failed_scenarios'],1)
+        self.assertEqual(out['uncertainty_scenarios'],8)
+        self.assertEqual(solves.call_count,10)
+        self.assertIsNone(out['time_uncertainty_seconds'])
+
     def test_uncertainty_fixed_target_uses_same_recovery(self):
         raw,_=island();g=from_osm(raw)
         pts=[xy(-200),xy(0)]

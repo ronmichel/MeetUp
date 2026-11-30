@@ -3075,7 +3075,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if expanded==radii: break
                         # A wider legal car/zone domain may make the original
                         # pedestrian snap usable without expanding the map.
-                        stage2_pending=(dict(self._fixed_progress),bounds)
+                        stage2_pending=dict(self._fixed_progress)
                         continue
                     if (exact is None and error is None and expanded!=radii
                             and getattr(self,'_defer_wide_snap',False) and bounds.get('lower_seconds')!=inf
@@ -3088,8 +3088,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if exact is None and stage2_pending is not None:
                 # The wider stage did not establish a route. Do not lose the
                 # unresolved normal-domain frontier or mark it exhausted.
-                old_progress,old_bounds=stage2_pending
-                frontier=set(old_progress.get('gps_snap_frontier_keys',()))
+                frontier=set(stage2_pending.get('gps_snap_frontier_keys',()))
                 frontier.update(self._fixed_progress.get('gps_snap_frontier_keys',()))
                 self._fixed_progress.update(walking_snap_network_pending=True,
                                             gps_snap_frontier_keys=tuple(sorted(frontier)))

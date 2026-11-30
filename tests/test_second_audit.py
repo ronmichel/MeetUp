@@ -147,10 +147,11 @@ class CacheRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_diagnostics_numeric_settings_only(self):
         from tile_test.diagnostics import async_get_config_entry_diagnostics
         private={'person_count':3,'endpoint':'https://secret.invalid','tracker_1':'person.secret','daily_requests':12,'speed_1':5.,'name':'secret'}
-        entry=types.SimpleNamespace(runtime_data=types.SimpleNamespace(data={'fetch_failures':3,'bound_scope':'osm_snapshot_model'},settings=private))
+        entry=types.SimpleNamespace(runtime_data=types.SimpleNamespace(data={'fetch_failures':3,'bound_scope':'osm_snapshot_model','uncertainty_recovered_scenarios':2},settings=private))
         out=await async_get_config_entry_diagnostics(None,entry)
         self.assertEqual(out['settings'],{'person_count':3,'daily_requests':12,'speed_1':5.})
         self.assertEqual(out['status']['fetch_failures'],3)
+        self.assertEqual(out['status']['uncertainty_recovered_scenarios'],2)
         self.assertNotIn('secret',json.dumps(out))
 
 

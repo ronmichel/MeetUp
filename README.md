@@ -1629,8 +1629,8 @@ first evaluated with the ordinary routing model. If the nearest attachment
 fails, the same local snap recovery used by the nominal walking solver is tried;
 fixed zones also use their ordinary target-radius expansion and start recovery.
 Connector distances remain charged, and no water or land classification is used.
-All scenarios are evaluated, but a numerical estimate is still withheld if any
-cannot be solved on the available graph. `uncertainty_recovered_scenarios` counts
+As of 0.3.44, calculation stops at a definitive failure; a numerical estimate
+is withheld if any scenario cannot be solved on the available graph. `uncertainty_recovered_scenarios` counts
 successful fallback routes. Scenario recovery is offline; it does not initiate
 additional map downloads. Open or inconsistent map components are not assumed
 closed. Existing mixed/car sensitivity limits are unchanged.

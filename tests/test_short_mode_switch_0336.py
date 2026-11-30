@@ -94,6 +94,35 @@ class ShortSwitch(unittest.IsolatedAsyncioTestCase):
             expected=solve_zone(from_osm(full),[a,b],[5/3.6,0.],100,100)
             self.assertAlmostEqual(result['travel_seconds'],expected['travel_seconds'],places=6)
 
+    async def test_car_and_taxi_keep_distinct_certified_snapshots_and_windows(self):
+        points=[xy(0),xy(300)]
+        data=raw([xy(-300),xy(300)],[((1,2),{'maxspeed':'36'})])
+        records={KEY:record(KEY,data['elements'])}
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td,limit=4000)
+            configure(c)
+            await c.activate(records)
+            groups=SimpleNamespace(members=((0,),(1,)))
+            c.uncertainty_key=c.uncertainty_result=None
+            car=c.static_mode_key(points,[5.,0.],groups)
+            c.remember_mode_snapshot(car,{'boundary_checked':True,'travel_seconds':11.})
+            c.remember_mode_window({KEY})
+            prev={'travel_modes':['car','stationary'],'mixed_routing_enabled':[False,False]}
+            c.set_travel_mode(0,'taxi')
+            self.assertTrue(c.mode_changed_since(prev))
+            taxi=c.static_mode_key(points,[5.,0.],groups)
+            self.assertNotEqual(car,taxi)
+            c.remember_mode_snapshot(taxi,{'boundary_checked':True,'travel_seconds':22.})
+            c.remember_mode_window({KEY,(KEY[0],KEY[1]+1)})
+            self.assertEqual(set(c._mode_snapshots),{car,taxi})
+            self.assertEqual(set(c._mode_windows),{'car,stationary','taxi,stationary'})
+            self.assertEqual(len(c.mode_window({KEY})),2)
+            c.set_travel_mode(0,'car')
+            self.assertEqual(c.mode_window({KEY}),frozenset({KEY}))
+            self.assertEqual(c.restore_mode_snapshot(car)[1]['travel_seconds'],11.)
+            c.set_travel_mode(0,'taxi')
+            self.assertEqual(c.restore_mode_snapshot(taxi)[1]['travel_seconds'],22.)
+
     async def test_short_switch_outside_pbf_preserves_old_cache_window(self):
         with tempfile.TemporaryDirectory() as td:
             c,_=fixtures.CoordinatorTests().make(td)

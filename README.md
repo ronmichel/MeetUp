@@ -27,9 +27,8 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 ### Manual installation
 
 The integration domain is `meetup`. Version 0.4.0 supports 2, 3 or 4 coordinate sources.
-A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
-from older entry schemas; `person_count` must be explicitly configured. The
-current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
+Version 0.4.0 is intended for a fresh configuration. No migration of older
+entries is provided. Follow the clean-install steps below.
 
 1. For a clean install only: if installed, remove the old MeetUp or Treffpunkt OSM config entry in Home
    Assistant (Settings → Devices & services) before replacing its component
@@ -39,12 +38,12 @@ current entry schema uses version 1 for new installations. Remove any previous v
 2. Copy `custom_components/meetup/` from the archive into your Home Assistant
    configuration directory's `custom_components/` folder.
 3. Restart Home Assistant. Add the integration by searching for **MeetUp**.
-4. Choose a name and **2, 3 or 4 coordinate sources**, then configure routing settings.
+4. Choose a name and configure all general routing settings on one page.
    No source needs to be selected during setup. The initial count is two; change it with the native count entity.
 5. Open the MeetUp device and assign each **Coordinate source** select entity to a
    distinct `person.*`, `device_tracker.*` or `zone.*`. The `__unassigned__` option
    clears a slot. MeetUp waits until all configured sources are available.
-   The options form changes speeds, tolerances, intervals, cache and network limits.
+   The options form changes tolerances, intervals, cache and network limits. Set individual walking speeds with the native number entities.
 
 Local branding is supported by Home Assistant 2026.3 and later: the included
 `brand/icon.png` (256×256) and `brand/icon@2x.png` (512×512) are transparent PNGs

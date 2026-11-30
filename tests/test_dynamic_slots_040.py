@@ -36,6 +36,8 @@ class CountAndSpeed(unittest.IsolatedAsyncioTestCase):
             data={**c.settings,'person_count':2,'tracker_1':'person.a','tracker_2':'person.b','tracker_3':'person.c'}
             entry=types.SimpleNamespace(entry_id='slots',title='MeetUp',data=data,
                                         options={'speed_3':8.5,'mode_3':'taxi','traffic_3':True},runtime_data=c)
+            from test_mode_switches import init_modes
+            init_modes(c,2)
             c.person_count=2;c.trackers=['person.a','person.b'];c.settings=entry_settings(entry.data,entry.options)
             c._configured_settings=dict(c.settings)
             c.hass.states['person.a'].attributes['friendly_name']='A'

@@ -33,7 +33,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             c._mode_started=True
             c._queue_mode_refresh=lambda:None
             c.data=mod.publication_data(mod.add_schedule(example(traffic_enabled=[False,False],travel_modes=['walking','walking'],speeds_kmh=[5,5]),NOW))
-            from tile_test.device_tracker import CoordinateTracker
+            CoordinateTracker=type(entities[-1])
             from test_zone_sources import state
             c.hass.states={t:state(p) for t,p in zip(c.trackers,[BASE,east(200)])}
             for e in entities: e.coordinator=c
@@ -87,7 +87,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
     async def test_traffic_no_key_pending_and_budget_hide_static_result(self):
         mod=fixtures.get_coordinator()
         c,entities,sensor=await departure_tests.EntityStabilityTests().entities(2)
-        from tile_test.device_tracker import CoordinateTracker
+        CoordinateTracker=type(entities[-1])
         for state,reason,expected in [('unavailable','no_api_key','traffic_api_key_missing'),('pending','osm_first','waiting_for_osm_tiles'),('unavailable','budget_exhausted','waiting_for_traffic_budget'),('paused_or_cache_only','cache_only','waiting_for_traffic_cache'),('partial','unobserved_or_ambiguous_path','traffic_matching_incomplete')]:
             with self.subTest(reason=reason):
                 raw=mod.add_schedule(example(traffic_status=state,traffic_reason=reason,traffic_path_states={'unknown':4,'unmonitored':1}),NOW)

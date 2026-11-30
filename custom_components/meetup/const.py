@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.4.0'
+VERSION = '0.4.1'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -23,7 +23,7 @@ DETAILS = (
     'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',
     'zone_sources', 'estimate', 'traffic_live_estimate', 'model_status', 'mode_change_pending', 'traffic_result_hidden', 'calculation_mode', 'routing_groups', 'stationary_persons', 'fixed_target', 'fixed_individual_lower_seconds', 'effective_gps_accuracy_m',
     'snap_connector_model', 'snap_failed_sources', 'snap_failure_reason', 'travel_modes', 'walking_speeds_kmh', 'car_speed_cap_kmh', 'speed_semantics', 'car_model', 'car_unsupported_restrictions', 'meeting_candidate_model', 'traffic_status', 'traffic_enabled', 'traffic_model_complete', 'traffic_verified', 'traffic_raster_freeflow_model', 'traffic_green_tiles_used', 'traffic_green_upper_seconds', 'traffic_green_nominal_individual_seconds', 'traffic_green_upper_individual_seconds', 'traffic_path_states', 'traffic_match_counts', 'traffic_features', 'traffic_vector_tiles_used', 'traffic_raster_tiles_used', 'traffic_vector_monthly_used', 'traffic_raster_monthly_used', 'traffic_reason', 'traffic_local_lower_seconds', 'traffic_incumbent_seconds', 'traffic_local_gap_seconds', 'traffic_snap_relaxed', 'traffic_static_map_pending', 'traffic_model_local_within_tolerance', 'traffic_rematch_lower_seconds', 'traffic_optimistic_boundary_seconds','traffic_optimistic_boundary_scope','traffic_optimistic_boundary_relaxed','traffic_optimistic_boundary_reason', 'traffic_joint_lower_seconds', 'traffic_joint_model_within_tolerance', 'traffic_raster_relative_interval_arcs', 'traffic_raster_relative_unbounded_arcs', 'traffic_lower_seconds', 'traffic_model_gap_seconds', 'traffic_model_within_tolerance', 'traffic_map_model_within_tolerance', 'traffic_pending', 'traffic_closure_arcs', 'traffic_partial_closure_arcs', 'traffic_snap_changed', 'traffic_estimated', 'traffic_snapshot_expired', 'traffic_expired_tiles','traffic_refresh_due','traffic_tiles_past_ttl','traffic_outside_lower_seconds','traffic_geographic_sealed','traffic_bounded_ambiguity_arcs','traffic_ambiguity_upper_used', 'traffic_path_m_by_state', 'traffic_path_seconds_by_state', 'traffic_path_osm_gap_fallback_m', 'traffic_path_vector_observed_m', 'traffic_path_vector_observed_seconds', 'osm_tile_zoom', 'tile_car_conflicts', 'tile_car_missing_refs',
-    'person_count', 'effective_person_count', 'speeds_kmh', 'effective_speeds_kmh', 'travel_seconds', 'optimal_travel_seconds', 'max_pair_distance_m', 'map_cache_expired',
+    'person_count', 'desired_person_count', 'slot_configuration_pending', 'unassigned_source_slots', 'effective_person_count', 'speeds_kmh', 'effective_speeds_kmh', 'travel_seconds', 'optimal_travel_seconds', 'max_pair_distance_m', 'map_cache_expired',
     'local_earliest_seconds', 'local_latest_seconds',
     'optimization_tolerance_seconds', 'optimality_gap_seconds', 'within_tolerance',
     'held_previous_point', 'optimal_latitude', 'optimal_longitude', 'optimal_distance_m',
@@ -48,7 +48,7 @@ DETAILS = (
     'overpass_budget_remaining_bytes', 'overpass_budget_limit_requests', 'overpass_budget_limit_bytes', 'gps_age_status', 'gps_ready_count', 'gps_missing_sources', 'gps_stale_sources', 'position_quality', 'gps_snapshot_superseded',
 )
 
-STATUSES = ('initializing', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted',
+STATUSES = ('initializing', 'waiting_for_sources', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted',
             'waiting_for_request_budget', 'waiting_for_download_budget', 'waiting_for_overpass',
             'provisional', 'estimate', 'within_tolerance', 'optimal_model', 'co_located', 'stationary_conflict',
             'waiting_for_osm_tiles',

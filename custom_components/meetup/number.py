@@ -5,7 +5,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DEFAULT_PERSONS,DEFAULT_SPEED,MIN_PERSONS,MAX_PERSONS,entry_settings,is_zone_source
 from .entity import MeetingEntity,source_name
 from .config_flow import excluded_trackers,validate_sources
-from .slots import slot_active,slot_source,preference
+from .slots import slot_active,slot_source,preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
 
 
 async def async_setup_entry(hass,entry,async_add_entities):
@@ -32,6 +32,7 @@ class ConfigNumber(MeetingEntity,NumberEntity):
         options={**self._entry.options,**changes}
         if options!=self._entry.options:
             self.hass.config_entries.async_update_entry(self._entry,options=options)
+            notify_slot_edit(self.coordinator)
             self._handle_coordinator_update()
 
 
@@ -46,7 +47,7 @@ class SourceCount(ConfigNumber):
 
     @property
     def native_value(self):
-        return preference(self._entry,'person_count',DEFAULT_PERSONS)
+        return desired_count(self._entry)
 
     async def async_set_native_value(self,value):
         if type(value) not in (int,float) or not isfinite(value) or not MIN_PERSONS<=value<=MAX_PERSONS or int(value)!=value:
@@ -54,8 +55,8 @@ class SourceCount(ConfigNumber):
         count=int(value)
         old=int(self.native_value)
         if old==count:return
-        changes={'person_count':count}
-        proposed=entry_settings(self._entry.data,{**self._entry.options,**changes})
+        changes={'desired_person_count':count}
+        proposed=entry_settings(self._entry.data,{**self._entry.options,'person_count':count})
         # Keep inactive slot preferences. If an active source was assigned
         # while another slot was disabled, clear only the newly activated
         # duplicate (or newly excluded feedback source).
@@ -70,8 +71,8 @@ class SourceCount(ConfigNumber):
             if source:used.add(source)
         if validate_sources(proposed,count,excluded,allow_unassigned=True):
             raise HomeAssistantError('Active sources must be distinct and cannot all be zones')
-        # The existing options listener reloads only when the routing
-        # dimension changes. No resize of any in-flight solver arrays.
+        # This is a draft count, not the routing dimension. The lifecycle
+        # controller commits it only when every requested source is assigned.
         self._save(changes)
 
 
@@ -91,7 +92,8 @@ class WalkingSpeed(ConfigNumber):
     @property
     def available(self):
         return (slot_active(self.coordinator,self.i)
-                and self.i<int(preference(self._entry,'person_count',DEFAULT_PERSONS))
+                and self.i<desired_count(self._entry)
+                and slot_controls_current(self.coordinator,self.i)
                 and not is_zone_source(slot_source(self.coordinator,self.i)))
 
     @property

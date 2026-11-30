@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.4.0 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.4.1 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1695,3 +1695,18 @@ Zone speeds cannot be edited; the mobile preference is retained. The value also
 controls existing walking connectors for Car/Taxi. Use `number.set_value` for
 automations; separate input_number helpers are not necessary. There is no
 migration of older entries. All routing and traffic solvers are unchanged.
+
+## Staged source count (0.4.1)
+
+The count number is a draft until every requested source has been assigned.
+Changing 2 → 3 → 4 with empty extra slots does not reload or run routing.
+The four coordinate-source selects are always loaded, but inactive selects
+are unavailable and hidden by the integration. This is necessary because
+HA reloads an entry when a disabled entity is re-enabled. Other slot entities
+remain genuinely disabled until commit. A complete configuration is debounced
+for two seconds, then uses one native HA registry reload if entities were
+re-enabled (Core currently delays this by 30 seconds), or an explicit reload
+if none were enabled. The old route is hidden immediately during staging;
+`waiting_for_sources` and the desired/active counts describe the pending state.
+The existing calculation-generation guard cancels superseded work. No solver
+algorithm or cache format is changed.

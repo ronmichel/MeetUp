@@ -132,7 +132,8 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(entities),8)
             self.assertFalse(entities[3].available)
             self.assertFalse(entities[7].available)
-            self.assertFalse(entities[3]._attr_entity_registry_enabled_default)
+            self.assertTrue(entities[3]._attr_entity_registry_enabled_default)
+            self.assertFalse(entities[3]._attr_entity_registry_visible_default)
             for item in entities: item.hass=hass
             with patch.object(mod,'excluded_trackers',return_value=['device_tracker.meetup']),patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):
                 source=entities[0]

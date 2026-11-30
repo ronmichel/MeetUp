@@ -4,7 +4,7 @@ from homeassistant.components.device_tracker import TrackerEntity, SourceType
 from homeassistant.core import callback
 from .entity import MeetingEntity, source_name
 from .const import MAX_PERSONS
-from .slots import slot_source
+from .slots import slot_source,slot_controls_current
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
 
     @property
     def source_entity(self):
-        return slot_source(self.coordinator,self.i)
+        return slot_source(self.coordinator,self.i) if slot_controls_current(self.coordinator,self.i) else ''
 
     def _source_state(self):
         hass=getattr(self.coordinator,'hass',None)

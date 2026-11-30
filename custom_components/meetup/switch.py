@@ -4,7 +4,7 @@ from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from .entity import MeetingEntity
 from .sensor import source_name
 from .const import is_zone_source, MAX_PERSONS
-from .slots import slot_active,slot_source,preference,persist_preference
+from .slots import slot_active,slot_source,preference,persist_preference,slot_controls_current
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -34,7 +34,7 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
     @property
     def available(self):
         source=slot_source(self.coordinator,self.i)
-        return bool(source) and not is_zone_source(source) and self.coordinator.requested_modes()[self.i]=='car'
+        return slot_controls_current(self.coordinator,self.i) and bool(source) and not is_zone_source(source) and self.coordinator.requested_modes()[self.i]=='car'
 
     @property
     def is_on(self):

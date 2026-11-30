@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 from homeassistant.helpers import config_validation as cv
 from .const import PLATFORMS, DOMAIN
-from .slots import sync_slot_registry,restore_slot_preferences
+from .slots import sync_slot_registry,restore_slot_preferences,sync_source_controls,desired_count,SlotConfiguration
 from .coordinator import MeetingCoordinator
 from .tile_grid import CACHE_SCHEMA
 
@@ -45,17 +45,23 @@ async def async_setup_entry(hass, entry):
     try:
         restore_slot_preferences(coordinator,entry)
         sync_slot_registry(hass,entry,coordinator.person_count)
+        sync_source_controls(hass,entry,desired_count(entry))
+        coordinator.slot_configuration=SlotConfiguration(hass,entry,coordinator)
         _DETAIL.debug('SETUP forwarding platforms: %r', PLATFORMS)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         _DETAIL.debug('SETUP platforms forwarded; starting listeners')
         entry.async_on_unload(coordinator.start())
         entry.async_on_unload(entry.add_update_listener(_reload))
+        entry.async_on_unload(coordinator.slot_configuration.close)
+        coordinator.slot_configuration.changed()
         _DETAIL.debug('SETUP scheduling initial refresh')
         entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
     except BaseException:
         # HA may never call async_unload_entry on a failed/cancelled setup.
         # Release just this registration; in-flight shared clients retain
         # their ledger owner through the existing deferred-release mechanism.
+        controller=getattr(coordinator,'slot_configuration',None)
+        if controller is not None:controller.close()
         if hasattr(coordinator,'async_stop_sources'): await coordinator.async_stop_sources()
         from .traffic.client import release_client
         release_client(hass,getattr(coordinator,'traffic_client',None),entry.entry_id)
@@ -69,6 +75,8 @@ async def async_setup_entry(hass, entry):
 async def _reload(hass, entry):
     from .const import entry_settings
     coordinator=getattr(entry,'runtime_data',None)
+    controller=getattr(coordinator,'slot_configuration',None)
+    if controller is not None and controller.changed():return
     if coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
         return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
@@ -77,9 +85,16 @@ async def _reload(hass, entry):
 
 async def async_unload_entry(hass, entry):
     _LOGGER.debug('UNLOAD begin: entry=%s', entry.entry_id)
-    result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    coordinator=getattr(entry,'runtime_data',None)
+    controller=getattr(coordinator,'slot_configuration',None)
+    if controller is not None:controller.close()
+    try:
+        result = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    except BaseException:
+        if controller is not None:controller.resume()
+        raise
+    if not result and controller is not None:controller.resume()
     if result:
-        coordinator=getattr(entry,'runtime_data',None)
         if coordinator is not None and hasattr(coordinator,'async_stop_sources'): await coordinator.async_stop_sources()
         disk=getattr(coordinator,'prepared_disk',None)
         if disk is not None:

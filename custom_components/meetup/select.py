@@ -6,7 +6,7 @@ from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
 from .const import DEFAULT_SPEED, MAX_PERSONS, entry_settings, is_zone_source, configured_trackers
-from .slots import slot_active,slot_source,preference,persist_preference
+from .slots import slot_active,slot_source,preference,persist_preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
 from .config_flow import excluded_trackers, validate_sources
 from .sensor import source_name
 
@@ -28,21 +28,25 @@ class SourceSelect(MeetingEntity,SelectEntity):
         self.i=i
         self._entry=entry
         super().__init__(c,entry,f'source_{i+1}',entity_domain='select',object_id=f'coordinate_source_{i+1}')
+        # Always load these four setup controls. Registry hiding does not
+        # trigger a reload; unavailable controls cannot change inactive slots.
+        self._attr_entity_registry_enabled_default=True
+        self._attr_entity_registry_visible_default=i<desired_count(entry)
         self._attr_translation_key='source'
         self._attr_translation_placeholders={'slot':str(i+1)}
 
     @property
     def available(self):
-        return slot_active(self.coordinator,self.i)
+        return self.i<desired_count(self._entry)
 
     @property
     def current_option(self):
-        return slot_source(self.coordinator,self.i) or UNASSIGNED
+        return (preference(self._entry,f'tracker_{self.i+1}','') if self.available else '') or UNASSIGNED
 
     @property
     def options(self):
-        selected=configured_trackers(entry_settings(self._entry.data,self._entry.options))
-        if not self.available or self.i>=len(selected):return [UNASSIGNED]
+        if not self.available:return [UNASSIGNED]
+        selected=configured_trackers(desired_settings(self._entry))
         excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
         candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
         own=selected[self.i]
@@ -53,11 +57,13 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def extra_state_attributes(self):
-        return {'source_tracker':slot_source(self.coordinator,self.i) or None,
-                'source_name':source_name(self.coordinator,self.i)}
+        source=self.current_option
+        state=self.hass.states.get(source) if hasattr(self.hass.states,'get') and source!=UNASSIGNED else None
+        return {'source_tracker':source if source!=UNASSIGNED else None,
+                'source_name':state.attributes.get('friendly_name',source) if state is not None else source if source!=UNASSIGNED else str(self.i+1)}
 
     def coordinator_state(self):
-        return self.current_option,tuple(self.options),self.extra_state_attributes
+        return self.available,self.current_option,tuple(self.options),self.extra_state_attributes
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -74,7 +80,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
             raise HomeAssistantError('Invalid or already selected coordinate source')
         entity='' if option==UNASSIGNED else option
         entry=self._entry
-        settings=entry_settings(entry.data,entry.options)
+        settings=desired_settings(entry)
         if self.i>=settings['person_count']:
             raise HomeAssistantError('Coordinate slot is inactive')
         key=f'tracker_{self.i+1}';speed=f'speed_{self.i+1}'
@@ -90,6 +96,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
         # in-place. No RestoreEntity race and no separate helper configuration.
         options={**entry.options,key:entity,speed:mobile_speed if is_zone_source(entity) else settings.get(speed,DEFAULT_SPEED)}
         self.hass.config_entries.async_update_entry(entry,options=options)
+        notify_slot_edit(self.coordinator)
 
 
 class TravelModeRestoreData(ExtraStoredData):
@@ -112,7 +119,7 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
 
     @property
     def available(self):
-        return bool(slot_source(self.coordinator,self.i))
+        return slot_controls_current(self.coordinator,self.i) and bool(slot_source(self.coordinator,self.i))
 
     @property
     def options(self):

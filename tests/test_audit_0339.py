@@ -41,15 +41,17 @@ class StaticShortcutTests(unittest.TestCase):
 class NominalFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_optimized_closure_does_not_enable_walking_multisnaps(self):
         a,b=BASE,east(BASE,1000)
-        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        pp=profiles(raw([a,east(a,300),east(a,700),b],[((1,2,3,4),{'maxspeed':'36'})]))
         args=dict(profiles=pp,points=[a,east(a,500),b],modes=['car','walking','stationary'],
                   speeds=[CAP,1.,0.],max_snap=5,optimize_car_snaps=True)
         initial,bb=solve_profiles(**args)
         matcher=Matcher(pp['car'])
         client=FakeClient({})
         client.cache['vector',xyz(a)]=Tile((),time.monotonic()+120.)
-        obs={(arc.edge,arc.forward):Observation(arc.base_time_s,math.inf,math.inf,'vector',
-             closed=((0.,1.),)) for arc in pp['car'].arcs}
+        obs={(arc.edge,arc.forward):(
+             Observation(arc.base_time_s,math.inf,math.inf,'vector',closed=((0.,1.),))
+             if arc.edge==1 else Observation(arc.base_time_s,arc.base_time_s,arc.base_time_s,'unmonitored'))
+             for arc in pp['car'].arcs}
         async def execute(fn,*values): return fn(*values)
         with patch.object(matcher,'observations',return_value=(obs,{}, {},0)),patch(
                 'tile_test.traffic.lazy.solve_profiles',wraps=solve_profiles) as solve:

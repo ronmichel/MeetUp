@@ -5,7 +5,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DEFAULT_PERSONS,DEFAULT_SPEED,MIN_PERSONS,MAX_PERSONS,entry_settings,is_zone_source
 from .entity import MeetingEntity,source_name
 from .config_flow import excluded_trackers,validate_sources
-from .slots import slot_active,slot_source,preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
+from .slots import slot_active,slot_source,preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current,draft_source
 
 
 async def async_setup_entry(hass,entry,async_add_entities):
@@ -57,6 +57,7 @@ class SourceCount(ConfigNumber):
         if old==count:return
         changes={'desired_person_count':count}
         proposed=entry_settings(self._entry.data,{**self._entry.options,'person_count':count})
+        for i in range(1,count+1):proposed[f'tracker_{i}']=draft_source(self._entry,i-1)
         # Keep inactive slot preferences. If an active source was assigned
         # while another slot was disabled, clear only the newly activated
         # duplicate (or newly excluded feedback source).
@@ -66,7 +67,7 @@ class SourceCount(ConfigNumber):
             key=f'tracker_{i}'
             source=proposed.get(key,'')
             if i>old and source and (source in used or source in excluded):
-                changes[key]=proposed[key]=''
+                changes[f'draft_{key}']=proposed[key]=''
                 source=''
             if source:used.add(source)
         if validate_sources(proposed,count,excluded,allow_unassigned=True):

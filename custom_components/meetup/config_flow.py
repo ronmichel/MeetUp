@@ -152,7 +152,7 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False, entries=(
                 raise ValueError
             data[key] = typ(parsed)
         except (TypeError, ValueError, OverflowError):
-            return {key: 'invalid_speed'} if key.startswith('speed_') else ({'base': 'invalid_number'} if key in EXPERT else {key: 'invalid_number'})
+            return {key: 'invalid_speed'} if key.startswith('speed_') else {key: 'invalid_number'}
     # Same credential means the same durable TomTom account ledger.
     api_key=data.get('traffic_api_key','')
     if api_key:

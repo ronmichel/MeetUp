@@ -6,7 +6,7 @@ from homeassistant.helpers.restore_state import RestoreEntity, ExtraStoredData
 from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 from .entity import MeetingEntity
 from .const import DEFAULT_SPEED, MAX_PERSONS, entry_settings, is_zone_source, configured_trackers
-from .slots import slot_active,slot_source,preference,persist_preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current
+from .slots import slot_active,slot_source,preference,persist_preference,desired_count,desired_settings,notify_slot_edit,slot_controls_current,draft_source
 from .config_flow import excluded_trackers, validate_sources
 from .sensor import source_name
 
@@ -41,7 +41,7 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def current_option(self):
-        return (preference(self._entry,f'tracker_{self.i+1}','') if self.available else '') or UNASSIGNED
+        return (draft_source(self._entry,self.i) if self.available else '') or UNASSIGNED
 
     @property
     def options(self):
@@ -94,7 +94,8 @@ class SourceSelect(MeetingEntity,SelectEntity):
             raise HomeAssistantError('Invalid or duplicate coordinate source')
         # Persist through the normal options listener, which applies this change
         # in-place. No RestoreEntity race and no separate helper configuration.
-        options={**entry.options,key:entity,speed:mobile_speed if is_zone_source(entity) else settings.get(speed,DEFAULT_SPEED)}
+        write_key=f'draft_{key}' if getattr(self.coordinator,'slot_configuration',None) is not None else key
+        options={**entry.options,write_key:entity,speed:mobile_speed if is_zone_source(entity) else settings.get(speed,DEFAULT_SPEED)}
         self.hass.config_entries.async_update_entry(entry,options=options)
         notify_slot_edit(self.coordinator)
 
@@ -150,11 +151,11 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
         if mode not in TRAVEL_OPTIONS:
             saved=await self.async_get_last_extra_data()
             mode=saved.as_dict().get('preference') if saved is not None else None
-        if mode not in TRAVEL_OPTIONS:
+        if mode not in TRAVEL_OPTIONS and slot_active(self.coordinator,self.i):
             previous=await self.async_get_last_state()
             if previous is not None and previous.state in TRAVEL_OPTIONS and not self.coordinator.requested_source_is_zone(self.i):
                 mode=previous.state
-        if mode in TRAVEL_OPTIONS:
+        if slot_active(self.coordinator,self.i) and mode in TRAVEL_OPTIONS:
             self.coordinator.set_travel_mode(self.i,mode,restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()

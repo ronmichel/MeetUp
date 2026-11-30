@@ -96,7 +96,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
     @property
     def location_accuracy(self):
         sample=self._sample()
-        return sample[1] or 0 if sample is not None else 0
+        return (sample[1] or 0) if sample is not None else 0
 
     @property
     def entity_picture(self):

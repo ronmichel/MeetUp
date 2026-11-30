@@ -146,6 +146,86 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(source.current_option,mod.UNASSIGNED)
                 self.assertEqual(source._attr_unique_id,'test_source_1')
                 self.assertFalse(entities[3].available)
+                # A mode selection must publish exactly one transition:
+                # no intermediate strict car route when selecting Taxi.
+                mode=entities[3]
+                self.assertEqual(mode.entity_id,'select.meetup_travel_mode_1')
+                await source.async_select_option('device_tracker.new')
+                self.assertTrue(mode.available)
+                self.assertEqual(mode.options,['stationary','walking','car','taxi'])
+                for option,expected,mixed in (('taxi','car',True),('car','car',False),
+                        ('stationary','stationary',False),('walking','walking',False),('taxi','car',True)):
+                    before=c._mode_generation
+                    await mode.async_select_option(option)
+                    self.assertEqual(c._mode_generation,before+1)
+                    self.assertEqual(mode.current_option,option)
+                    self.assertEqual(c.requested_modes()[0],expected)
+                    self.assertEqual(c.requested_mixed_routing()[0],mixed)
+                    await mode.async_select_option(option)
+                    self.assertEqual(c._mode_generation,before+1)
+                c.set_traffic(0,True)
+                await source.async_select_option('zone.new')
+                self.assertEqual(mode.options,['stationary'])
+                self.assertEqual(mode.current_option,'stationary')
+                self.assertEqual(mode.extra_restore_state_data.as_dict(),{'preference':'taxi'})
+                with self.assertRaises(exc.HomeAssistantError):await mode.async_select_option('car')
+                await mode.async_select_option('stationary')
+                await source.async_select_option('device_tracker.new')
+                self.assertEqual(mode.current_option,'taxi')
+                self.assertTrue(c.requested_traffic()[0])
+                # Simulate fresh select restoration before/after traffic.
+                c._explicit_modes.clear()
+                c.set_travel_mode(0,'walking',restore=True)
+                c.set_travel_mode(0,'taxi',restore=True)
+                self.assertTrue(c.requested_traffic()[0])
+                await mode.async_select_option('car')
+                c.set_travel_mode(0,'taxi',restore=True)
+                self.assertEqual(mode.current_option,'car')
+
+
+class CoordinateMirrorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_mirror_rebinds_and_ignores_route_threshold(self):
+        _,sensor,tracker=load_ui()
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[BASE,east(100),east(200)])
+            entry=types.SimpleNamespace(entry_id='mirror',title='MeetUp',runtime_data=c)
+            c.hass.states['person.a'].attributes.update(friendly_name='First',entity_picture='/first.png')
+            c.hass.states['zone.example'].attributes['friendly_name']='Zone'
+            entity=tracker.CoordinateTracker(c,entry,1)
+            entity.hass=c.hass
+            self.assertEqual(entity.entity_id,'device_tracker.meetup_coordinate_source_2')
+            self.assertEqual(entity._attr_translation_placeholders,{'tracker':'First'})
+            self.assertEqual(entity.entity_picture,'/first.png')
+            self.assertTrue(entity.available)
+            self.assertEqual((entity.latitude,entity.longitude),east(100))
+            self.assertEqual(entity.location_accuracy,5)
+            first_unsub=Mock();second_unsub=Mock()
+            event=types.ModuleType('homeassistant.helpers.event')
+            event.async_track_state_change_event=Mock(side_effect=[first_unsub,second_unsub])
+            before=entity.coordinator_state()
+            c.hass.states['person.a']=state(east(101))
+            c.hass.states['person.a'].attributes.update(friendly_name='First',entity_picture='/new.png')
+            self.assertNotEqual(entity.coordinator_state(),before)
+            self.assertEqual((entity.latitude,entity.longitude),east(101))
+            with patch.dict(sys.modules,{'homeassistant.helpers.event':event}), \
+                 patch.object(entity,'_handle_coordinator_update') as publish:
+                entity._sync_source()
+                entity._source_changed(None)
+                self.assertEqual(publish.call_count,2)
+                c.trackers[1]='zone.example'
+                entity._sync_source()
+                first_unsub.assert_called_once()
+                self.assertEqual(event.async_track_state_change_event.call_args.args[1],['zone.example'])
+                self.assertEqual((entity.latitude,entity.longitude),BASE)
+                self.assertEqual(entity.location_accuracy,0)
+                c.trackers[1]=''
+                entity._sync_source()
+                second_unsub.assert_called_once()
+                self.assertFalse(entity.available)
+                self.assertIsNone(entity.latitude)
+                self.assertIsNone(entity.longitude)
+                self.assertIsNone(entity.entity_picture)
+            self.assertEqual(entity.entity_id,'device_tracker.meetup_coordinate_source_2')
 
 
 class DynamicNames(unittest.TestCase):

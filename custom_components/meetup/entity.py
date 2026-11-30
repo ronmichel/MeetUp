@@ -50,7 +50,7 @@ class MeetingEntity(CoordinatorEntity):
     def __init__(self, coordinator, entry, key, *, entity_domain=None, object_id=None):
         super().__init__(coordinator)
         if hasattr(self,'i') and not slot_active(coordinator,self.i):
-            self._attr_entity_registry_enabled_default=False
+            self._attr_entity_registry_visible_default=False
         self._attr_unique_id = f'{entry.entry_id}_{key}'
         # HA treats a pre-registration entity_id as a suggestion. The
         # registry remains authoritative for existing entries and resolves

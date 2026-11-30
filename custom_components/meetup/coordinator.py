@@ -343,6 +343,33 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_changed()
         return True
 
+    def apply_slot_configuration(self,settings,entry):
+        """Swap source-dependent runtime under the maintenance lock."""
+        count=person_count(settings)
+        old=self.person_count
+        if count!=old:
+            chosen=[self.travel_mode_preference(i) if i<old else
+                    entry.options.get(f'mode_{i+1}','walking') for i in range(count)]
+            self.traffic_modes=[self.traffic_modes[i] if i<old else
+                                bool(entry.options.get(f'traffic_{i+1}',False)) for i in range(count)]
+            self.car_modes=[m in ('car','taxi') for m in chosen]
+            self.stationary_modes=[m=='stationary' for m in chosen]
+            self.mixed_routing_modes=[m=='taxi' for m in chosen]
+            self._mode_defaults=tuple(self.stationary_modes)
+            self._restored_modes={}
+            for name in ('_explicit_modes','_mixed_routing_explicit','_traffic_explicit'):
+                setattr(self,name,{i for i in getattr(self,name,set()) if i<count})
+            self.person_count=count
+            self.settings['person_count']=count
+            for i in range(count+1,old+1):
+                for prefix in ('tracker','speed'):self.settings.pop(f'{prefix}_{i}',None)
+            self.gps_accuracy=None
+            self.gps_updated_at=[]
+            self._gps_ready_refresh_pending=False
+        self._configured_settings=dict(settings)
+        self._pending_source_settings=dict(settings)
+        self.apply_source_settings()
+
     def _reset_position_caches(self):
         """Invalidate graph/position dependent hints and pinned traffic models."""
         self._car_snap_history=None
@@ -432,6 +459,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def _changed(self, event):
         if event.data.get('entity_id') not in self.trackers:
             return
+        from .slots import pending_slot_data
+        if pending_slot_data(self) is not None:return
         old = event.data.get('old_state')
         new = event.data.get('new_state')
 
@@ -2418,6 +2447,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if getattr(self,'_sources_stopped',False):
                 raise asyncio.CancelledError
             from .slots import pending_slot_data
+            controller=getattr(self,'slot_configuration',None)
+            if controller is not None and hasattr(controller,'apply_ready'):controller.apply_ready()
             pending=pending_slot_data(self)
             if pending is not None:return pending
             self.apply_source_settings()
@@ -3639,6 +3670,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Reap on every path; any failure survives as bounded tile metadata.
         # The worker has already committed any valid tile.
         self.reap_http_task()
+        unassigned=[i+1 for i,t in enumerate(self.trackers,1) if not t]
+        if unassigned:
+            self.reset_search_progress()
+            self.last_points=self.last_result=self.last_accuracy=None
+            return {**self.format_result(None,None,'waiting_for_sources','Select coordinate sources'),
+                    'unassigned_source_slots':unassigned,'osm_data_status':'not_required'}
         try:
             points = self.positions()
         except ValueError as exc:

@@ -45,7 +45,6 @@ async def async_setup_entry(hass, entry):
     try:
         restore_slot_preferences(coordinator,entry)
         sync_slot_registry(hass,entry,coordinator.person_count)
-        sync_source_controls(hass,entry,desired_count(entry))
         coordinator.slot_configuration=SlotConfiguration(hass,entry,coordinator)
         _DETAIL.debug('SETUP forwarding platforms: %r', PLATFORMS)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -76,8 +75,15 @@ async def _reload(hass, entry):
     from .const import entry_settings
     coordinator=getattr(entry,'runtime_data',None)
     controller=getattr(coordinator,'slot_configuration',None)
-    if controller is not None and controller.changed():return
-    if coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
+    if controller is not None:
+        if controller.closed:return
+        from .const import DEFAULTS
+        current=coordinator._configured_settings
+        proposed=entry_settings(entry.data,entry.options)
+        if all(current.get(k)==proposed.get(k) for k in DEFAULTS):
+            controller.changed()
+            return
+    elif coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
         return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
     await hass.config_entries.async_reload(entry.entry_id)

@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.41 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.42 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1621,3 +1621,16 @@ entities:
       weight: 4
       hide_marker: true
 ```
+
+## Walking GPS sensitivity recovery (0.3.42)
+
+Every covered pedestrian GPS scenario retains its original coordinates and is
+first evaluated with the ordinary routing model. If the nearest attachment
+fails, the same local snap recovery used by the nominal walking solver is tried;
+fixed zones also use their ordinary target-radius expansion and start recovery.
+Connector distances remain charged, and no water or land classification is used.
+All scenarios are evaluated, but a numerical estimate is still withheld if any
+cannot be solved on the available graph. `uncertainty_recovered_scenarios` counts
+successful fallback routes. Scenario recovery is offline; it does not initiate
+additional map downloads. Open or inconsistent map components are not assumed
+closed. Existing mixed/car sensitivity limits are unchanged.

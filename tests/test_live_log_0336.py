@@ -73,8 +73,9 @@ class WarmTraffic(unittest.IsolatedAsyncioTestCase):
                 return None,'backoff'
             return await fetch(kind,tile,settings,**kwargs)
         client.fetch=fail
-        count,_=await prefetch_witness(client,{},run,(('vector',a),('vector',b)),lambda:True)
+        count,_,failure=await prefetch_witness(client,{},run,(('vector',a),('vector',b)),lambda:True)
         self.assertEqual(count,1)
+        self.assertIsNone(failure)
         self.assertIs(run.snapshot['vector',b],old)
         self.assertEqual(run.requests,1)
         self.assertEqual(client.calls,[('vector',a),('vector',b)])
@@ -83,7 +84,7 @@ class WarmTraffic(unittest.IsolatedAsyncioTestCase):
         _,a,b,_=two_tiles()
         client=ClockClient();client.cache['vector',b]=Tile((),120.,10.)
         run=Run.for_refresh(client,{});run.remaining=15.;run.max_requests=1
-        self.assertEqual(await prefetch_witness(client,{},run,(('vector',b),),lambda:True),(0,0.))
+        self.assertEqual(await prefetch_witness(client,{},run,(('vector',b),),lambda:True),(0,0.,None))
         await prefetch_witness(client,{},run,(('vector',a),('vector',b)),lambda:True)
         self.assertEqual(client.calls,[('vector',a)])
         self.assertEqual(run.requests,1)

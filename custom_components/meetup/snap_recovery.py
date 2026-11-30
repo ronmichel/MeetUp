@@ -125,34 +125,60 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     unresolved={label for label in open_labels if not serves(label) or (target is None and distinct)}
     if unresolved:
         return {},True,components.frontier(unresolved,candidates)
+    if target is not None:
+        # A closed component can contain one-way footpaths. Weak membership
+        # alone does not prove that a start can actually reach the zone.
+        # Split all candidate positions once, then propagate reachability
+        # backwards from the real admissible destination attachments.
+        options={}
+        for i in indices:
+            o=original[i]
+            if not components.closed[labels[i]]:
+                options[i]=(o,);continue
+            alternatives=radius_snaps(graph,points[i],max_snap,directed_endpoints=True)
+            options[i]=(o,*(c for c in alternatives if c!=o))
+        flat=[(i,c) for i,opts in options.items() for c in opts]
+        if not targets:return {},False,()
+        view,starts,_=snap(graph,[target]*len(targets)+[points[i] for i,_ in flat],
+                           max(max_snap,target_radius),False,choices=tuple(targets)+tuple(c for _,c in flat))
+        reached=set(starts[:len(targets)]);stack=list(reached)
+        reverse=view.reverse_adjacency
+        iteration=0
+        while stack:
+            iteration+=1
+            if iteration&255==0:check_cancelled(cancel)
+            node=stack.pop()
+            for v,_ in reverse.get(node,()):
+                if v not in reached:reached.add(v);stack.append(v)
+        changed={};unresolved=set();selected=set()
+        targets_open=any(not components.closed[label] for label in possible)
+        for (i,c),node in zip(flat,starts[len(targets):]):
+            if i in selected:continue
+            label=components.label(c)
+            if node in reached:
+                selected.add(i)
+                if c!=original[i]:
+                    if coverage.clearance(points[i])<=max_snap+SAFETY_M:
+                        return {},True,components.frontier(open_labels,candidates)
+                    changed[i]=c
+            elif not components.closed[label] and (targets_open or label in possible):
+                # A better-ranked open attachment may acquire a directed
+                # connection later. Never silently bypass that possibility.
+                unresolved.add(label)
+        if unresolved:return {},True,components.frontier(unresolved,candidates)
+        return changed,False,()
     options={}
     for i in indices:
         label=labels[i];o=original[i]
-        if not components.closed[label] or (target is not None and serves(label)):
+        if not components.closed[label]:
             options[i]=(o,);continue
         if coverage.clearance(points[i])<=max_snap+SAFETY_M:
             return {},True,components.frontier(open_labels,candidates)
-        if target is None and not distinct and serves(label):
+        if not distinct and serves(label):
             options[i]=(o,);continue
         alternatives=radius_snaps(graph,points[i],max_snap,directed_endpoints=True)
         options[i]=(o,*(c for c in alternatives if c!=o))
         for c in options[i]:components.label(c)
-    if target is not None:
-        changed={};unresolved=set()
-        targets_open=any(not components.closed[label] for label in possible)
-        for i,opts in options.items():
-            if serves(labels[i]):continue
-            for c in opts:
-                label=components.label(c)
-                if serves(label):
-                    if c!=original[i]:changed[i]=c
-                    break
-                # An earlier open candidate may still join an open target
-                # component. Don't replace it with a farther one yet.
-                if targets_open and not components.closed[label]:
-                    unresolved.add(label)
-        if unresolved:return {},True,components.frontier(unresolved,candidates)
-        return changed,False,()
     # A common weak component containing a shared stopping point. Prefer
     # retaining nearest starts, then geometric connector lengths.
     common=set.intersection(*(set(components.label(c) for c in opts) for opts in options.values()))
@@ -320,7 +346,8 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
         # Preserve all nearest attachments on still-open components. An
         # alternative chosen merely because their missing connection is
         # not loaded would change the geographic snap prematurely.
-        if any(c!=o and i not in isolated for i,(c,o) in enumerate(zip(choices,original))):
+        if (any(c!=o and i not in isolated for i,(c,o) in enumerate(zip(choices,original)))
+                and not all(coverage.clearance(p)>max_snap+SAFETY_M for p in points)):
             return Recovery(isolated,None,original,frontier=frontier,pending=True)
         # All open components may join beyond the loaded area. If that
         # optimistic merge permits a geographically preferable assignment,

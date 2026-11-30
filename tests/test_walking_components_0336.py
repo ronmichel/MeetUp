@@ -51,6 +51,21 @@ class WalkingComponents(unittest.TestCase):
         self.assertGreaterEqual(result['travel_seconds'],325.-.01)
         self.assertEqual((result['latitude'],result['longitude']),points[1])
 
+    def test_closed_one_way_component_may_use_upstream_alternative_for_zone(self):
+        # The closest projection is downstream of the zone. An upstream
+        # endpoint on that same closed one-way path is accessible on foot.
+        pts=[xy(0),xy(80)]
+        data=raw(pts,[((1,2),{'highway':'footway','oneway:foot':'yes'})])
+        g=from_osm(data);points=[xy(50),pts[0]]
+        # Force the destination to lie only at the upstream endpoint.
+        self.assertIsNone(solve_zone(g,points,[1.,0.],100,1.))
+        plan,pending,_=walking_start_recovery(g,COVER,points,[0],100,(),target=points[1],target_radius=1.)
+        self.assertFalse(pending)
+        self.assertIn(0,plan)
+        result=solve_zone(g,points,[1.,0.],100,1.,start_choices=plan)
+        self.assertTrue(result['walking_snap_recovered'])
+        self.assertGreater(result['snap_m'][0],49.)
+
     def test_mixed_closed_footpath_island_recovers_to_nearest_shared_road(self):
         pts=[xy(-300),xy(0),xy(300),xy(-8,25),xy(8,25)]
         data=raw(pts,[((1,2,3),{}),((4,5),{'highway':'footway'})])

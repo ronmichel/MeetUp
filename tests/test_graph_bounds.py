@@ -290,13 +290,16 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.tile_progress['search_pending'])
 
     async def test_graph_index_cache_and_conflicts_fallback(self):
-        raw,pts=island();pts[-1]=xy(0,1)
+        # The geometric escape bound alone is insufficient on this detour.
+        pts=[pos(.94,.30),pos(.94,.70),pos(.94,.72)]
+        raw=fixtures.CoordinatorTests.road(pts+[pos(.15,.30),pos(.15,.70)],[(1,4,5,2,3)])
         with tempfile.TemporaryDirectory() as td:
             c,mod=fixtures.CoordinatorTests().make(td,raw,limit=1000)
             records={KEY:fixtures.record(KEY,raw['elements'],when=time.time())}
             await c.activate(records)
             await c.run_solver(pts)
             cached=c._open_node_index
+            self.assertIsNotNone(cached)
             await c.run_solver(pts)
             self.assertIs(c._open_node_index,cached)
             for field in ('tile_conflicts','tile_missing_refs'):
@@ -311,6 +314,17 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(c._open_node_index)
             await c.run_solver(pts)
             self.assertIsNot(c._open_node_index,cached)
+
+    async def test_geometrically_certified_short_route_needs_no_open_node_index(self):
+        raw,pts=island();pts[-1]=xy(0,1)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td,raw,limit=1000)
+            await c.activate({KEY:fixtures.record(KEY,raw['elements'],when=time.time())})
+            result,checked=await c.run_solver(pts)
+            self.assertTrue(checked)
+            self.assertTrue(result['within_tolerance'])
+            self.assertIsNone(c._open_node_index)
+            self.assertEqual(c.boundary_details['graph_skip_reason'],'geometric_certificate_sufficient')
 
     async def test_alternative_snap_uses_geometric_fallback(self):
         raw,pts=island()

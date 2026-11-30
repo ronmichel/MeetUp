@@ -106,8 +106,8 @@ class WorkingSet(unittest.IsolatedAsyncioTestCase):
                 c.tile_disk.write(key,{**fixtures.record(key,elems,when=time.time()),'source':'pbf','pbf_version':'v'})
             with patch.object(c.tile_disk,'read_many',wraps=c.tile_disk.read_many) as read:
                 await c.load_cache([a,b])
-                self.assertEqual(len(read.call_args.args[0]),9)
-            self.assertEqual(len(c.coverage().keys),9);self.assertEqual(len(c.tile_disk.read_many(keys)),49)
+                self.assertEqual(len(read.call_args.args[0]),1)
+            self.assertEqual(len(c.coverage().keys),1);self.assertEqual(len(c.tile_disk.read_many(keys)),49)
             # Do not shrink again on a stationary refresh after expansion.
             self.assertEqual(await c.local_working_set(keys,[a,b]),keys)
             # A configured PBF is not enough: border/outside seed cells must

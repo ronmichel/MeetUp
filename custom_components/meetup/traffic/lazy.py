@@ -32,6 +32,7 @@ class Run:
     hybrid_primary_tiles: frozenset | None=None
     traffic_started: bool=False
     witness_items: tuple=()
+    witness_error: str | None=None
 
     @classmethod
     def start(cls,clock=None): return cls(inf if clock is None else clock()+15.)
@@ -78,14 +79,14 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     same account, quota, deadline and snapshot byte limits as lazy loading.
     """
     if not items or not allow_network() or client.disabled or run.remaining<=0.:
-        return 0,0.
+        return 0,0.,None
     now=client.clock()
     window=min(30.,max(0.,float(settings.get('traffic_ttl',300))*.25))
     cutoff=now+window
     missing=[k for k in items if k not in run.snapshot]
     # Only coalesce when something actually expired/disappeared. Do not
     # continually renew still-fresh evidence on movement-only calculations.
-    if not missing: return 0,0.
+    if not missing: return 0,0.,None
     early=[k for k in items if k in run.snapshot and run.snapshot[k].expires<=cutoff
            and (run.snapshot[k].received is None or now-run.snapshot[k].received>=window)]
     pending=list(dict.fromkeys(missing+early))
@@ -97,9 +98,9 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     mandatory=[k for k in pending if k in missing][:capacity-reserve]
     optional=[k for k in pending if k not in missing][:min(8,max(0,capacity-reserve-len(mandatory)))]
     pending=mandatory+optional
-    if not pending or run.iterations>=run.max_iterations: return 0,0.
+    if not pending or run.iterations>=run.max_iterations: return 0,0.,None
     run.iterations+=1
-    count=0;spent_total=0.
+    count=0;spent_total=0.;failure=None
     terminal={'auth_disabled','http_401','http_403','ledger_error','time_limit'}
     nonrequests={'cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'}
     missing_count=sum(k in missing for k in pending)
@@ -137,13 +138,16 @@ async def prefetch_witness(client,settings,run,items,allow_network):
             if status not in nonrequests: run.requests+=1
             if status in terminal: stop=True
             if status=='time_limit' and not optional_group: run.remaining=0.
-            if entry is None: continue
+            if entry is None:
+                if failure is None and (key in missing or status in terminal-{'time_limit'}):
+                    failure=status
+                continue
             if old is not None and entry.expires<=old.expires: continue
             size=sum(v.size_bytes for v in run.snapshot.values())-(old.size_bytes if old else 0)+entry.size_bytes
             if size>run.max_snapshot_bytes: continue
             run.snapshot[key]=entry;count+=1
         if stop: break
-    return count,spent_total
+    return count,spent_total,failure
 
 
 async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=()):
@@ -198,7 +202,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     if not run.traffic_started:
         run.traffic_started=True
         if not cache_only and full_snap_coverage and strategy!='raster':
-            prefetched,network_s=await prefetch_witness(client,settings,run,
+            prefetched,network_s,run.witness_error=await prefetch_witness(client,settings,run,
                 tuple(k for k in previous_witness if k[0]=='vector' and relevant(k[1])),allow_network)
             if prefetched:
                 run_debug(_LOG,'TRAFFIC witness prefetch refreshed=%d network_budget_s=%.3f',prefetched,network_s)
@@ -510,7 +514,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # All matched evidence can contribute to the lower proof, not
             # just the chosen route. Route evidence is refreshed first.
             run.witness_items=tuple(('vector',t) for t in sorted(vector_tiles,key=lambda t:(t not in used_tiles,t)))
-    elif blocked is None: blocked='optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path'
+    elif blocked is None: blocked=run.witness_error or ('optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path')
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'

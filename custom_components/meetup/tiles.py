@@ -98,17 +98,21 @@ def freeze_json(value):
     return value
 
 
+def _stat_identity(st):
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+
 class FingerprintedRecord(dict):
     """Validated disk snapshot with immutable nested JSON and cached SHA256.
 
     Top-level edits (e.g. age simulation/maintenance) invalidate the digest;
     nested in-place edits are forbidden so a prepared graph key cannot be stale.
     """
-    __slots__=('fingerprint','decoded_bytes')
+    __slots__=('fingerprint','decoded_bytes','disk_identity')
 
     def __init__(self,record,encoded):
         super().__init__((k,freeze_json(v)) for k,v in record.items())
-        self.fingerprint=sha256(encoded).digest();self.decoded_bytes=len(encoded)
+        self.fingerprint=sha256(encoded).digest();self.decoded_bytes=len(encoded);self.disk_identity=None
 
     def __setitem__(self,key,value):
         self.fingerprint=self.decoded_bytes=None
@@ -198,20 +202,25 @@ class TileDisk:
 
     def _read(self,key):
         try:
-            with gzip.open(self.path(key),'rb') as f:
-                encoded=f.read()
-            record=json.loads(encoded)
-            if not valid_record(record,key):
-                raise ValueError('Invalid tile record')
-            if self.touch_on_read:
-                # Approximate LRU; no per-poll metadata writes. Active tiles
-                # are protected by the coordinator even without a disk read.
-                try:
-                    if time.time()-self.path(key).stat().st_mtime>3600:
-                        os.utime(self.path(key),None)
-                except OSError:
-                    _LOGGER.debug('Could not update tile access time',exc_info=True)
-            return FingerprintedRecord(record,encoded)
+            with self.path(key).open('rb') as raw:
+                before=os.fstat(raw.fileno())
+                with gzip.GzipFile(fileobj=raw,mode='rb') as f:
+                    encoded=f.read()
+                record=json.loads(encoded)
+                if not valid_record(record,key):
+                    raise ValueError('Invalid tile record')
+                result=FingerprintedRecord(record,encoded)
+                after=os.fstat(raw.fileno())
+                if _stat_identity(before)==_stat_identity(after):
+                    if self.touch_on_read and time.time()-after.st_mtime>3600:
+                        # Touch the decoded inode, not a possibly replaced path.
+                        try:
+                            os.utime(raw.fileno(),None)
+                            after=os.fstat(raw.fileno())
+                        except (OSError,TypeError,ValueError,NotImplementedError):
+                            _LOGGER.debug('Could not update tile access time',exc_info=True)
+                    result.disk_identity=_stat_identity(after)
+            return result
         except FileNotFoundError:
             return None
         except (OSError,EOFError,ValueError,TypeError,RecursionError,zlib.error):
@@ -232,7 +241,7 @@ class TileDisk:
         def identity(key):
             try:
                 st=self.path(key).stat()
-                return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                return _stat_identity(st)
             except OSError:return None
         self.migrate()
         for key in keys:
@@ -246,7 +255,7 @@ class TileDisk:
             result[key]=record
             after=identity(key)
             size=getattr(record,'decoded_bytes',None)
-            if before is not None and before==after and size is not None and size<=8*1024*1024:
+            if after is not None and record.disk_identity==after and record.fingerprint is not None and size is not None and size<=8*1024*1024:
                 memo[key]=(after,record)
                 while len(memo)>12 or sum(v[1].decoded_bytes or 0 for v in memo.values())>8*1024*1024:
                     memo.popitem(last=False)

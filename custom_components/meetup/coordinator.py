@@ -1460,11 +1460,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         local_stamp=None; timestamp_loaded=False
         while offset<len(choices) and added<count:
             self.require_current_mode()
-            chunk=[]
+            chunk=[];chunk_area=area
             while offset<len(choices) and len(chunk)<count-added:
-                key=choices[offset];offset+=1
-                if area+bbox_area(tile_bbox(key))<=limit+1e-8:
-                    chunk.append(key)
+                key=choices[offset];extra=bbox_area(tile_bbox(key))
+                if area+extra>limit+1e-8:
+                    offset+=1;continue
+                if chunk_area+extra>limit+1e-8:
+                    break  # reconsider if an earlier candidate was unavailable
+                chunk.append(key);chunk_area+=extra;offset+=1
             if not chunk: break
             phase=time.monotonic()
             found=await self.read_tiles(chunk)
@@ -1576,6 +1579,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         context=getattr(self,'_routing_context',None)
         notify=getattr(self,'async_update_listeners',None)
         if ((getattr(self,'data',None) or {}).get('route_available')
+                or result.get('gps_snap_network_pending') or result.get('walking_snap_network_pending')
                 or not context or not notify or not getattr(self,'_refresh_input',None)
                 or getattr(self,'_mode_snapshot',None) is None
                 or self._mode_snapshot!=self.requested_modes()
@@ -1841,9 +1845,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 break
             recovery = self._snap_recovery
             sealed = result is None and recovery is not None and recovery.exhausted
-            graph_sealed = result is None and not self._fixed_progress.get('walking_snap_network_pending') and (self.boundary_details or {}).get('graph_no_route', False)
+            network_pending=any(self._fixed_progress.get(k) for k in ('gps_snap_network_pending','walking_snap_network_pending'))
+            graph_sealed = result is None and not network_pending and (self.boundary_details or {}).get('graph_no_route', False)
             priority_result=getattr(self,'_map_priority_result',None) or result
-            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, max(self._fixed_progress.get('snap_m',(self.settings['max_snap'],))) if 'car' in self.active_modes() else self.settings['max_snap'], None if (self._fixed_progress.get('gps_snap_network_pending') or self._fixed_progress.get('walking_snap_network_pending')) else failed_index,
+            snap_radius=self.settings['max_snap']
+            snap_domains=self._fixed_progress.get('snap_m') or ()
+            if failed_index is not None and failed_index<len(snap_domains):
+                snap_radius=snap_domains[failed_index]
+            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, snap_radius, None if network_pending else failed_index,
                                   fixed_progress=self._fixed_progress)
             # If there is an upper bound, never fetch a cell that cannot
             # improve it by the requested tolerance, except to certify snaps.
@@ -2444,7 +2453,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._schedule_snapshot = None
                 self.log('END refresh superseded elapsed=%.3fs reason=mode_changed',time.monotonic()-start)
                 return self.pending_mode_data()
-            if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=time.monotonic() and raw.get('car_model')=='osm_traffic_estimate':
+            if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=self.traffic_clock() and raw.get('car_model')=='osm_traffic_estimate':
                 # The completed frozen model stays usable. This is only a
                 # freshness diagnostic, never a failure or a solver blocker.
                 run=getattr(self,'_traffic_run',None)
@@ -2643,7 +2652,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if result is None:
             # Nearest-snap proof alone is insufficient for abandoning the
             # radius-based recovery policy. Require the entire snap domain.
-            no_route = (not getattr(self,'_fixed_progress',{}).get('walking_snap_network_pending') and graph_checked and diagnostics['graph_snap_radius_covered']
+            no_route = (not any(getattr(self,'_fixed_progress',{}).get(k) for k in ('walking_snap_network_pending','gps_snap_network_pending')) and graph_checked and diagnostics['graph_snap_radius_covered']
                         and (graph_bounds['lower_seconds'] == inf or graph_bounds.get('fixed_unreachable_sealed',False)))
             recovery = getattr(self, '_snap_recovery', None)
             decisive = no_route and not (recovery and recovery.exhausted)
@@ -2725,6 +2734,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.mixed_routing_modes[index]=bool(enabled)
         if self.requested_modes()[index]=='car': self._mode_changed()
 
+    def traffic_clock(self):
+        return getattr(getattr(self,'traffic_client',None),'clock',time.monotonic)()
+
     def requested_traffic(self):
         modes=self.requested_modes()
         return tuple(m=='car' and t for m,t in zip(modes,getattr(self,'traffic_modes',[False]*len(modes))))
@@ -2780,7 +2792,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if enabled and self.requested_modes()[index]!='car': return
         if self.traffic_modes[index]==bool(enabled): return
         self.traffic_modes[index]=bool(enabled)
-        if not self.requested_source_is_zone(index): self._mode_changed()
+        if not self.requested_source_is_zone(index) and self.requested_modes()[index]=='car': self._mode_changed()
 
     def conflict_fields(self):
         fields=('tile_conflict_keys','tile_missing_ref_keys')
@@ -3607,7 +3619,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         same_speeds=same_speeds and same_traffic
         if any(self.physical_traffic()):
             expiry=getattr(self,'_traffic_expiry',None)
-            due=expiry is not None and expiry<=time.monotonic()
+            due=expiry is not None and expiry<=self.traffic_clock()
             # Expiry requires a fresh calculation, not permission to download.
             # Once paused, stay cache-only until the routing inputs change.
             settled=(prev.get('traffic_reason') not in ('refresh_limit','snapshot_expired','osm_first')
@@ -3738,7 +3750,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if 'car' in self.physical_modes():
                     if getattr(self,'_traffic_meta',{}).get('traffic_reason')=='traffic_no_route' and self.tile_progress.get('search_exhausted'):
                         status='traffic_route_unavailable'
-                    elif self.tile_progress.get('search_exhausted') and (self.tile_progress.get('snap_failed_sources') or any(a is None or a>35 for a,m in zip(groups.accuracy,self.active_modes()) if m=='car')):
+                    elif self.tile_progress.get('search_exhausted') and (self.tile_progress.get('snap_failed_sources') or self.tile_progress.get('gps_snap_network_pending')):
                         status='snap_unresolved'
                     elif not (self.boundary_details or {}).get('graph_no_route') and status=='no_common_path':
                         status='provisional' if self.tile_progress.get('search_pending') else 'osm_search_incomplete'

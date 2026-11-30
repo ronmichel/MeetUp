@@ -397,4 +397,7 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
     sealed = any(all(components.closed[label] for label in choice_labels[i])
                  and coverage.clearance(points[i]) > max_snap + SAFETY_M
                  for i in necessary)
-    return Recovery(isolated, None, original, sealed,frontier=frontier,pending=bool(open_labels and not sealed))
+    if not sealed:
+        open_labels.update(label for labels_ in choice_labels for label in labels_ if not components.closed[label])
+        frontier=components.frontier(open_labels,candidates)
+    return Recovery(isolated, None, original, sealed,frontier=frontier,pending=not sealed)

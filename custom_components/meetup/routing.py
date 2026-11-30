@@ -9,6 +9,7 @@ from functools import cached_property
 from math import radians, degrees, sin, cos, asin, atan2, sqrt, inf, isfinite, pi
 
 from .logutil import DetailLogger
+from .route_geometry import route_features, trace_labels
 _LOGGER = DetailLogger(__name__)
 
 R = 6371008.8
@@ -801,7 +802,7 @@ def reverse_distances(g, target, wanted, cancel=None):
     return settled
 
 
-def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, start_choices=None, progress=None, boundary_probe=None, cancel=None):
+def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, start_choices=None, progress=None, boundary_probe=None, cancel=None, capture_route=False):
     """Exact finite-domain pedestrian routes to one fixed zone.
 
     Seed the reversed graph with every admissible destination attachment
@@ -821,7 +822,8 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
         return {'latitude':target[0],'longitude':target[1],'travel_seconds':0.,
                 'individual_seconds':[0.]*len(points),'distance_m':0.,'individual_m':[0.]*len(points),
                 'snap_m':[0.]*len(points),'settled':0,'snap_domain_m':list(radii),
-                'snap_strategy':'zone_target_optimized','zone_target_mixed':True}
+                'snap_strategy':'zone_target_optimized','zone_target_mixed':True,
+                **({'route_geometry':[[] for _ in points]} if capture_route else {})}
     targets=radius_snaps(graph,target,target_radius,directed_endpoints=True,endpoint_edges=range(len(graph.edges)))
     if not targets: raise SnapError(anchor,'No accessible zone target attachment within configured radius')
     locations=[target]*len(targets)
@@ -871,7 +873,7 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
         for i,offset in remaining.get(u,()):
             cost=d+offset
             if i not in chosen or cost<chosen[i][0]:
-                chosen[i]=(cost,offset,end_offsets[u])
+                chosen[i]=(cost,offset,end_offsets[u],u)
         for v,length in incoming.get(u,()):
             nd=d+length
             if v not in settled and nd<pending.get(v,inf):
@@ -886,11 +888,19 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
         boundary_probe(radii,settled,cutoff,missing)
     if missing: return None
     lengths=[0.]*len(points);actual=[0.]*len(points);final_walk=[0.]*len(points)
-    for i,(length,start,end) in chosen.items():
+    for i,(length,start,end,node) in chosen.items():
         lengths[i]=length;actual[i]=start;actual[anchor]=max(actual[anchor],end);final_walk[i]=end/speeds[i]
     times=[d/v if v else 0. for d,v in zip(lengths,speeds)]
+    geometry={}
+    if capture_route:
+        routes=[[] for _ in points]
+        roots={node:cost for node,(cost,_) in seeds.items()}
+        for i,(_,_,_,node) in chosen.items():
+            network=trace_labels(view,settled,node,roots,reverse=True,cancel=cancel,seed_offsets=end_offsets)
+            routes[i]=route_features(points[i],target,network,'foot',fixed=True)
+        geometry['route_geometry']=routes
     return {'latitude':target[0],'longitude':target[1],'travel_seconds':max(times),
-            'individual_seconds':times,'distance_m':max(lengths),'individual_m':lengths,
+            **geometry,'individual_seconds':times,'distance_m':max(lengths),'individual_m':lengths,
             'snap_m':actual,'settled':len(settled),'snap_domain_m':list(radii),
             'snap_strategy':'zone_target_optimized','zone_target_mixed':True,
             'zone_target_candidates':len(targets),'zone_target_walk_seconds':final_walk,
@@ -898,7 +908,7 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
             'walking_snap_recovered':bool(start_choices)}
 
 
-def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None, cancel=None):
+def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None, cancel=None, capture_route=False):
     """Shortest routes to a stationary GPS target using one reverse Dijkstra.
 
     The target itself never moves to the snapped road. Mobile routes pay
@@ -933,7 +943,12 @@ def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=Non
     # route separately also minimizes their maximum arrival time.
     times = [d / v if v else 0. for d, v in zip(lengths, speeds)]
     lat, lon = points[anchor]
-    return {'latitude': lat, 'longitude': lon, 'travel_seconds': max(times),
+    geometry={}
+    if capture_route:
+        geometry['route_geometry']=[[] if i in already_there else route_features(points[i],points[anchor],
+            trace_labels(g,settled,node,{target:0.},reverse=True,cancel=cancel),'foot',fixed=True)
+            for i,node in enumerate(starts)]
+    return {'latitude': lat, 'longitude': lon, 'travel_seconds': max(times),**geometry,
             'individual_seconds': times, 'distance_m': max(lengths),
             'individual_m': lengths, 'snap_m': offsets, 'settled': len(settled)}
 
@@ -1066,7 +1081,7 @@ def resume_walk(graph,view,starts,offsets,speeds,memo,cancel=None):
     return ds,cutoff
 
 
-def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None, search_memo=None, cancel=None):
+def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=0., evaluate_preferred=False, trace=True, *, speeds, fixed_progress=None, snap_choices=None, boundary_probe=None, search_memo=None, cancel=None, capture_route=False):
     """Exact minimum of the maximum source arrival time, in seconds.
 
     Each source has a constant speed in m/s across the shared graph,
@@ -1079,7 +1094,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
         raise ValueError("Expected at least two effective starts")
     speeds = travel_speeds(points, speeds)
     if 0 in speeds:
-        return solve_fixed(graph, points, speeds, max_snap, trace, progress=fixed_progress, snap_choices=snap_choices, boundary_probe=boundary_probe,cancel=cancel)
+        return solve_fixed(graph, points, speeds, max_snap, trace, progress=fixed_progress, snap_choices=snap_choices, boundary_probe=boundary_probe,cancel=cancel,capture_route=capture_route)
     debug=trace and _LOGGER.isEnabledFor(logging.DEBUG)
     log=_LOGGER.debug if debug else lambda *args: None
     started=time.monotonic()
@@ -1116,6 +1131,8 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
         heappush(heap,(o,i,s))
     best=inf
     point=None
+    meeting_node=None
+    meeting_edge=None
     times=None
     best_sum=inf
     popped=0
@@ -1145,7 +1162,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
             if d>best+1e-8: break
             t=[di[u] for di in ds];total=sum(t)
             if d<best-1e-8 or (abs(d-best)<=1e-8 and (total<best_sum-1e-8 or (abs(total-best_sum)<=1e-8 and (point is None or g.nodes[u]<point)))):
-                best=d;point=g.nodes[u];times=t;best_sum=total
+                best=d;point=g.nodes[u];times=t;best_sum=total;meeting_node=u
         stop='incremental exact labels'
     else:
         while heap:
@@ -1171,6 +1188,7 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
                 if d<best-1e-8 or (abs(d-best)<=1e-8 and (total<best_sum-1e-8 or (abs(total-best_sum)<=1e-8 and (point is None or g.nodes[u]<point)))):
                     best=d
                     point=g.nodes[u]
+                    meeting_node=u
                     times=t
                     best_sum=total
                     limit=search_limit()
@@ -1227,6 +1245,8 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
             best=cost
             best_sum=total
             point=candidate_point
+            meeting_edge=(e,x)
+            meeting_node=None
             times=ts
             edge_updates+=1
             if edge_updates<=10 or edge_updates%1000==0:
@@ -1239,11 +1259,29 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
     result={'latitude':point[0],'longitude':point[1], 'travel_seconds':best,
             'individual_seconds':times, 'distance_m':max(distances),
             'individual_m':distances,'snap_m':offsets,'settled':sum(map(len,ds))}
+    def routes_to(node, edge, destination):
+        routes=[]
+        for i,(start,v,labels) in enumerate(zip(starts,speeds,ds)):
+            end=node
+            if edge is not None:
+                e,x=edge
+                left=labels.get(e.u,inf)+x/v if e.forward else inf
+                right=labels.get(e.v,inf)+(e.length-x)/v if e.backward else inf
+                end=e.u if left<=right else e.v
+            network=trace_labels(g,labels,end,{start:initial_times[i]},speed=v,cancel=cancel)
+            if network is not None and edge is not None:
+                network.append(destination)
+            routes.append(route_features(points[i],destination,network,'foot'))
+        return routes
+    if capture_route:
+        result['route_geometry']=routes_to(meeting_node,meeting_edge,point)
     if preferred_node is not None and all(preferred_node in di for di in ds):
         pt=g.nodes[preferred_node]
         ts=[di[preferred_node] for di in ds]
         distances = [t * v for t, v in zip(ts, speeds)]
         result['preferred']={'latitude':pt[0],'longitude':pt[1], 'travel_seconds':max(ts),
                              'individual_seconds':ts, 'distance_m':max(distances),'individual_m':distances}
-        log('PREFERENCE evaluated: %r',result['preferred'])
+        if capture_route:
+            result['preferred']['route_geometry']=routes_to(preferred_node,None,pt)
+        log('PREFERENCE evaluated: %r',{k:v for k,v in result['preferred'].items() if k!='route_geometry'})
     return result

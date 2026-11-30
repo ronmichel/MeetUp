@@ -4,7 +4,8 @@ from .logutil import DetailLogger
 from datetime import datetime
 from math import isfinite
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
-from homeassistant.const import UnitOfTime
+from homeassistant.const import UnitOfTime, UnitOfLength
+from .route_geometry import collection
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from .entity import MeetingEntity, source_name
@@ -29,6 +30,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
     async_add_entities([MeetingTime(c, entry), MeetingStatus(c, entry), MeetingUncertainty(c, entry),
                         *[IndividualTime(c, entry, i) for i in range(len(c.trackers))],
+                        *[IndividualRoute(c, entry, i) for i in range(len(c.trackers))],
                         *[DepartureStatus(c, entry, i) for i in range(len(c.trackers))],
                         *[DepartureDelay(c, entry, i) for i in range(len(c.trackers))],
                         MeetingTimestamp(c, entry),
@@ -88,6 +90,50 @@ class IndividualTime(MeetingEntity, SensorEntity):
     def icon(self):
         return {'car':'mdi:car', 'stationary':'mdi:map-marker'}.get(
             individual(self.result_data,'travel_modes',self.i), 'mdi:walk')
+
+
+class IndividualRoute(MeetingEntity, SensorEntity):
+    """Distance of the published route, not distance travelled in history."""
+    _attr_device_class = SensorDeviceClass.DISTANCE
+    _attr_native_unit_of_measurement = UnitOfLength.KILOMETERS
+    _attr_suggested_display_precision = 3
+    _attr_icon = 'mdi:routes'
+
+    def __init__(self,c,entry,i):
+        self.i=i
+        super().__init__(c,entry,f'route_{i+1}')
+        self._attr_translation_key='individual_route'
+        self._attr_translation_placeholders={'tracker':source_name(c,i)}
+
+    @property
+    def native_value(self):
+        data=self.result_data
+        if self.result_pending or data.get('route_available') is not True:
+            return None
+        if individual(data,'travel_modes',self.i) not in ('walking','car'):
+            return None
+        value=individual(data,'individual_m',self.i)
+        return value/1000 if type(value) in (int,float) and isfinite(value) and value>=0 else None
+
+    @property
+    def available(self):
+        if individual(self.result_data,'travel_modes',self.i)=='stationary':
+            return False
+        return super().available and (self.result_pending or self.native_value is not None)
+
+    @property
+    def extra_state_attributes(self):
+        if not self.available or self.native_value is None:
+            return {}
+        features=individual(self.result_data,'route_geometry',self.i)
+        if features is None:
+            return {'geometry_available':False}
+        return {'geometry_available':True,'geojson':collection(features),
+                **{f'geojson_{mode}':collection(f for f in features if f['properties']['mode']==mode)
+                   for mode in ('foot','car','snap')},
+                'grouped_start':any(self.i+1 in group and len(group)>1
+                    for group in self.result_data.get('routing_groups',())),
+                'travel_mode':individual(self.result_data,'travel_modes',self.i)}
 
 
 class DepartureStatus(MeetingEntity, SensorEntity):

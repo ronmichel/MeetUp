@@ -10,6 +10,7 @@ from math import atan2, ceil, degrees, fsum, hypot
 
 from .routing import distance, interpolate, unit_vector
 from .uncertainty import empty_estimate
+from .route_geometry import local_features
 
 NEAR_M = 10.0
 RELEASE_M = 15.0
@@ -219,6 +220,7 @@ def local_result(points, accuracy, groups, speeds_kmh):
         uncertainty['uncertainty_status'] = 'missing_gps_accuracy'
     return {'status': 'co_located', 'reason': None, 'latitude': midpoint[0], 'longitude': midpoint[1],
             'distance_m': max(distances), 'individual_m': distances, 'travel_seconds':upper,
+            'route_geometry':[local_features(p,midpoint) if v else [] for p,v in zip(points,speeds)],
             'individual_seconds':times,'minutes':round(upper/60,2),
             'individual_minutes':[round(t/60,2) for t in times],
             'snap_m': [None] * len(points), 'boundary_checked': False, 'snap_covered': False,

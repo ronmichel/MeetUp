@@ -197,7 +197,7 @@ def hide_static_traffic_result(out):
     for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds'):
         out.pop(key,None)
     for key in ('travel_seconds','minutes','individual_seconds','individual_minutes','individual_m','distance_m',
-                'latitude','longitude','meeting_accuracy_m','optimal_latitude','optimal_longitude','optimal_distance_m',
+                'route_geometry','latitude','longitude','meeting_accuracy_m','optimal_latitude','optimal_longitude','optimal_distance_m',
                 'optimal_travel_seconds','time_uncertainty_seconds','optimal_time_uncertainty_seconds',
                 'sampled_earliest_seconds','sampled_latest_seconds','local_earliest_seconds','local_latest_seconds',
                 'lower_bound_seconds','upper_bound_seconds','lower_bound_minutes','upper_bound_minutes','optimality_gap_seconds',
@@ -284,6 +284,8 @@ def publication_data(data):
     out.pop('route_paths',None)  # internal path witness, never HA history/diagnostics
     out['route_available'] = data.get('individual_seconds') is not None
     hide_static_traffic_result(out)
+    if not out['route_available'] or out.get('mode_change_pending'):
+        out.pop('route_geometry',None)
     displayed = presentation_status(out)
     if displayed != out.get('status'):
         out['model_status'] = out.get('status')

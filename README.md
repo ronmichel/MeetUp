@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.39 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.40 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1576,3 +1576,26 @@ For a short targeted investigation, explicitly enable `custom_components.meetup.
 
 
 Certified vector traffic refreshes may request previously used missing tiles before solving, and coalesce nearby expirations within at most 30 seconds (25% of configured TTL). Early refreshes count toward the existing traffic budget, keep still-valid pinned data on failure, and never replace data after model evaluation begins. All updated bounds are recomputed. The compact debug log reports exclusive phase time, snap-component diagnostics and the uncertainty status; redundant fast successful Home Assistant coordinator lines are filtered.
+
+## Route visualization (0.3.40)
+
+Each configured slot has a Route distance sensor (km), available only for mobile sources with a published route. Its `geojson` attribute is the complete GeoJSON FeatureCollection; `geojson_foot`, `geojson_car`, and `geojson_snap` contain the respective network paths and straight-line access/egress/GPS correction lines. Strict GPS correction has `charged: false` and is not included in the route distance. The map-free local estimate is marked as a straight-line estimate. Grouped walkers share the modeled group start and route; `grouped_start` indicates this approximation. No path is invented if a witness is unavailable. Route geometry follows the chosen nominal/upper witness, including a retained preferred point, and is not an independent navigation recommendation. GeoJSON is excluded from Recorder attributes and diagnostic exports; it is available in live entity state. The route sensor uses the solver's modeled distance, not GPS history.
+
+Example for [ha-map-card](https://github.com/nathan-gs/ha-map-card) (substitute your actual entity IDs):
+
+```yaml
+type: custom:map-card
+entities:
+  - entity: sensor.meetup_route_distance_person_a
+    geojson:
+      attribute: geojson
+      color: '#3388ff'
+      weight: 4
+      hide_marker: true
+  - entity: sensor.meetup_route_distance_person_b
+    geojson:
+      attribute: geojson
+      color: '#e67e22'
+      weight: 4
+      hide_marker: true
+```

@@ -200,6 +200,9 @@
       "individual_time": {
         "name": "Reisezeit {tracker}"
       },
+      "individual_route": {
+          "name": "Routenlänge {tracker}"
+        },
       "departure_time": {
         "name": "Aufbruchzeit {tracker}"
       },

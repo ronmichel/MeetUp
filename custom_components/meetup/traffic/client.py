@@ -172,10 +172,10 @@ class Client:
         if cancelled: raise asyncio.CancelledError
         return True
 
-    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None,refresh_before=None):
+    async def fetch(self,kind,tile,settings,*,cache_only=False,deadline=None,metrics=None,refresh_before=None,allow_network=lambda:True):
         if metrics is not None: metrics["network_seconds"]=0.
         item=(kind,tile)
-        entry,status,task,owned=await self._launch(item,settings,cache_only,deadline,metrics,refresh_before=refresh_before)
+        entry,status,task,owned=await self._launch(item,settings,cache_only,deadline,metrics,allow_network,refresh_before=refresh_before)
         if status is not None: return entry,status
         try:
             return await self._await_download(item,task,owned,settings,deadline)

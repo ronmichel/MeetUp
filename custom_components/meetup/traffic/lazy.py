@@ -96,9 +96,11 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     count=0;spent_total=0.
     terminal={'auth_disabled','http_401','http_403','ledger_error','time_limit'}
     nonrequests={'cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'}
-    for offset in range(0,len(pending),3):
+    missing_count=sum(k in missing for k in pending)
+    groups=[pending[i:min(i+3,missing_count)] for i in range(0,missing_count,3)]
+    groups.extend(pending[i:i+3] for i in range(missing_count,len(pending),3))
+    for group in groups:
         if run.remaining<=0. or client.disabled or not allow_network(): break
-        group=pending[offset:offset+3]
         batched=hasattr(client,'fetch_batch') and len(group)>1 and run.remaining>=6.
         if batched:
             rows=await client.fetch_batch(group,settings,remaining=run.remaining,
@@ -109,7 +111,7 @@ async def prefetch_witness(client,settings,run,items,allow_network):
                 if run.remaining<=0. or not allow_network(): break
                 metrics={};started=client.clock()
                 entry,status=await client.fetch(kind,tile,settings,deadline=started+run.remaining,
-                                                metrics=metrics,refresh_before=cutoff)
+                                                metrics=metrics,refresh_before=cutoff,allow_network=allow_network)
                 spent=metrics.get('network_seconds',max(0.,client.clock()-started))
                 rows.append((kind,tile,entry,status,spent))
                 # Account sequential time immediately for following requests.
@@ -432,7 +434,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                     started=client.clock()
                     run.deadline=started+run.remaining
                     metrics={}
-                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline,metrics=metrics)
+                    entry,status=await client.fetch(kind,tile,settings,deadline=run.deadline,metrics=metrics,allow_network=allow_network)
                     spent=metrics.get("network_seconds",max(0.,client.clock()-started))
                     if consume(kind,tile,entry,status,spent): break
                     if terminal_failure or run.remaining<=0.: break

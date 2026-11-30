@@ -153,7 +153,8 @@
           "traffic_model_estimate": "Traffic model estimate; live optimum not verified",
           "traffic_model_within_tolerance": "Traffic model within tolerance",
           "optimization_not_certified": "Optimality not certified",
-          "waiting_for_sources": "Select coordinate sources"
+          "waiting_for_sources": "Select coordinate sources",
+          "configuration_invalid": "Invalid source configuration"
         }
       },
       "meeting_timestamp": {

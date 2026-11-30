@@ -338,7 +338,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
             self.assertEqual([e.entity_id for e in entities if isinstance(e,tracker.CoordinateTracker)],
                              [f'device_tracker.meetup_coordinate_source_{i+1}' for i in range(4)])
-            self.assertTrue(all(not getattr(e,'_attr_entity_registry_enabled_default',True)
+            self.assertTrue(all(not getattr(e,'_attr_entity_registry_visible_default',True)
                                 for e in entities if getattr(e,'i',-1)>=n))
             for i in range(n):
                 for key,translation in ((f'person_{i+1}','individual_time'),(f'route_{i+1}','individual_route'),(f'departure_{i+1}','departure_time'),(f'departure_status_{i+1}','departure_status'),(f'departure_delay_{i+1}','departure_delay')):

@@ -153,7 +153,8 @@
           "traffic_model_estimate": "Verkehrsschätzung – reales Optimum nicht bestätigt",
           "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz",
           "optimization_not_certified": "Optimalität nicht nachgewiesen",
-          "waiting_for_sources": "Koordinatenquellen auswählen"
+          "waiting_for_sources": "Koordinatenquellen auswählen",
+          "configuration_invalid": "Ungültige Quellenkonfiguration"
         }
       },
       "meeting_timestamp": {

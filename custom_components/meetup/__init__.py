@@ -45,7 +45,6 @@ async def async_setup_entry(hass, entry):
     try:
         restore_slot_preferences(coordinator,entry)
         sync_slot_registry(hass,entry,coordinator.person_count)
-        sync_source_controls(hass,entry,desired_count(entry))
         coordinator.slot_configuration=SlotConfiguration(hass,entry,coordinator)
         _DETAIL.debug('SETUP forwarding platforms: %r', PLATFORMS)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -53,6 +52,7 @@ async def async_setup_entry(hass, entry):
         entry.async_on_unload(coordinator.start())
         entry.async_on_unload(entry.add_update_listener(_reload))
         entry.async_on_unload(coordinator.slot_configuration.close)
+        coordinator.slot_configuration.start()
         coordinator.slot_configuration.changed()
         _DETAIL.debug('SETUP scheduling initial refresh')
         entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
@@ -76,11 +76,26 @@ async def _reload(hass, entry):
     from .const import entry_settings
     coordinator=getattr(entry,'runtime_data',None)
     controller=getattr(coordinator,'slot_configuration',None)
-    if controller is not None and controller.changed():return
-    if coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
+    if controller is not None:
+        if controller.closed or controller.global_reload_requested:return
+        from .const import DEFAULTS
+        current=coordinator._configured_settings
+        proposed=entry_settings(entry.data,entry.options)
+        if all(current.get(k)==proposed.get(k) for k in DEFAULTS):
+            controller.changed()
+            return
+        controller.global_reload_requested=True
+    elif coordinator is not None and coordinator.request_source_settings(entry_settings(entry.data,entry.options)):
         return
     _LOGGER.debug('RELOAD requested: entry=%s', entry.entry_id)
-    await hass.config_entries.async_reload(entry.entry_id)
+    try:
+        ok=await hass.config_entries.async_reload(entry.entry_id)
+        if not ok and controller is not None:controller.global_reload_failed()
+    except Exception:
+        if controller is not None:controller.global_reload_failed()
+        raise
+    finally:
+        if controller is not None:controller.global_reload_requested=False
 
 
 async def async_unload_entry(hass, entry):

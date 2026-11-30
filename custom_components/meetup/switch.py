@@ -43,7 +43,7 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
     @property
     def extra_state_attributes(self):
         modes=getattr(self.coordinator,'traffic_modes',())
-        return {'traffic_preference':bool(modes[self.i]) if len(modes)>self.i else False}
+        return {'traffic_preference':bool(modes[self.i]) if len(modes)>self.i else bool(preference(self._entry,f'traffic_{self.i+1}',False))}
 
     def coordinator_state(self):
         return self.available,self.is_on,self.extra_state_attributes
@@ -61,13 +61,14 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
         value=getattr(previous,'attributes',{}).get(key)
         if type(value) is bool:return value
         state=previous.state if previous is not None else None
-        return state=='on' if state in ('on','off') and not is_zone_source(self.coordinator.trackers[self.i]) else None
+        return state=='on' if state in ('on','off') and not is_zone_source(slot_source(self.coordinator,self.i)) else None
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         saved=preference(self._entry,f'traffic_{self.i+1}')
-        if type(saved) is not bool:saved=await self._restore_preference('traffic_preference')
-        if type(saved) is bool:self.coordinator.set_traffic(self.i,saved,restore=True)
+        if type(saved) is not bool and slot_active(self.coordinator,self.i):
+            saved=await self._restore_preference('traffic_preference')
+        if slot_active(self.coordinator,self.i) and type(saved) is bool:self.coordinator.set_traffic(self.i,saved,restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()
         self._last_coordinator_signature=self.coordinator_state()

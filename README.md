@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.4.1 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.4.2 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1675,38 +1675,7 @@ is distinct from completed and failed samples. Expanded nominal zones use their
 actual attachment radius in the reverse-search batch. Car and Taxi have separate
 mode snapshots and persisted warm map windows. No water-specific rules.
 
-## Dynamic source slots and input fields (0.4.0)
 
-Fresh setup has one flat configuration page and starts with two active
-coordinate slots. All four slot entity IDs are registered from the beginning.
-Use `number.meetup_coordinate_source_count` (2–4, step 1, input box) to
-activate/deactivate trailing slots. Home Assistant reloads only the MeetUp
-entry to instantiate the existing solver with the new active dimension;
-permanent map tiles and shared traffic data are not cleared. Slots above the
-active count are disabled in the entity registry; activation re-enables normal
-entities, while user-disabled entities remain disabled. Optional timestamp
-sensors keep their separate opt-in setting. Source, walking speed, mode and
-traffic preferences survive deactivation. A conflicting source in a newly
-activated slot is cleared rather than creating duplicate routing inputs.
+## Reload-free source configuration (0.4.2)
 
-`number.meetup_walking_speed_1` through `_4` (1–12 km/h, step 0.1, input box,
-default 5 km/h) use the existing hot source/speed update path without reloading.
-Zone speeds cannot be edited; the mobile preference is retained. The value also
-controls existing walking connectors for Car/Taxi. Use `number.set_value` for
-automations; separate input_number helpers are not necessary. There is no
-migration of older entries. All routing and traffic solvers are unchanged.
-
-## Staged source count (0.4.1)
-
-The count number is a draft until every requested source has been assigned.
-Changing 2 → 3 → 4 with empty extra slots does not reload or run routing.
-The four coordinate-source selects are always loaded, but inactive selects
-are unavailable and hidden by the integration. This is necessary because
-HA reloads an entry when a disabled entity is re-enabled. Other slot entities
-remain genuinely disabled until commit. A complete configuration is debounced
-for two seconds, then uses one native HA registry reload if entities were
-re-enabled (Core currently delays this by 30 seconds), or an explicit reload
-if none were enabled. The old route is hidden immediately during staging;
-`waiting_for_sources` and the desired/active counts describe the pending state.
-The existing calculation-generation guard cancels superseded work. No solver
-algorithm or cache format is changed.
+All four slot entities are loaded once, hidden when inactive and unavailable outside the applied dimension (optional departure timestamps remain independently opt-in). The source selects follow the draft count. Use `number.meetup_coordinate_source_count` (2–4, step 1), and `number.meetup_walking_speed_1` through `_4` (1–12 km/h). Draft source IDs are stored separately from applied IDs; only complete, validated configurations are committed together. Count changes are debounced for 0.5 seconds and applied under the maintenance lock, retaining the coordinator, graph, PBF provider, tile and traffic caches. No HA reload or 30-second registry delay is required. Same-count edits are staged immediately; routing waits for all sources. Global configuration settings still use the normal HA reload. Fresh setup required; no migration is supplied.

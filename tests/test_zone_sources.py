@@ -192,7 +192,7 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
                 entities=[]
                 await mod.async_setup_entry(None,entry,entities.extend)
             self.assertEqual(len(entities),4)
-            self.assertFalse(entities[3]._attr_entity_registry_enabled_default)
+            self.assertFalse(entities[3]._attr_entity_registry_visible_default)
             before=[(e.entity_id,e._attr_unique_id) for e in entities]
             self.assertEqual([e.entity_id for e in entities],
                 [f'switch.meetup_traffic_mode_{i}' for i in range(1,5)])

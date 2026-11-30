@@ -334,7 +334,7 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
             entities=[];await mod.async_setup_entry(None,entry,entities.extend)
             self.assertEqual(len(entities),4)
             self.assertEqual([e._attr_unique_id for e in entities],[f'e_traffic_mode_{i}' for i in range(1,5)])
-            self.assertTrue(all(not e._attr_entity_registry_enabled_default for e in entities[2:]))
+            self.assertTrue(all(not e._attr_entity_registry_visible_default for e in entities[2:]))
             entities=entities[:2]
             traffic,other=entities
             self.assertFalse(traffic.available);self.assertFalse(traffic.is_on)

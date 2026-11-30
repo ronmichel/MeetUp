@@ -122,9 +122,10 @@ class EntityStabilityTests(unittest.IsolatedAsyncioTestCase):
             _, entities, sensor = await self.entities(n)
             optional = [e for e in entities if getattr(e,'_attr_entity_registry_enabled_default',True) is False]
             self.assertEqual(len(entities),29)
-            self.assertEqual(len(optional),5+5*(4-n))
-            self.assertTrue(all(isinstance(e,sensor.ScheduleTimestamp) or e.i>=n for e in optional))
-            self.assertEqual(len(entities)-len(optional),4+5*n)
+            self.assertEqual(len(optional),5)
+            self.assertTrue(all(isinstance(e,sensor.ScheduleTimestamp) for e in optional))
+            self.assertEqual(len(entities)-len(optional),24)
+            self.assertTrue(all(not e._attr_entity_registry_visible_default for e in entities if getattr(e,'i',-1)>=n))
             self.assertTrue(all('*' in e._unrecorded_attributes for e in entities))
 
     async def test_eight_hour_stillness_no_default_entity_publications(self):

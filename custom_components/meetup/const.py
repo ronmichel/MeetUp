@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.4.1'
+VERSION = '0.4.2'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -48,7 +48,7 @@ DETAILS = (
     'overpass_budget_remaining_bytes', 'overpass_budget_limit_requests', 'overpass_budget_limit_bytes', 'gps_age_status', 'gps_ready_count', 'gps_missing_sources', 'gps_stale_sources', 'position_quality', 'gps_snapshot_superseded',
 )
 
-STATUSES = ('initializing', 'waiting_for_sources', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted',
+STATUSES = ('initializing', 'waiting_for_sources', 'configuration_invalid', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted',
             'waiting_for_request_budget', 'waiting_for_download_budget', 'waiting_for_overpass',
             'provisional', 'estimate', 'within_tolerance', 'optimal_model', 'co_located', 'stationary_conflict',
             'waiting_for_osm_tiles',

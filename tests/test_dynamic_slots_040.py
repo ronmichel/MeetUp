@@ -51,7 +51,7 @@ class CountAndSpeed(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(count.native_value,2)
             self.assertEqual((count._attr_native_min_value,count._attr_native_max_value,count._attr_native_step,count._attr_mode),(2,4,1,'box'))
             self.assertEqual([s.entity_id for s in speeds],[f'number.meetup_walking_speed_{i}' for i in range(1,5)])
-            self.assertTrue(all(not s._attr_entity_registry_enabled_default for s in speeds[2:]))
+            self.assertTrue(all(not s._attr_entity_registry_visible_default for s in speeds[2:]))
             for entity in entities:
                 entity.hass=c.hass
                 entity._handle_coordinator_update=Mock()
@@ -99,44 +99,38 @@ class CountAndSpeed(unittest.IsolatedAsyncioTestCase):
 
 
 class RegistryLifecycle(unittest.TestCase):
-    def test_inactive_slots_and_optional_timestamps(self):
-        entry=types.SimpleNamespace(entry_id='e')
+    def test_visibility_never_changes_disabled_state(self):
+        entry=types.SimpleNamespace(entry_id='e',data={'person_count':2},options={})
         registry=Mock()
         records=[]
         for i in range(1,5):
             for prefix in SLOT_KEYS:
-                disabled='integration' if (i>2 and prefix!='source') or prefix=='departure' else None
+                disabled='integration' if prefix=='departure' else None
                 if i==2 and prefix=='route':disabled='user'
                 records.append(types.SimpleNamespace(unique_id=f'e_{prefix}_{i}',entity_id=f'sensor.test_{prefix}_{i}',
-                             platform='meetup',disabled_by=disabled,options={}))
+                             platform='meetup',disabled_by=disabled,hidden_by='integration' if i>2 else None))
         by_id={r.entity_id:r for r in records}
-        registry.async_update_entity.side_effect=lambda eid,**kw:setattr(by_id[eid],'disabled_by',kw['disabled_by'])
-        def options(eid,domain,value):
-            by_id[eid].options={domain:value} if value is not None else {}
-        registry.async_update_entity_options.side_effect=options
+        before={r.entity_id:r.disabled_by for r in records}
+        def update(eid,**kw):
+            self.assertEqual(set(kw),{'hidden_by'})
+            by_id[eid].hidden_by=kw['hidden_by']
+        registry.async_update_entity.side_effect=update
         er=types.ModuleType('homeassistant.helpers.entity_registry')
-        er.RegistryEntryDisabler=types.SimpleNamespace(INTEGRATION='integration')
+        er.RegistryEntryHider=types.SimpleNamespace(INTEGRATION='integration')
         er.async_get=lambda hass:registry
         er.async_entries_for_config_entry=lambda reg,eid:records
-        helpers=types.ModuleType('homeassistant.helpers')
-        helpers.entity_registry=er
+        helpers=types.ModuleType('homeassistant.helpers');helpers.entity_registry=er
         with patch.dict(sys.modules,{'homeassistant.helpers':helpers,'homeassistant.helpers.entity_registry':er}):
-            sync_slot_registry(None,entry,4)
-            self.assertTrue(all(r.disabled_by is None for r in records if r.unique_id.endswith(('_3','_4')) and '_departure_' not in r.unique_id))
-            self.assertEqual(by_id['sensor.test_departure_3'].disabled_by,'integration')
-            self.assertEqual(by_id['sensor.test_route_2'].disabled_by,'user')
-            by_id['sensor.test_departure_3'].disabled_by=None
-            sync_slot_registry(None,entry,2)
-            self.assertTrue(all(r.disabled_by=='integration' for r in records if r.unique_id.endswith(('_3','_4')) and '_source_' not in r.unique_id))
-            self.assertTrue(by_id['sensor.test_departure_3'].options['meetup']['slot_was_enabled'])
-            sync_slot_registry(None,entry,4)
-            self.assertIsNone(by_id['sensor.test_departure_3'].disabled_by)
-            self.assertEqual(by_id['sensor.test_departure_4'].disabled_by,'integration')
-            self.assertEqual(by_id['sensor.test_route_2'].disabled_by,'user')
-            registry.reset_mock()
-            sync_slot_registry(None,entry,4)
-            registry.async_update_entity.assert_not_called()
-            registry.async_update_entity_options.assert_not_called()
+            sync_slot_registry(None,entry,2,desired=4)
+            self.assertIsNone(by_id['sensor.test_source_4'].hidden_by)
+            self.assertEqual(by_id['sensor.test_route_4'].hidden_by,'integration')
+            sync_slot_registry(None,entry,4,desired=4)
+            self.assertTrue(all(r.hidden_by is None for r in records))
+            by_id['sensor.test_route_2'].hidden_by='user'
+            sync_slot_registry(None,entry,2,desired=2)
+            self.assertEqual(by_id['sensor.test_route_2'].hidden_by,'user')
+            self.assertTrue(all(r.hidden_by=='integration' for r in records if r.unique_id.endswith(('_3','_4'))))
+            self.assertEqual({r.entity_id:r.disabled_by for r in records},before)
 
     def test_preferences_restore_even_when_control_entity_is_disabled(self):
         coordinator=types.SimpleNamespace(person_count=3,set_travel_mode=Mock(),set_traffic=Mock())
@@ -148,12 +142,17 @@ class RegistryLifecycle(unittest.TestCase):
         coordinator.set_traffic.assert_called_once_with(0,True,restore=True)
 
 
-
 class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
     def make_controller(self):
         entry=types.SimpleNamespace(entry_id='stage',data={'person_count':2,'tracker_1':'person.a','tracker_2':'person.b'},options={})
-        c=types.SimpleNamespace(person_count=2,trackers=['person.a','person.b'],
-                                _mode_changed=Mock(),async_update_listeners=Mock())
+        settings=entry_settings(entry.data,entry.options)
+        c=types.SimpleNamespace(person_count=2,trackers=['person.a','person.b'],settings=settings,
+                                _configured_settings=dict(settings),_mode_changed=Mock(),async_update_listeners=Mock(),
+                                pending_mode_data=lambda:{'status':'initializing','mode_change_pending':True})
+        def apply(settings,entry):
+            c.person_count=settings['person_count'];c.trackers=configured_trackers(settings)
+            c._configured_settings=dict(settings);c.settings=dict(settings)
+        c.apply_slot_configuration=Mock(side_effect=apply)
         hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
             async_update_entry=lambda e,**kw:setattr(e,'options',kw['options']),
             async_schedule_reload=Mock()))
@@ -164,8 +163,7 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_empty_slots_no_reload_and_only_final_count_committed(self):
         flow,sensor,_=load_ui()
         controller,hass,entry,c=self.make_controller()
-        with patch('tile_test.slots.sync_source_controls') as controls, \
-             patch('tile_test.slots.sync_slot_registry',return_value=True) as registry, \
+        with patch('tile_test.slots.sync_slot_registry') as registry, \
              patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
              patch.object(flow,'excluded_trackers',return_value=[]):
             self.assertFalse(controller.changed())
@@ -176,150 +174,252 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(controller.pending_data()['status'],'waiting_for_sources')
             self.assertEqual(c._mode_changed.call_count,1)
             hass.loop.call_later.assert_not_called()
-            registry.assert_not_called()
-            hass.config_entries.async_schedule_reload.assert_not_called()
-            # Even an accidental direct commit must not bypass completeness.
-            controller.commit()
-            registry.assert_not_called()
-            entry.options={**entry.options,'tracker_3':'person.c'}
-            self.assertTrue(controller.changed())
+            self.assertFalse(controller.apply_ready())
+            entry.options={**entry.options,'draft_tracker_3':'person.c'}
+            controller.changed()
             self.assertEqual(controller.pending_data()['unassigned_source_slots'],[4])
-            hass.loop.call_later.assert_not_called()
             c.data={'travel_seconds':100,'route_available':True,'latitude':47.,'longitude':11.}
             ui_entry=types.SimpleNamespace(entry_id='stage',title='MeetUp')
-            meeting=sensor.MeetingTime(c,ui_entry)
-            status=sensor.MeetingStatus(c,ui_entry)
-            self.assertIsNone(meeting.native_value)
-            self.assertEqual(status.native_value,'waiting_for_sources')
-            entry.options={**entry.options,'tracker_4':'person.d'}
-            self.assertTrue(controller.changed())
-            hass.loop.call_later.assert_called_once_with(2.,controller.commit)
-            # Duplicate listener delivery does not reset or duplicate the timer.
+            self.assertIsNone(sensor.MeetingTime(c,ui_entry).native_value)
+            self.assertEqual(sensor.MeetingStatus(c,ui_entry).native_value,'waiting_for_sources')
+            entry.options['draft_tracker_4']='person.d'
             controller.changed()
-            self.assertEqual(hass.loop.call_later.call_count,1)
-            controller.commit()
-            self.assertEqual(entry.options['person_count'],4)
+            generation=controller.generation
+            hass.loop.call_later.assert_called_once_with(.5,controller.commit,generation)
+            controller.changed()
+            controller.commit(generation)
             self.assertEqual(c.person_count,2)
-            registry.assert_called_once_with(hass,entry,4)
-            hass.config_entries.async_schedule_reload.assert_not_called()
-            self.assertTrue(controller.changed())
-            controller.commit()
-            self.assertEqual(registry.call_count,1)
-            self.assertEqual(controller.pending_data()['status'],'initializing')
-            controls.assert_any_call(hass,entry,3)
-            controls.assert_any_call(hass,entry,4)
-
-    async def test_debounce_retained_sources_and_cancel(self):
-        flow,_,_=load_ui()
-        controller,hass,entry,c=self.make_controller()
-        with patch('tile_test.slots.sync_source_controls'), \
-             patch('tile_test.slots.sync_slot_registry') as registry, \
-             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
-             patch.object(flow,'excluded_trackers',return_value=[]):
-            entry.options={'desired_person_count':3,'tracker_3':'person.c'}
-            controller.changed()
-            first=hass.loop.call_later.return_value
-            entry.options['desired_person_count']=4
-            controller.changed()
-            first.cancel.assert_called_once()
-            self.assertIsNone(controller.timer)
-            entry.options['desired_person_count']=2
-            self.assertFalse(controller.changed())
+            self.assertEqual(entry_settings(entry.data,entry.options)['person_count'],2)
+            self.assertTrue(controller.apply_ready())
+            self.assertEqual(c.person_count,4)
+            self.assertEqual(configured_trackers(entry_settings(entry.data,entry.options)),['person.a','person.b','person.c','person.d'])
             self.assertIsNone(controller.pending_data())
-            self.assertEqual(c._mode_changed.call_count,2)
-            registry.assert_not_called()
+            self.assertFalse(controller.apply_ready())
+            c.apply_slot_configuration.assert_called_once()
             hass.config_entries.async_schedule_reload.assert_not_called()
-            controller.close()
-            controller.commit()
-            registry.assert_not_called()
+            registry.assert_any_call(hass,entry,4,desired=4)
 
-    async def test_reduction_explicit_reload_once_and_update_queued_target(self):
+    async def test_superseded_timer_and_restart_keep_applied_sources(self):
         flow,_,_=load_ui()
         controller,hass,entry,c=self.make_controller()
-        c.person_count=4
-        entry.data.update(person_count=4,tracker_3='person.c',tracker_4='person.d')
-        with patch('tile_test.slots.sync_source_controls'), \
-             patch('tile_test.slots.sync_slot_registry',return_value=False) as registry, \
+        with patch('tile_test.slots.sync_slot_registry'), \
              patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
              patch.object(flow,'excluded_trackers',return_value=[]):
-            entry.options={'desired_person_count':3}
+            entry.options={'desired_person_count':3,'draft_tracker_3':'person.c'}
             controller.changed()
-            self.assertEqual(entry_settings(entry.data,entry.options)['person_count'],4)
-            controller.commit()
-            hass.config_entries.async_schedule_reload.assert_called_once_with('stage')
-            self.assertEqual(entry.options['person_count'],3)
-            entry.options['desired_person_count']=2
+            old=controller.generation
+            entry.options['desired_person_count']=4
+            entry.options['draft_tracker_1']='person.x'
             controller.changed()
-            self.assertEqual(entry.options['person_count'],2)
-            self.assertEqual(registry.call_count,2)
-            hass.config_entries.async_schedule_reload.assert_called_once_with('stage')
+            controller.commit(old)
+            self.assertFalse(controller.apply_ready())
+            self.assertEqual(configured_trackers(entry_settings(entry.data,entry.options)),['person.a','person.b'])
+            controller.close()
+            restarted=SlotConfiguration(hass,entry,c)
+            self.assertTrue(restarted.changed())
+            self.assertEqual(restarted.pending_data()['unassigned_source_slots'],[4])
+            self.assertEqual(c.person_count,2)
 
-    async def test_unload_suspends_timer_and_failed_unload_resumes(self):
+    async def test_validation_failure_recovers_without_edit(self):
         flow,_,_=load_ui()
         controller,hass,entry,c=self.make_controller()
-        with patch('tile_test.slots.sync_source_controls'), \
-             patch('tile_test.slots.sync_slot_registry') as registry, \
+        with patch('tile_test.slots.sync_slot_registry'), \
+             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+             patch.object(flow,'excluded_trackers',return_value=[]) as excluded:
+            entry.options={'desired_person_count':3,'draft_tracker_3':'person.c'}
+            controller.changed()
+            excluded.return_value=['person.c']
+            controller.commit(controller.generation)
+            self.assertEqual(controller.pending_data()['status'],'configuration_invalid')
+            self.assertFalse(controller.apply_ready())
+            excluded.return_value=[]
+            controller.changed(revalidate=True)
+            controller.commit(controller.generation)
+            self.assertTrue(controller.apply_ready())
+            self.assertEqual(c.person_count,3)
+
+    async def test_initial_and_cleared_sources_wait_for_selection(self):
+        flow,_,_=load_ui()
+        controller,hass,entry,c=self.make_controller()
+        with patch('tile_test.slots.sync_slot_registry'), \
              patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
              patch.object(flow,'excluded_trackers',return_value=[]):
-            entry.options={'desired_person_count':3,'tracker_3':'person.c'}
-            controller.changed()
-            timer=controller.timer
-            controller.close()
-            timer.cancel.assert_called_once()
+            entry.options={'draft_tracker_2':''}
             self.assertTrue(controller.changed())
-            controller.commit()
-            registry.assert_not_called()
-            controller.resume()
-            self.assertFalse(controller.closed)
-            self.assertIsNotNone(controller.timer)
-            self.assertEqual(hass.loop.call_later.call_count,2)
+            self.assertEqual(controller.pending_data()['status'],'waiting_for_sources')
+            self.assertEqual(controller.pending_data()['unassigned_source_slots'],[2])
+            self.assertFalse(controller.apply_ready())
+            entry.options['draft_tracker_2']='person.x'
+            controller.changed()
+            self.assertTrue(controller.apply_ready())
+            self.assertEqual(c.trackers,['person.a','person.x'])
+            hass.config_entries.async_schedule_reload.assert_not_called()
 
-    async def test_staged_replacement_disables_old_slot_controls(self):
-        from tile_test.slots import slot_controls_current
-        controller,hass,entry,c=self.make_controller()
-        self.assertTrue(slot_controls_current(c,0))
-        entry.options={'desired_person_count':4,'tracker_1':'zone.destination'}
-        self.assertFalse(slot_controls_current(c,0))
-        self.assertTrue(slot_controls_current(c,1))
-        entry.options={'desired_person_count':2,'tracker_1':'person.a'}
-        self.assertTrue(slot_controls_current(c,0))
+    async def test_real_runtime_resize_preserves_graph_and_modes(self):
+        from test_hot_sources_0330 import HotSourceRuntime
+        from test_zone_sources import state
+        from test_proximity import BASE
+        from unittest.mock import AsyncMock
+        flow,_,_=load_ui()
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            data=entry_settings(HotSourceRuntime().configured(c),{})
+            c.settings.update(data);c._configured_settings=dict(data)
+            # Build the real walking graph before selecting a car profile.
+            await c._async_update_data()
+            c.set_travel_mode(1,'taxi')
+            c.set_traffic(1,True)
+            c.hass.states['person.d']=state(east(500))
+            entry=types.SimpleNamespace(entry_id='runtime',data=data,options={'mode_4':'stationary','traffic_4':True})
+            hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
+                async_update_entry=lambda e,**kw:setattr(e,'options',kw['options']),async_schedule_reload=Mock()))
+            controller=SlotConfiguration(hass,entry,c);c.slot_configuration=controller
+            graph=c.graph;disk=c.tile_disk;profiles=c._profiles_cache
+            self.assertIsNotNone(graph)
+            async def snapshot():
+                return {'count':c.person_count,'modes':c.requested_modes(),'traffic':c.requested_traffic()}
+            c._refresh_locked=AsyncMock(side_effect=snapshot)
+            with patch('tile_test.slots.sync_slot_registry'), \
+                 patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+                 patch.object(flow,'excluded_trackers',return_value=[]):
+                entry.options.update(desired_person_count=4,draft_tracker_4='person.d')
+                controller.changed()
+                controller.commit(controller.generation)
+                result=await c._async_update_data()
+                self.assertEqual(result['count'],4)
+                self.assertEqual(result['modes'],('stationary','car','walking','stationary'))
+                self.assertTrue(result['traffic'][1])
+                self.assertIs(c.graph,graph);self.assertIs(c.tile_disk,disk);self.assertIs(c._profiles_cache,profiles)
+                entry.options['desired_person_count']=2
+                controller.changed();controller.commit(controller.generation)
+                result=await c._async_update_data()
+                self.assertEqual(result['count'],2)
+                self.assertEqual(len(c.car_modes),2)
+                self.assertIs(c.graph,graph)
+                hass.config_entries.async_schedule_reload.assert_not_called()
 
     async def test_pending_refresh_does_not_run_routing(self):
         from unittest.mock import AsyncMock
-        from test_mode_switches import init_modes
-        from test_zone_sources import ZoneRuntime
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
-            init_modes(c,2)
-            c.person_count=2
             c.slot_configuration=types.SimpleNamespace(pending_data=lambda:{'status':'waiting_for_sources','route_available':False})
             c._refresh_locked=AsyncMock(side_effect=AssertionError('routing while selecting sources'))
             self.assertEqual((await c._async_update_data())['status'],'waiting_for_sources')
             c._refresh_locked.assert_not_awaited()
 
-    def test_setup_controls_hidden_without_disabled_changes(self):
-        from tile_test.slots import sync_source_controls
-        entry=types.SimpleNamespace(entry_id='e')
-        records=[types.SimpleNamespace(unique_id=f'e_source_{i}',entity_id=f'select.test_{i}',platform='meetup',
-                                       hidden_by=None if i<=2 else 'integration',disabled_by=None)
-                 for i in range(1,5)]
-        records[1].hidden_by='user'
-        registry=Mock()
-        def update(eid,**kw):
-            item=next(r for r in records if r.entity_id==eid)
-            self.assertNotIn('disabled_by',kw)
-            item.hidden_by=kw['hidden_by']
-        registry.async_update_entity.side_effect=update
-        er=types.ModuleType('homeassistant.helpers.entity_registry')
-        er.RegistryEntryHider=types.SimpleNamespace(INTEGRATION='integration')
-        er.async_get=lambda hass:registry
-        er.async_entries_for_config_entry=lambda reg,eid:records
-        helpers=types.ModuleType('homeassistant.helpers')
-        helpers.entity_registry=er
-        with patch.dict(sys.modules,{'homeassistant.helpers':helpers,'homeassistant.helpers.entity_registry':er}):
-            sync_source_controls(None,entry,3)
-            self.assertEqual([r.hidden_by for r in records],[None,'user',None,'integration'])
-            sync_source_controls(None,entry,4)
-            self.assertEqual([r.hidden_by for r in records],[None,'user',None,None])
-            sync_source_controls(None,entry,2)
-            self.assertEqual([r.hidden_by for r in records],[None,'user','integration','integration'])
+
+    async def test_inflight_worker_sees_old_dimension_until_lock_release(self):
+        import asyncio
+        from test_hot_sources_0330 import HotSourceRuntime
+        from test_zone_sources import state
+        flow,_,_=load_ui()
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            data=entry_settings(HotSourceRuntime().configured(c),{})
+            c.settings.update(data);c._configured_settings=dict(data)
+            await c._async_update_data()
+            self.assertIsNotNone(c.graph)
+            graph=c.graph
+            # Offline fixtures bypass __init__; production initializes this
+            # array before entity setup.
+            c.traffic_modes=[False]*c.person_count
+            c.hass.states['person.d']=state(east(500))
+            entry=types.SimpleNamespace(entry_id='worker',data=data,options={})
+            hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
+                async_update_entry=lambda e,**kw:setattr(e,'options',kw['options']),async_schedule_reload=Mock()))
+            controller=SlotConfiguration(hass,entry,c);c.slot_configuration=controller
+            entered=asyncio.Event();release=asyncio.Event()
+            original=c._calculate
+            async def blocked():
+                result=await original()
+                entered.set()
+                await release.wait()
+                self.assertEqual(c.person_count,3)
+                self.assertEqual(len(c.requested_modes()),3)
+                self.assertTrue(c.search_cancel_probe()())
+                return result
+            c._calculate=blocked
+            with patch('tile_test.slots.sync_slot_registry'), \
+                 patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+                 patch.object(flow,'excluded_trackers',return_value=[]):
+                controller.changed()
+                old_task=asyncio.create_task(c._async_update_data())
+                await asyncio.wait_for(entered.wait(),3.)
+                entry.options.update(desired_person_count=4,draft_tracker_4='person.d')
+                controller.changed()
+                controller.commit(controller.generation)
+                self.assertEqual(c.person_count,3)
+                self.assertEqual(entry_settings(entry.data,entry.options)['person_count'],3)
+                release.set()
+                old_result=await old_task
+                self.assertFalse(old_result['route_available'])
+                self.assertNotIn('latitude',old_result)
+                c._calculate=original
+                new=await c._async_update_data()
+                self.assertEqual(c.person_count,4)
+                self.assertEqual(new['person_count'],4)
+                self.assertEqual(len(new['individual_seconds']),4)
+                self.assertIs(c.graph,graph)
+                hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_randomized_draft_edits_never_commit_incomplete_generation(self):
+        import random
+        flow,_,_=load_ui()
+        controller,hass,entry,c=self.make_controller()
+        rng=random.Random(420)
+        with patch('tile_test.slots.sync_slot_registry'), \
+             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+             patch.object(flow,'excluded_trackers',return_value=[]):
+            controller.changed()
+            for _ in range(500):
+                old=controller.generation
+                event=rng.randrange(4)
+                if event==0:entry.options['desired_person_count']=rng.randint(2,4)
+                elif event==1:
+                    i=rng.randint(1,4)
+                    entry.options[f'draft_tracker_{i}']=rng.choice(('',f'person.p{i}'))
+                elif event==2:
+                    controller.commit(old)
+                    controller.apply_ready()
+                else:
+                    controller.commit(old-1)
+                controller.changed()
+                applied=entry_settings(entry.data,entry.options)
+                ids=configured_trackers(applied)
+                self.assertEqual(len(ids),len(set(ids)))
+                self.assertTrue(all(ids))
+                self.assertEqual(c.person_count,applied['person_count'])
+                self.assertEqual(c.trackers,ids)
+            hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+class CatalogTests(unittest.TestCase):
+    def test_one_catalog_scan_for_multiple_entries_and_gps_updates(self):
+        from tile_test.slots import SourceCatalog
+        flow,_,_=load_ui()
+        state=types.SimpleNamespace(entity_id='person.a',attributes={'source':'device_tracker.a','latitude':47.})
+        other=types.SimpleNamespace(entity_id='person.a',attributes={'source':'device_tracker.a','latitude':48.})
+        hass=types.SimpleNamespace(loop=Mock(),states=types.SimpleNamespace(async_all=Mock(return_value=[state])))
+        catalog=SourceCatalog(hass)
+        first=Mock();second=Mock();catalog.listeners.update((first,second))
+        with patch.dict(sys.modules,{'tile_test.config_flow':flow}),patch.object(flow,'excluded_trackers',return_value=[]) as excluded:
+            original=catalog.snapshot()
+            self.assertIs(catalog.snapshot(),original)
+            self.assertEqual(hass.states.async_all.call_count,3)
+            self.assertFalse(catalog.relevant_state({'entity_id':'person.a','old_state':state,'new_state':other}))
+            self.assertFalse(catalog.relevant_registry({'entity_id':'device_tracker.meetup','action':'update','changes':{'hidden_by':None}}))
+            other.attributes['source']='device_tracker.b'
+            self.assertTrue(catalog.relevant_state({'entity_id':'person.a','old_state':state,'new_state':other}))
+            catalog.invalidate();catalog.invalidate()
+            hass.loop.call_soon.assert_called_once_with(catalog.publish)
+            catalog.publish()
+            first.assert_called_once();second.assert_called_once()
+            self.assertIsNot(catalog.snapshot(),original)
+            self.assertEqual(excluded.call_count,2)
+            self.assertEqual(hass.states.async_all.call_count,6)
+            catalog.invalidate();handle=catalog.handle
+            catalog.close();handle.cancel.assert_called_once()
+
+    def test_optional_timestamp_visibility_does_not_schedule_native_reload(self):
+        from tile_test.slots import SourceCatalog
+        self.assertFalse(SourceCatalog.relevant_registry({'entity_id':'sensor.meetup_departure_time_4','action':'update','changes':{'hidden_by':None}}))

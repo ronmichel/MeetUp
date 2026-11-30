@@ -3526,7 +3526,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return data
         # Keep graph identity in the memo, not just id(graph), which can be reused.
         speeds = self.routing_speeds(points)
-        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'))
+        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'),not self.map_conflicting(),self.settings.get('car_target_recovery_m',500))
         if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
             self.detail('UNCERTAINTY reusing estimate')
             return self.uncertainty_result

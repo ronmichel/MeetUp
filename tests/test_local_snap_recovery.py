@@ -88,6 +88,19 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(bad['uncertainty_scenarios']+bad['uncertainty_failed_scenarios'],32)
         self.assertGreater(bad['uncertainty_scenarios'],0)
 
+    def test_uncertainty_fixed_target_uses_same_recovery(self):
+        raw,_=island();g=from_osm(raw)
+        pts=[xy(-200),xy(0)]
+        speeds=(0.,1.)
+        selected=solve(g,pts,speeds=speeds)
+        selected.update(optimal_latitude=selected['latitude'],optimal_longitude=selected['longitude'],
+                        optimal_travel_seconds=selected['travel_seconds'])
+        r=estimate(g,COVER,pts,[0.,25.],selected,speeds,100)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['uncertainty_scenarios'],32)
+        self.assertGreater(r['uncertainty_recovered_scenarios'],0)
+        self.assertGreaterEqual(r['time_uncertainty_seconds'],25)
+
     def test_no_alternative_inside_radius(self):
         raw,pts=island(150);g=from_osm(raw)
         r=recover_local_snap(g,COVER,pts,(1,1,1),100)

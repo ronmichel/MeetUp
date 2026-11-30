@@ -2,7 +2,7 @@
 import logging
 from itertools import combinations
 from math import asin, atan2, ceil, cos, degrees, isfinite, radians, sin
-from .routing import R, distance, solve, solve_zone, nearest, travel_speeds, fixed_scenario_costs
+from .routing import R, distance, solve, solve_zone, nearest, travel_speeds, fixed_scenario_costs, SnapError
 from .cancellation import check_cancelled, SearchSuperseded
 
 _LOGGER=logging.getLogger(__name__)
@@ -69,7 +69,7 @@ def empty_estimate(accuracy, *, fixed=False):
     return {'input_gps_accuracy_m':list(accuracy),'uncertainty_method':'gps_fixed_target_scenarios' if fixed else 'gps_network_scenarios_v2',
           'meeting_accuracy_m':None,'time_uncertainty_seconds':None,'optimal_time_uncertainty_seconds':None,
           'sampled_earliest_seconds':None,'sampled_latest_seconds':None,
-          'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_status':'unknown'}
+          'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_recovered_scenarios':0,'uncertainty_status':'unknown'}
 
 
 def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None):
@@ -88,7 +88,10 @@ def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=
             if len(positions)==1:
                 answers[target]={target:(0.,0.,0.)}
             else:
-                result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel)
+                try:
+                    result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel)
+                except SnapError:
+                    result=None
                 answers[target]=None if result is None else {p:(result['individual_m'][i],result['snap_m'][i] if i else 0.,
                                    result.get('zone_target_walk_seconds',[0.]*len(positions))[i])
                                  for i,p in enumerate(positions)}
@@ -179,6 +182,13 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
         return solve(graph,q,max_snap,preferred=None if fixed else point,
                      evaluate_preferred=not fixed,trace=False,speeds=speeds,
                      snap_choices=choices,**kw)
+    def zone_sample(q,radius):
+        try:
+            return solve_zone(graph,q,speeds,max_snap,radius,**kw)
+        except SnapError as exc:
+            # The normal zone strategy widens only the target radius.
+            if exc.index!=speeds.index(0): raise
+            return None
     def recover(q):
         if not recovery_allowed:
             return None,'map_conflict'
@@ -186,7 +196,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
             # Follow the normal zone solver: widen only the target's
             # attachment domain, then recover pedestrian starts if needed.
             if extended_radius>max_snap:
-                r=solve_zone(graph,q,speeds,max_snap,extended_radius,**kw)
+                r=zone_sample(q,extended_radius)
                 if r is not None:
                     return r,'expanded_zone'
             anchor=speeds.index(0)
@@ -213,13 +223,14 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
             if fixed:
                 r=next(fixed_results,None)
                 if r is None and zone:
-                    r=solve_zone(graph,q,speeds,max_snap,max_snap,**kw)
+                    r=zone_sample(q,max_snap)
             else:
                 r=normal(q)
+            recovery_success=False
             if r is None or (not fixed and not r.get('preferred')):
                 r,reason=recover(q)
                 if r is not None and (fixed or r.get('preferred')):
-                    recovered+=1
+                    recovery_success=True
                     _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d recovered=%s offsets_m=%r',count,reason,r['snap_m'])
                 else:
                     _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d recovery failed: %s',count,reason)
@@ -240,6 +251,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
             failures+=1
             _SCENARIO_LOGGER.debug('UNCERTAINTY scenario=%d snap outside covered region',count)
             continue
+        recovered+=int(recovery_success)
         displacement = None if fixed else distance(point, (r['latitude'], r['longitude']))
         selected_cost=r['travel_seconds'] if fixed else r['preferred']['travel_seconds']
         if displacement is not None:

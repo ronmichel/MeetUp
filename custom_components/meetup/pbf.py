@@ -255,6 +255,7 @@ def build_index(path,target,version,cancel=None):
     The temporary ID table is never part of the published database.
     """
     check_cancelled(cancel)
+    started=time.monotonic();next_progress=started+30.
     initial_stat=path.stat()
     target.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(prefix='.pbf-',suffix='.sqlite',dir=target.parent)
@@ -274,7 +275,11 @@ def build_index(path,target,version,cancel=None):
                 db.executemany('INSERT INTO relations VALUES (?,?)',rels);rels.clear()
                 db.executemany('INSERT OR IGNORE INTO parents VALUES (?,?)',parents);parents.clear()
             for i,el in enumerate(stream):
-                if i&255==0: check_cancelled(cancel)
+                if i&255==0:
+                    check_cancelled(cancel)
+                    if time.monotonic()>=next_progress:
+                        _LOGGER.info('PBF progress phase=ways selected=%d elapsed=%.1fs',way_count,time.monotonic()-started)
+                        next_progress=time.monotonic()+30.
                 typ=el['type'];ident=el['id'];tags=el.get('tags',{})
                 if typ=='way' and selected_way(tags):
                     refs=el['nodes']
@@ -312,15 +317,23 @@ def build_index(path,target,version,cancel=None):
                 if len(batch)>=8192:
                     check_cancelled(cancel)
                     flush_nodes()
-                if count%1_000_000==0: _LOGGER.info('PBF pass 2: %d nodes read; %d retained',count,retained)
+                if count%8192==0 and time.monotonic()>=next_progress:
+                    _LOGGER.info('PBF progress phase=nodes read=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
+                    next_progress=time.monotonic()+30.
             check_cancelled(cancel)
             flush_nodes()
             if not count and not way_count: raise ValueError('Empty PBF')
             db.execute('DROP TABLE needed')
             good=[];bad=[];incomplete=0
+            _LOGGER.info('PBF phase=spatial_index nodes=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
+            indexed=0
             cursor=db.execute('SELECT id,refs FROM ways')
             while batch:=cursor.fetchmany(256):
                 check_cancelled(cancel)
+                indexed+=len(batch)
+                if time.monotonic()>=next_progress:
+                    _LOGGER.info('PBF progress phase=spatial_index ways=%d/%d elapsed=%.1fs',indexed,way_count,time.monotonic()-started)
+                    next_progress=time.monotonic()+30.
                 decoded=[(ident,set(unpack_refs(data))) for ident,data in batch]
                 needed={ref for _,refs in decoded for ref in refs}
                 found={r[0]:r[1:3] for r in rows_for(db,'nodes',needed)}
@@ -341,7 +354,7 @@ def build_index(path,target,version,cancel=None):
             db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good)
             db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad)
             db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
-            _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576)
+            _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB elapsed=%.1fs',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576,time.monotonic()-started)
         final_stat=path.stat()
         if (initial_stat.st_dev,initial_stat.st_ino,initial_stat.st_size,initial_stat.st_mtime_ns,initial_stat.st_ctime_ns)!=(final_stat.st_dev,final_stat.st_ino,final_stat.st_size,final_stat.st_mtime_ns,final_stat.st_ctime_ns):
             raise ValueError('PBF changed during index construction')
@@ -566,6 +579,7 @@ class PBFProvider:
             if self.status=='ready': _LOGGER.info('Local OSM PBF index ready')
             return True
         except SearchSuperseded:
+            _LOGGER.info('PBF index build cancelled; previous published index retained if present')
             # Unload is not an index failure and must not impose a retry delay.
             with self._state_lock:
                 if self._version==version: self.status='available'

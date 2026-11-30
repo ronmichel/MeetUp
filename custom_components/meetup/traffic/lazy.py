@@ -11,7 +11,9 @@ from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
 from .optimization import bounds_and_incumbent, stop_support, witness, known_arc
 
+from ..logutil import DetailLogger
 _LOG=logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 
 @dataclass
 class Run:
@@ -78,7 +80,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     check_cancelled(cancel)
     profile=matcher.profile;result=initial;bounds=initial_bounds
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
-    _LOG.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
+    _DETAIL.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
     graph_points=profile.graph.nodes.values()
     # Bounds of the actual graph (including OSM ways overhanging map tiles).
@@ -127,7 +129,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 # A new tile can change the proof without changing any nominal
                 # traversal or snap cost. Keep the exact nominal solution and
                 # its progress, but revalidate both bounds below.
-                _LOG.debug('TRAFFIC reuse unchanged nominal cost model')
+                _DETAIL.debug('TRAFFIC reuse unchanged nominal cost model')
             elif costs:
                 try:
                     if solve_kwargs.get('fixed_progress') is not None: solve_kwargs['fixed_progress'].clear()
@@ -153,17 +155,21 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         and incumbent['travel_seconds']>=initial['travel_seconds']-1e-8
                         and not relaxed and not raster_tiles):
                     optimistic,optimistic_bounds,relaxed=initial,initial_bounds,False
-                    _LOG.debug('TRAFFIC static shortcut: verified incumbent reaches static lower bound within tolerance')
+                    _DETAIL.debug('TRAFFIC static shortcut: verified incumbent reaches static lower bound within tolerance')
                 local_gap=(max(0.,incumbent['travel_seconds']-optimistic['travel_seconds']) if incumbent is not None and optimistic is not None and optimistic['travel_seconds']<=incumbent['travel_seconds']+1e-8 else None)
             else:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
-            _LOG.debug("TRAFFIC solver elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d pieces=%d",time.monotonic()-solve_started,nominal_elapsed,time.monotonic()-proof_started,len(costs),len(pieces))
+            elapsed=time.monotonic()-solve_started
+            if elapsed>=2.:
+                _LOG.debug("TRAFFIC solve elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d",elapsed,nominal_elapsed,time.monotonic()-proof_started,len(costs))
+            else:
+                _DETAIL.debug("TRAFFIC solve elapsed=%.3fs costs=%d",elapsed,len(costs))
         # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
         # The shared HTTP cache still purges it; the next Run cannot pin it.
         if result is None:
             blocked='traffic_no_route';break
         if local_gap is not None and local_gap<=tolerance+1e-8:
-            _LOG.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
+            _DETAIL.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
             break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
@@ -227,9 +233,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 # Green interval uncertainty alone: one tile, then re-solve.
                 missing=sorted((t for t in candidates_to_refine if ('vector',t) not in attempted),key=order)[:1]
             if missing:
-                _LOG.debug('TRAFFIC green refinement tiles=%s gap=%s unknown=%d halo=%d',missing,local_gap,len(mandatory),len(halo_fetch))
+                _DETAIL.debug('TRAFFIC green refinement tiles=%s gap=%s unknown=%d halo=%d',missing,local_gap,len(mandatory),len(halo_fetch))
         if not missing:
-            _LOG.debug('TRAFFIC refinement stopped: no additional usable tiles/formats; local_gap=%s uncertain_states=%s',
+            _DETAIL.debug('TRAFFIC refinement stopped: no additional usable tiles/formats; local_gap=%s uncertain_states=%s',
                        local_gap,sorted({obs[k].state if k in obs else 'unknown' for k in keys if k not in obs or not known_arc(obs[k])}))
             break
         # An earlier graph generation may already have attempted these tiles.
@@ -253,7 +259,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                           initial['individual_seconds'][i]>=initial['travel_seconds']-tolerance}
                 primary,_=await execute(needed,profile,matcher,initial,critical) if critical else (set(),set())
                 run.hybrid_primary_tiles=frozenset(primary)
-                _LOG.debug('TRAFFIC hybrid primary sources=%s tiles=%s',sorted(critical),sorted(primary))
+                _DETAIL.debug('TRAFFIC hybrid primary sources=%s tiles=%s',sorted(critical),sorted(primary))
             # Fetch the still relevant primary vector tiles first. If cache
             # evidence has already made a tile irrelevant, never fetch it
             # merely because it belonged to the original static route.
@@ -297,7 +303,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 batch_started=time.monotonic()
                 for kind,tile,entry,status,spent in await client.fetch_batch(firsts,settings,remaining=run.remaining,allow_network=allow_network):
                     if consume(kind,tile,entry,status,spent): completed.add(tile)
-                _LOG.debug('TRAFFIC pipeline first_choices=%d completed=%d elapsed=%.3fs remaining_network_s=%.3f',len(firsts),len(completed),time.monotonic()-batch_started,run.remaining)
+                _DETAIL.debug('TRAFFIC pipeline first_choices=%d completed=%d elapsed=%.3fs remaining_network_s=%.3f',len(firsts),len(completed),time.monotonic()-batch_started,run.remaining)
             if terminal_failure or client.disabled or run.remaining<=0.: break
             for tile in group:
                 if tile in completed: continue
@@ -309,7 +315,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 lifetimes=getattr(client,'lifetimes',{})
                 vt=lifetimes.get('vector',300.);rt=lifetimes.get('raster',vt)
                 kinds=formats(tile)
-                _LOG.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
+                _DETAIL.debug('TRAFFIC allocation tile=%s order=%s vector_fraction=%.3f raster_fraction=%.3f vector_ttl_s=%.1f raster_ttl_s=%.1f slack_s=%.1f',tile,kinds,vector_fraction,raster_fraction,vt,rt,slack)
                 for kind in kinds:
                     if (kind,tile) in attempted: continue
                     if run.requests>=run.max_requests or run.remaining<=0. or not allow_network(): break
@@ -322,7 +328,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                     if terminal_failure or run.remaining<=0.: break
                 if terminal_failure or client.disabled or run.remaining<=0.: break
             if terminal_failure or client.disabled or run.remaining<=0.: break
-        _LOG.debug('TRAFFIC lazy iteration=%d missing=%d fetched=%d total_requests=%d status=%s',run.iterations,len(missing),fetched,run.requests,blocked)
+        _DETAIL.debug('TRAFFIC lazy iteration=%d missing=%d fetched=%d total_requests=%d status=%s',run.iterations,len(missing),fetched,run.requests,blocked)
         if not fetched:
             if (halo_fetch or deferred_nonprimary) and not terminal_failure and run.remaining>0. and not client.disabled: continue  # try other formats/paths after failure
             break
@@ -409,7 +415,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             meta['traffic_green_nominal_individual_seconds']=[max(0.,t) for t in nominal_times]
             meta['traffic_green_upper_individual_seconds']=list(incumbent['individual_seconds'])
             meta['traffic_green_upper_seconds']=incumbent['travel_seconds']
-            _LOG.debug('TRAFFIC green interval nominal=%s upper=%s local_gap=%s',nominal_times,incumbent['individual_seconds'],local_gap)
+            _DETAIL.debug('TRAFFIC green interval nominal=%s upper=%s local_gap=%s',nominal_times,incumbent['individual_seconds'],local_gap)
     if optimistic is not None:
         # The lower witness is not the published route. Show why its costs
         # may be optimistic, without logging positions or raw provider IDs.
@@ -430,12 +436,12 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         meta['traffic_optimistic_effective_individual_seconds']=[round(t,3) for t in optimistic['individual_seconds']]
         meta['traffic_optimistic_issue_states']=dict((state,sum(row['state']==state for row in issues)) for state in sorted({row['state'] for row in issues}))
         if issues and local_gap is not None and local_gap>tolerance:
-            _LOG.debug('TRAFFIC optimistic witness uncertainty count=%d states=%s details=%s',len(issues),meta['traffic_optimistic_issue_states'],sorted(issues,key=lambda row:-row['metres'])[:30])
+            _DETAIL.debug('TRAFFIC optimistic witness uncertainty count=%d states=%s details=%s',len(issues),meta['traffic_optimistic_issue_states'],sorted(issues,key=lambda row:-row['metres'])[:30])
     if optimistic is not None:
         bounds={**bounds,'traffic_lower_result':optimistic,'traffic_lower_bounds':optimistic_bounds} 
-    _LOG.debug('TRAFFIC joint local lower=%s incumbent=%s gap=%s relaxed=%s',local_lower,meta['traffic_incumbent_seconds'],local_gap,relaxed)
+    _DETAIL.debug('TRAFFIC joint local lower=%s incumbent=%s gap=%s relaxed=%s',local_lower,meta['traffic_incumbent_seconds'],local_gap,relaxed)
     if expired:
-        _LOG.debug('TRAFFIC pinned snapshot retained; tiles past TTL=%d; refresh on next search',expired)
+        _DETAIL.debug('TRAFFIC pinned snapshot retained; tiles past TTL=%d; refresh on next search',expired)
     if result:
         # Measure only actually traversed fractions, not full snap edges.
         metres=defaultdict(float); seconds=defaultdict(float); observed_m=observed_s=fallback_m=raster_fill_m=0.
@@ -469,10 +475,11 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         if raster_intervals:
             meta['traffic_raster_relative_interval_arcs']=len(raster_intervals)
             meta['traffic_raster_relative_unbounded_arcs']=sum(hi==inf for lo,hi in raster_intervals)
-            _LOG.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
-        _LOG.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
-    _LOG.debug('TRAFFIC result status=%s reason=%s coverage=%s matches=%s tiles_vector=%d tiles_raster=%d time_s=%s static_s=%s snap_changed=%s model_complete=%s',status,blocked,path_counts,counts,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],result.get('travel_seconds') if result else None,initial.get('travel_seconds') if initial else None,snap_changed,conditional)
-    _LOG.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
+            _DETAIL.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
+        _DETAIL.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
+    _LOG.debug('TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s',
+               status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional)
+    _DETAIL.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
     # Keep the immutable nominal matching model for optional GPS sensitivity.
     # This is internal solver metadata, not an entity attribute or a cache file.
     # No additional traffic requests are made by the sensitivity calculation.

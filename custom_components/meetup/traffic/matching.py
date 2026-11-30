@@ -9,7 +9,8 @@ import time
 from hashlib import sha256
 from struct import Struct
 from sys import getsizeof
-_LOG=logging.getLogger(__name__)
+from ..logutil import DetailLogger
+_LOG=DetailLogger(__name__)
 from dataclasses import dataclass
 from math import cos,radians, hypot,ceil,floor,inf,isfinite,asinh,tan,pi
 from ..routing import distance, interpolate

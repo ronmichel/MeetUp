@@ -15,7 +15,9 @@ from aiohttp import ClientTimeout
 from .mvt import decode, MAX_BYTES
 from ..cancellation import drain_owned_task
 
+from ..logutil import DetailLogger
 _LOG=logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 MAX_CACHE_BYTES=64*1024*1024
 ATTRIBUTES='tags(road_category,road_subcategory,relative_speed,absolute_speed,road_closure,part_of_two_way_road,left_hand_traffic,openlr)'
 
@@ -239,7 +241,7 @@ class Client:
         self.purge()
         hit=self.get(kind,tile,settings.get('traffic_ttl',300))
         if hit:
-            _LOG.debug('TRAFFIC cache hit format=%s tile=%s remaining_ttl=%.1f',kind,tile,hit.expires-self.clock())
+            _DETAIL.debug('TRAFFIC cache hit format=%s tile=%s remaining_ttl=%.1f',kind,tile,hit.expires-self.clock())
             return hit,'cache_hit'
         if cache_only: return None,'cache_only'
         if self.disabled: return None,'auth_disabled'
@@ -294,11 +296,12 @@ class Client:
             if lifetime<=0: return None,'cache_not_permitted'
             if kind=='vector':
                 payload=await asyncio.to_thread(decode,bytes(data),tile)
-                _LOG.debug('TRAFFIC vector summary tile=%s categories=%s absolute=%d relative=%d closures=%d two_way=%d openlr=%d',tile,dict(Counter(f.category for f in payload)),sum(f.absolute is not None for f in payload),sum(f.relative is not None for f in payload),sum(f.closed for f in payload),sum(f.two_way for f in payload),sum(f.openlr is not None for f in payload))
+                if _DETAIL.isEnabledFor(logging.DEBUG):
+                    _DETAIL.debug('TRAFFIC vector summary tile=%s categories=%s absolute=%d relative=%d closures=%d two_way=%d openlr=%d',tile,dict(Counter(f.category for f in payload)),sum(f.absolute is not None for f in payload),sum(f.relative is not None for f in payload),sum(f.closed for f in payload),sum(f.two_way for f in payload),sum(f.openlr is not None for f in payload))
             else:
                 from .matching import decode_raster,raster_size
                 payload=await asyncio.to_thread(decode_raster,bytes(data))
-                _LOG.debug("TRAFFIC raster summary tile=%s size=%s",tile,raster_size(payload))
+                _DETAIL.debug("TRAFFIC raster summary tile=%s size=%s",tile,raster_size(payload))
             entry=Tile(payload,received+lifetime,received)
             old=self.lifetimes.get(kind,lifetime)
             self.lifetimes[kind]=.8*old+.2*lifetime
@@ -306,7 +309,10 @@ class Client:
                 self.cache[kind,tile]=entry
                 self.trim_cache()
                 self.schedule_purge()
-            _LOG.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
+            _DETAIL.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
+            elapsed=self.clock()-started
+            if elapsed>=1.:
+                _LOG.debug('TRAFFIC HTTP done format=%s bytes=%d network_s=%.3f total_s=%.3f',kind,len(data),received-started,elapsed)
             limited=entry.limited(settings.get('traffic_ttl',300))
             # Fresh at receipt, pinned only by the current search. Expired
             # entries never re-enter the shared cache.
@@ -314,7 +320,7 @@ class Client:
         except Exception as exc:
             self.backoff[kind]=max(self.backoff.get(kind,0),self.clock()+60)
             # Never print exception text, response body, request headers or key.
-            _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s',kind,tile,type(exc).__name__)
+            _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s elapsed=%.3fs retry_s=%.1f',kind,tile,type(exc).__name__,self.clock()-started,max(0.,self.backoff[kind]-self.clock()))
             return None,'fetch_error'
         finally:
             if metrics is not None and not network_finished:

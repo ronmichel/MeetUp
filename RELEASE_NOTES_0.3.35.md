@@ -7,3 +7,5 @@
 - Share TomTom cache hits without holding the account ledger lock across HTTP; single-flight per tile, account-wide three-request concurrency, durable serialized reservations and reload-safe ledger ownership. Validate conflicting reset days at configuration time.
 - Extract pure presentation/schedule and Overpass validation/backoff/budget helpers into independent modules; retain existing coordinator imports.
 - Preserve recursive tile immutability and entity signature snapshot ownership. No storage migration or new dependencies; raw OSM/PBF tile format unchanged.
+
+- Compact opt-in debug logging: phase timing and 15-second refresh heartbeat, deduplicated idle summaries, bounded PBF progress, separate Overpass timing, and explicit verbose trace logger.

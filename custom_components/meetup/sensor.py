@@ -1,5 +1,6 @@
 """Expose estimates; bulky search diagnostics live on the status sensor."""
 import logging
+from .logutil import DetailLogger
 from datetime import datetime
 from math import isfinite
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
@@ -10,6 +11,7 @@ from .entity import MeetingEntity, source_name
 from .const import DETAILS, STATUSES, DEPARTURE_STATUSES
 
 _LOGGER = logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 
 # These are estimates of travel duration, not observations of completed trips.
 # Keep their ordinary HA history, without implying measured long-term statistics.
@@ -23,7 +25,7 @@ def individual(data, key, index):
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    _LOGGER.debug('PLATFORM sensor setup: entry=%s', entry.entry_id)
+    _DETAIL.debug('PLATFORM sensor setup: entry=%s', entry.entry_id)
     c = entry.runtime_data
     async_add_entities([MeetingTime(c, entry), MeetingStatus(c, entry), MeetingUncertainty(c, entry),
                         *[IndividualTime(c, entry, i) for i in range(len(c.trackers))],

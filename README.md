@@ -1558,3 +1558,18 @@ into a new search, no HTTP TTL is extended, and no geometry cache is written to
 disk. Use this derived-data reuse only under applicable provider terms that
 permit it. Debug `TRAFFIC geometry cache` reports hits, misses and estimated
 memory; the final `MODEL` log reports the published proof and bounds.
+
+
+### Debug logging
+
+For normal troubleshooting, enable only the integration logger:
+
+```yaml
+logger:
+  logs:
+    custom_components.meetup: debug
+```
+
+Normal debug output uses compact refresh, map, solver and traffic summaries. Identical fast refreshes are suppressed until a state change or a 60-second heartbeat. A refresh still running emits a WAIT line every 15 seconds with its current phase; slow phases report elapsed time. Overpass logs separate response-header, body and parsing time. PBF indexing reports phase progress at most every 30 seconds plus transitions.
+
+For a short targeted investigation, explicitly enable `custom_components.meetup.detail: debug` (or a specific module's `.detail` logger). This is opt-in even when the parent integration is set to debug. Detailed diagnostics may include coordinates, entity identifiers and tile indices; remove that setting again before sharing logs.

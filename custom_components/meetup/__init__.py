@@ -1,5 +1,6 @@
 """MeetUp integration."""
 import logging
+from .logutil import DetailLogger
 import shutil
 from pathlib import Path
 from homeassistant.helpers import config_validation as cv
@@ -8,6 +9,7 @@ from .coordinator import MeetingCoordinator
 from .tile_grid import CACHE_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -40,12 +42,12 @@ async def async_setup_entry(hass, entry):
     coordinator = MeetingCoordinator(hass, entry)
     entry.runtime_data = coordinator
     try:
-        _LOGGER.debug('SETUP forwarding platforms: %r', PLATFORMS)
+        _DETAIL.debug('SETUP forwarding platforms: %r', PLATFORMS)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        _LOGGER.debug('SETUP platforms forwarded; starting listeners')
+        _DETAIL.debug('SETUP platforms forwarded; starting listeners')
         entry.async_on_unload(coordinator.start())
         entry.async_on_unload(entry.add_update_listener(_reload))
-        _LOGGER.debug('SETUP scheduling initial refresh')
+        _DETAIL.debug('SETUP scheduling initial refresh')
         entry.async_create_background_task(hass, coordinator.async_request_refresh(), 'initial OSM meeting calculation')
     except BaseException:
         # HA may never call async_unload_entry on a failed/cancelled setup.

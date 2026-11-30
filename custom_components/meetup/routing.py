@@ -8,7 +8,8 @@ from heapq import heappush, heappop
 from functools import cached_property
 from math import radians, degrees, sin, cos, asin, atan2, sqrt, inf, isfinite, pi
 
-_LOGGER = logging.getLogger(__name__)
+from .logutil import DetailLogger
+_LOGGER = DetailLogger(__name__)
 
 R = 6371008.8
 WALK = set('footway pedestrian path steps living_street residential service unclassified tertiary tertiary_link secondary secondary_link primary primary_link trunk trunk_link track road corridor cycleway bridleway crossing'.split())
@@ -481,7 +482,8 @@ def from_osm(raw, previous=None, incremental=False, *, cancel=None):
             old = unique.get((u, v))
             unique[u, v] = Edge(u, v, edge.length, forward or bool(old and old.forward), backward or bool(old and old.backward))
         edges = list(unique.values())
-    _LOGGER.debug("GRAPH complete: nodes=%d edges=%d one_direction=%d stats=%r rejected_highways=%r elapsed=%.3fs",len(used),len(edges),sum(e.forward != e.backward for e in edges),dict(stats),dict(rejected),time.monotonic()-started)
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        _LOGGER.debug("GRAPH complete: nodes=%d edges=%d one_direction=%d stats=%r rejected_highways=%r elapsed=%.3fs",len(used),len(edges),sum(e.forward != e.backward for e in edges),dict(stats),dict(rejected),time.monotonic()-started)
     graph=Graph({n:nodes[n] for n in used},edges)
     from .connector import ConnectorGuard
     graph.connector_guard=ConnectorGuard(raw,'walking',coords=nodes,

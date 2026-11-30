@@ -1,6 +1,7 @@
 """Pure Overpass response validation, retry and rolling-budget helpers."""
 import json
 import logging
+from .logutil import DetailLogger
 import time
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -10,6 +11,7 @@ from .osm_sources import query_for as osm_query_for
 from .tiles import validate_raw
 
 _LOGGER=logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 MAX_RETRY_AFTER=86400
 QUERY_TIMEOUT=120
 
@@ -75,7 +77,7 @@ def query_for(b):
 
 def parse_map(payload):
     """Validate the response without building a graph twice per download."""
-    _LOGGER.debug('OSM parse: decoding JSON (%d bytes)', len(payload))
+    _DETAIL.debug('OSM parse: decoding JSON (%d bytes)', len(payload))
     try:
         raw = json.loads(payload)
     except (ValueError, RecursionError):
@@ -91,7 +93,7 @@ def parse_map(payload):
     nodes={el['id'] for el in raw['elements'] if el['type']=='node'}
     if any(ref not in nodes for el in raw['elements'] if el['type']=='way' for ref in el['nodes']):
         raise OSMResponseError('Overpass response missing referenced way nodes')
-    _LOGGER.debug('OSM parse: %d elements', len(raw['elements']))
+    _DETAIL.debug('OSM parse: %d elements', len(raw['elements']))
     return raw
 
 

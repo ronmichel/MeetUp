@@ -68,7 +68,7 @@ def needed(profile,matcher,result,sources,obs=None):
     return tiles,keys
 
 
-async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None):
+async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False):
     """Return nominal snapshot and separate model-coverage diagnostics.
 
     No live-world certificate: geometric map matching, absent probe coverage,
@@ -112,6 +112,30 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     if run.remaining is None:
         run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
     run.deadline=client.clock()+run.remaining
+    proof_pending=False
+    proof_deferred=0
+    matching_s=nominal_s=proof_s=0.
+    network_s=0.
+    async def prove():
+        nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
+        started=time.monotonic()
+        if obs and result is not None:
+            incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
+            if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+                    and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
+                    and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
+                    and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
+                    and incumbent['travel_seconds']<=initial['travel_seconds']+tolerance
+                    and incumbent['travel_seconds']>=initial['travel_seconds']-1e-8
+                    and not relaxed and not raster_tiles):
+                optimistic,optimistic_bounds,relaxed=initial,initial_bounds,False
+                _DETAIL.debug('TRAFFIC static shortcut: verified incumbent reaches static lower bound within tolerance')
+            local_gap=(max(0.,incumbent['travel_seconds']-optimistic['travel_seconds']) if incumbent is not None and optimistic is not None and optimistic['travel_seconds']<=incumbent['travel_seconds']+1e-8 else None)
+        else:
+            incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
+        proof_s+=time.monotonic()-started
+        proof_pending=False
+
     while True:
         check_cancelled(cancel)
         fresh=run.snapshot
@@ -119,9 +143,11 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
         signature=tuple(sorted((k,t,v.expires,v.token) for k,ts in [('vector',vector_tiles),('raster',raster_tiles)] for t,v in ts.items()))
         if signature!=last_signature:
+            matched_at=time.monotonic()
             obs,pieces,counts,features=await execute(partial(matcher.observations,memo=overlay_memo,green_only=green_intervals,cancel=cancel),vector_tiles,raster_tiles)
             last_signature=signature
             costs,pieces=await execute(matcher.cost_overlay,obs,pieces)
+            matching_s+=time.monotonic()-matched_at
             solve_started=time.monotonic()
             same_overlay=(previous_overlay is not None and
                           previous_overlay.times==costs and previous_overlay.pieces==pieces)
@@ -145,20 +171,28 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 result,bounds=initial,initial_bounds;restore_progress()
             nominal_elapsed=time.monotonic()-solve_started
             proof_started=time.monotonic()
-            if obs and result is not None:
-                incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
-                if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
-                        and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
-                        and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
-                        and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
-                        and incumbent['travel_seconds']<=initial['travel_seconds']+tolerance
-                        and incumbent['travel_seconds']>=initial['travel_seconds']-1e-8
-                        and not relaxed and not raster_tiles):
-                    optimistic,optimistic_bounds,relaxed=initial,initial_bounds,False
-                    _DETAIL.debug('TRAFFIC static shortcut: verified incumbent reaches static lower bound within tolerance')
-                local_gap=(max(0.,incumbent['travel_seconds']-optimistic['travel_seconds']) if incumbent is not None and optimistic is not None and optimistic['travel_seconds']<=incumbent['travel_seconds']+1e-8 else None)
-            else:
+            nominal_s+=nominal_elapsed
+            # This is a scheduling shortcut, not a proof. On a warm refresh
+            # with a known previous route, request missing nominal-path
+            # tiles first. Never skip the final proof for the pinned data.
+            defer=False
+            if (prefer_missing_nominal and vector_tiles and not raster_tiles and obs and result is not None
+                    and not any(o.estimate==inf for o in obs.values()) and not cache_only
+                    and allow_network() and not client.disabled and run.requests<run.max_requests
+                    and run.iterations<run.max_iterations and run.remaining>0.):
+                nominal_tiles,_=await execute(needed,profile,matcher,result,sources,obs)
+                missing_nominal=nominal_tiles-set(vector_tiles)
+                defer=bool(missing_nominal) and all(relevant(t) and ('vector',t) not in attempted for t in missing_nominal)
+                # Do not prioritize downloads over map expansion. If the
+                # nominal gate rejects, fall back to the regular proof.
+                if defer and before_fetch is not None:
+                    defer=await before_fetch(result,bounds,obs,raster_tiles)
+            if defer:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
+                proof_pending=True;proof_deferred+=1
+                _DETAIL.debug('TRAFFIC proof deferred: missing nominal tiles=%d',len(missing_nominal))
+            else:
+                await prove()
             elapsed=time.monotonic()-solve_started
             if elapsed>=2.:
                 run_debug(_LOG,"TRAFFIC solve elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d",elapsed,nominal_elapsed,time.monotonic()-proof_started,len(costs))
@@ -278,7 +312,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             primary=(strategy=='hybrid' and tile in run.hybrid_primary_tiles)
             return ('raster',) if tile in halo_fetch else ('vector',) if tile in raster_tiles else ('raster',) if strategy=='raster' else ('vector',) if strategy=='vector' else ('vector','raster') if primary else ('raster','vector')
         def consume(kind,tile,entry,status,spent):
-            nonlocal fetched,blocked,terminal_failure
+            nonlocal fetched,blocked,terminal_failure,network_s
+            network_s+=spent
             attempted.add((kind,tile))
             run.remaining=max(0.,run.remaining-spent)
             if status not in nonrequests: run.requests+=1
@@ -334,6 +369,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             break
         # Even if auth failed after some successful requests, evaluate the
         # new pinned tiles before publishing; no further HTTP if disabled.
+    # A budget limit, failed download or map gate may terminate a deferred
+    # iteration. Certify that exact snapshot now, never publish stale proof.
+    if proof_pending:
+        await prove()
     # TTL schedules the next search; it cannot invalidate this frozen model.
     entries=list(vector_tiles.values())+list(raster_tiles.values())
     expiry=min((e.expires for e in entries),default=None)
@@ -477,8 +516,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             meta['traffic_raster_relative_unbounded_arcs']=sum(hi==inf for lo,hi in raster_intervals)
             _DETAIL.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
         _DETAIL.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
-    run_debug(_LOG,'TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s',
-               status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional)
+    run_debug(_LOG,'TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s matching_s=%.3f nominal_s=%.3f proof_s=%.3f network_budget_s=%.3f deferred_proofs=%d',
+               status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional,matching_s,nominal_s,proof_s,network_s,proof_deferred)
     _DETAIL.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
     # Keep the immutable nominal matching model for optional GPS sensitivity.
     # This is internal solver metadata, not an entity attribute or a cache file.

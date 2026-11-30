@@ -7,3 +7,5 @@
 - Explain map expansion triggers and bound gaps.
 
 No migration or new dependencies.
+
+- Warm certified vector traffic refreshes can prioritize missing nominal-path tiles before the upper/lower proof; a final proof is mandatory even after download failure or budget exhaustion. Separate matching, nominal, proof and network-budget timing.

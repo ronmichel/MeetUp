@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from math import isfinite, ceil, floor, inf
 from functools import partial
 from copy import deepcopy
+from collections import OrderedDict
 from threading import Event
 from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
 from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due
@@ -1136,7 +1137,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         records = {k: self.active_records[k] for k in keys if k in self.active_records and not self.obsolete_pbf(self.active_records[k])}
         missing = set(keys) - records.keys()
         if missing:
-            records.update(await self.hass.async_add_executor_job(self.tile_disk.read_many, sorted(missing)))
+            memo=getattr(self,'_search_tile_memo',None)
+            read=getattr(self.tile_disk,'read_many_cached',None)
+            if memo is not None and read is not None:
+                records.update(await self.hass.async_add_executor_job(read,sorted(missing),memo))
+            else:
+                records.update(await self.hass.async_add_executor_job(self.tile_disk.read_many, sorted(missing)))
         return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
 
     def car_only_graph(self):
@@ -1395,6 +1401,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # A single map/traffic scheduler owns the refresh. The traffic loop
         # yields before each network batch if the map can still improve.
         self._traffic_map_first=True
+        self._search_tile_memo=OrderedDict()
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
                                local_search_cache_hits=0,local_search_pbf_tiles_generated=0)
@@ -1404,6 +1411,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._traffic_map_first=False
             self._map_priority_result=None
             self._search_perf=None
+            self._search_tile_memo=None
 
     def require_current_mode(self):
         generation=getattr(self,'_mode_generation_snapshot',None)

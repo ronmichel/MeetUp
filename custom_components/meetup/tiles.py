@@ -226,6 +226,32 @@ class TileDisk:
                 result[k]=record
         return result
 
+    def read_many_cached(self,keys,memo):
+        """Small search-scoped positive cache; validate disk identity on reuse."""
+        result={}
+        def identity(key):
+            try:
+                st=self.path(key).stat()
+                return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            except OSError:return None
+        self.migrate()
+        for key in keys:
+            before=identity(key)
+            old=memo.pop(key,None)
+            if old is not None and before is not None and old[0]==before and old[1].fingerprint is not None:
+                record=old[1]
+            else:
+                record=self.read(key)
+            if record is None:continue
+            result[key]=record
+            after=identity(key)
+            size=getattr(record,'decoded_bytes',None)
+            if before is not None and before==after and size is not None and size<=8*1024*1024:
+                memo[key]=(after,record)
+                while len(memo)>12 or sum(v[1].decoded_bytes or 0 for v in memo.values())>8*1024*1024:
+                    memo.popitem(last=False)
+        return result
+
     def stats(self):
         self.migrate()
         if self._stats is not None:
@@ -343,6 +369,8 @@ class SharedTileDisk(TileDisk):
         with self._disk_lock:return super().read(key)
     def read_many(self,keys):
         with self._disk_lock:return super().read_many(keys)
+    def read_many_cached(self,keys,memo):
+        with self._disk_lock:return super().read_many_cached(keys,memo)
     def write(self,key,record):
         with self._disk_lock:return super().write(key,record)
     def stats(self):

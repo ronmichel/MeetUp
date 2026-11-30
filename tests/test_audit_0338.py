@@ -123,7 +123,7 @@ class TrafficAudit(unittest.IsolatedAsyncioTestCase):
             c.traffic_client=SimpleNamespace(clock=lambda:100.)
             c._traffic_expiry=90.
             run=Run.start();run.used_expiries=(90.,99.,101.,120.)
-            c._traffic_run=run;c.run_number=0
+            c._traffic_run=run;c.run_number=0;c.last_points=None
             c.last_result={'car_model':'osm_traffic_estimate'}
             c._calculate_checked=AsyncMock(return_value=dict(c.last_result))
             c.queue_prepared_snapshot=lambda data:None

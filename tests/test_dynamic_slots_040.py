@@ -263,7 +263,10 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
         flow,_,_=load_ui()
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
-            data=HotSourceRuntime().configured(c)
+            data=entry_settings(HotSourceRuntime().configured(c),{})
+            c.settings.update(data);c._configured_settings=dict(data)
+            # Build the real walking graph before selecting a car profile.
+            await c._async_update_data()
             c.set_travel_mode(1,'taxi')
             c.set_traffic(1,True)
             c.hass.states['person.d']=state(east(500))
@@ -271,10 +274,8 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
             hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
                 async_update_entry=lambda e,**kw:setattr(e,'options',kw['options']),async_schedule_reload=Mock()))
             controller=SlotConfiguration(hass,entry,c);c.slot_configuration=controller
-            # Warm the graph via a real calculation before swapping dimension.
-            await c._async_update_data()
             graph=c.graph;disk=c.tile_disk;profiles=c._profiles_cache
-            c._refresh_locked=AsyncMock(side_effect=lambda:None)
+            self.assertIsNotNone(graph)
             async def snapshot():
                 return {'count':c.person_count,'modes':c.requested_modes(),'traffic':c.requested_traffic()}
             c._refresh_locked=AsyncMock(side_effect=snapshot)
@@ -305,3 +306,85 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
             c._refresh_locked=AsyncMock(side_effect=AssertionError('routing while selecting sources'))
             self.assertEqual((await c._async_update_data())['status'],'waiting_for_sources')
             c._refresh_locked.assert_not_awaited()
+
+
+    async def test_inflight_worker_sees_old_dimension_until_lock_release(self):
+        import asyncio
+        from test_hot_sources_0330 import HotSourceRuntime
+        from test_zone_sources import state
+        flow,_,_=load_ui()
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            data=entry_settings(HotSourceRuntime().configured(c),{})
+            c.settings.update(data);c._configured_settings=dict(data)
+            await c._async_update_data()
+            self.assertIsNotNone(c.graph)
+            graph=c.graph
+            c.hass.states['person.d']=state(east(500))
+            entry=types.SimpleNamespace(entry_id='worker',data=data,options={})
+            hass=types.SimpleNamespace(loop=Mock(),config_entries=types.SimpleNamespace(
+                async_update_entry=lambda e,**kw:setattr(e,'options',kw['options']),async_schedule_reload=Mock()))
+            controller=SlotConfiguration(hass,entry,c);c.slot_configuration=controller
+            entered=asyncio.Event();release=asyncio.Event()
+            original=c._calculate
+            async def blocked():
+                result=await original()
+                entered.set()
+                await release.wait()
+                self.assertEqual(c.person_count,3)
+                self.assertEqual(len(c.requested_modes()),3)
+                self.assertTrue(c.search_cancel_probe()())
+                return result
+            c._calculate=blocked
+            with patch('tile_test.slots.sync_slot_registry'), \
+                 patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+                 patch.object(flow,'excluded_trackers',return_value=[]):
+                controller.changed()
+                old_task=asyncio.create_task(c._async_update_data())
+                await asyncio.wait_for(entered.wait(),3.)
+                entry.options.update(desired_person_count=4,draft_tracker_4='person.d')
+                controller.changed()
+                controller.commit(controller.generation)
+                self.assertEqual(c.person_count,3)
+                self.assertEqual(entry_settings(entry.data,entry.options)['person_count'],3)
+                release.set()
+                old_result=await old_task
+                self.assertFalse(old_result['route_available'])
+                self.assertNotIn('latitude',old_result)
+                c._calculate=original
+                new=await c._async_update_data()
+                self.assertEqual(c.person_count,4)
+                self.assertEqual(new['person_count'],4)
+                self.assertEqual(len(new['individual_seconds']),4)
+                self.assertIs(c.graph,graph)
+                hass.config_entries.async_schedule_reload.assert_not_called()
+
+    async def test_randomized_draft_edits_never_commit_incomplete_generation(self):
+        import random
+        flow,_,_=load_ui()
+        controller,hass,entry,c=self.make_controller()
+        rng=random.Random(420)
+        with patch('tile_test.slots.sync_slot_registry'), \
+             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+             patch.object(flow,'excluded_trackers',return_value=[]):
+            controller.changed()
+            for _ in range(500):
+                old=controller.generation
+                event=rng.randrange(4)
+                if event==0:entry.options['desired_person_count']=rng.randint(2,4)
+                elif event==1:
+                    i=rng.randint(1,4)
+                    entry.options[f'draft_tracker_{i}']=rng.choice(('',f'person.p{i}'))
+                elif event==2:
+                    controller.commit(old)
+                    controller.apply_ready()
+                else:
+                    controller.commit(old-1)
+                controller.changed()
+                applied=entry_settings(entry.data,entry.options)
+                ids=configured_trackers(applied)
+                self.assertEqual(len(ids),len(set(ids)))
+                self.assertTrue(all(ids))
+                self.assertEqual(c.person_count,applied['person_count'])
+                self.assertEqual(c.trackers,ids)
+            hass.config_entries.async_schedule_reload.assert_not_called()

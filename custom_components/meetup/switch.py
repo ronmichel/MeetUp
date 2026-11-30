@@ -66,7 +66,8 @@ class TrafficMode(MeetingEntity, SwitchEntity, RestoreEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         saved=preference(self._entry,f'traffic_{self.i+1}')
-        if type(saved) is not bool:saved=await self._restore_preference('traffic_preference')
+        if type(saved) is not bool and slot_active(self.coordinator,self.i):
+            saved=await self._restore_preference('traffic_preference')
         if slot_active(self.coordinator,self.i) and type(saved) is bool:self.coordinator.set_traffic(self.i,saved,restore=True)
         self.async_on_remove(self.coordinator.add_mode_listener(self._handle_coordinator_update))
         self.async_write_ha_state()

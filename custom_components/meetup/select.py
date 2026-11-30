@@ -159,7 +159,7 @@ class TravelModeSelect(MeetingEntity,SelectEntity,RestoreEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         mode=preference(self._entry,f'mode_{self.i+1}')
-        if mode not in TRAVEL_OPTIONS:
+        if mode not in TRAVEL_OPTIONS and slot_active(self.coordinator,self.i):
             saved=await self.async_get_last_extra_data()
             mode=saved.as_dict().get('preference') if saved is not None else None
         if mode not in TRAVEL_OPTIONS and slot_active(self.coordinator,self.i):

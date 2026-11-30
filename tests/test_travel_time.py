@@ -286,7 +286,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(configured_speeds(base),(4.5,7.,4.5))
         for values in ({'max_area':1001},{'speed_1':-1},{'speed_2':True},{'speed_3':float('nan')}):
             key=next(iter(values))
-            self.assertEqual(flow.validate({**base,**values}),{key:'invalid_speed'} if key.startswith('speed_') else {'base':'invalid_number'})
+            self.assertEqual(flow.validate({**base,**values}),{key:'invalid_speed'} if key.startswith('speed_') else {key:'invalid_number'})
 
 
 class CoordinatorTimeTests(unittest.IsolatedAsyncioTestCase):

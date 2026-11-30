@@ -214,7 +214,9 @@ class SlotConfiguration:
     def _notify(self):
         notify=getattr(self.coordinator,'async_update_listeners',None)
         if notify is not None:notify()
-        for listener in tuple(getattr(self.coordinator,'_mode_listeners',())):listener()
+        for listener in tuple(getattr(self.coordinator,'_mode_listeners',())):
+            try:listener()
+            except Exception:_LOGGER.exception('Slot configuration listener failed')
 
     def _status(self,proposed,error=None):
         count=proposed['person_count']
@@ -236,12 +238,18 @@ class SlotConfiguration:
             self.visible=key
             sync_slot_registry(self.hass,self.entry,key[0],desired=key[1])
 
+    @staticmethod
+    def _signature(proposed):
+        count=proposed['person_count']
+        return (count,tuple(configured_trackers(proposed)),
+                tuple(proposed[f'speed_{i+1}'] for i in range(count)))
+
     def changed(self,*,revalidate=False):
         if self.closed:return True
         proposed=desired_settings(self.entry)
         count=proposed['person_count']
         trackers=tuple(configured_trackers(proposed))
-        sig=(count,trackers,tuple(proposed[f'speed_{i+1}'] for i in range(count)))
+        sig=self._signature(proposed)
         if sig==self.signature and not revalidate:return self.pending is not None
         if sig==self.signature and revalidate and (self.timer is not None or self.ready is not None):return True
         edited=sig!=self.signature
@@ -272,6 +280,9 @@ class SlotConfiguration:
         if self.closed or (generation is not None and generation!=self.generation):return
         self._cancel_timer()
         proposed=desired_settings(self.entry)
+        if self._signature(proposed)!=self.signature:
+            self.changed()
+            return
         error=self._validate(proposed,fresh=True)
         if error:
             self.ready=None
@@ -285,6 +296,9 @@ class SlotConfiguration:
         """Under maintenance lock, with no awaits or active solver snapshot."""
         if self.closed or self.ready is None or self.ready!=self.generation:return False
         proposed=desired_settings(self.entry)
+        if self._signature(proposed)!=self.signature:
+            self.changed()
+            return False
         current=getattr(self.coordinator,'_configured_settings',None) or self.coordinator.settings
         if any(current.get(k)!=proposed.get(k) for k in DEFAULTS):
             # Do not accidentally mark unrelated global options as applied.

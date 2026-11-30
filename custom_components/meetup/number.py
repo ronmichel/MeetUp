@@ -70,7 +70,7 @@ class SourceCount(ConfigNumber):
                 changes[f'draft_{key}']=proposed[key]=''
                 source=''
             if source:used.add(source)
-        if validate_sources(proposed,count,excluded,allow_unassigned=True):
+        if getattr(self.coordinator,'slot_configuration',None) is None and validate_sources(proposed,count,excluded,allow_unassigned=True):
             raise HomeAssistantError('Active sources must be distinct and cannot all be zones')
         # This is a draft count, not the routing dimension. The lifecycle
         # controller commits it only when every requested source is assigned.

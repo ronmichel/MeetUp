@@ -1868,7 +1868,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     reason='Waiting for local PBF index; continuing next refresh'
                     break
                 exhausted = True
-                reason = repair_reason or ('No common reachable path: closed local snap components; no connecting alternative within snap radius' if sealed else
+                reason = repair_reason or ('GPS public road network unresolved within available map/search limits' if self._fixed_progress.get('gps_snap_network_pending') else
+                    'No common reachable path: closed local snap components; no connecting alternative within snap radius' if sealed else
                     ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else
                     (reason if failed_index is not None and not ordered else 'Search area limit or unsupported geographic boundary reached')))
                 break
@@ -2026,6 +2027,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if 'car' in self.active_modes():
             self.tile_progress.update(car_snap_search_stage=self._fixed_progress.get('recovery_stage'),
                 car_snap_search_radii_m=list(self._fixed_progress.get('snap_m',())),
+                gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
                 car_snap_search_candidate_counts=self._fixed_progress.get('snap_candidate_counts',[]),
                 car_snap_search_target_counts=self._fixed_progress.get('snap_target_candidate_counts',[]),
                 car_snap_search_reached_states=self._fixed_progress.get('reachable_states',[]))
@@ -2907,8 +2909,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
         static_key=(tuple(map(tuple,points)),tuple(modes),tuple(speeds),normal,
-                    radii,expanded,tuple(foot),mixed,zone_target,tuple(accuracy),
-                    tuple(sorted((k,tuple(v)) for k,v in hints.items())),tuple(candidates),coverage.keys,clean)
+                    radii,expanded,tuple(foot),mixed,zone_target,
+                    # Accuracy influences the modeled recovery radius above;
+                    # strict GPS start history is not a routing candidate.
+                    tuple(sorted((k,tuple(v)) for k,v in hints.items() if k[1] or mixed[k[0]])),
+                    tuple(candidates),coverage.keys,clean)
         memo=getattr(self,'_static_mixed_memo',None)
         static_reused=bool(sources and clean and memo is not None and
                            memo[0] is profiles['car'] and memo[1] is index and memo[2]==static_key)

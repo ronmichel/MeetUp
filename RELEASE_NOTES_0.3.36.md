@@ -15,3 +15,5 @@ No migration or new dependencies.
 - Version/epoch/index-file-identity PBF coverage memo and bounded search-local decoded tile memo (12 records, 8 MiB decoded data), no on-disk schema changes.
 - Suppress redundant successful fast HA refresh logs, distinguish nested phase own time, show uncertainty status, and keep per-proof worker traces opt-in.
 - Fixed-target solver caches horizons and avoids unused node-state lists and duplicate heuristic evaluation.
+
+- Reserve part of each traffic request budget for newly discovered alternatives; optional early renewals capped at eight and preserve three seconds of network budget. Strict start history and accuracy-only changes that do not alter recovery radii no longer invalidate static memo keys.

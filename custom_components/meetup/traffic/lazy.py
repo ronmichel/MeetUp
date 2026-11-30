@@ -90,7 +90,13 @@ async def prefetch_witness(client,settings,run,items,allow_network):
            and (run.snapshot[k].received is None or now-run.snapshot[k].received>=window)]
     pending=list(dict.fromkeys(missing+early))
     pending=[k for k in pending if k not in run.attempted_tiles]
-    pending=pending[:max(0,run.max_requests-run.requests)]
+    capacity=max(0,run.max_requests-run.requests)
+    # Former evidence is only a hint. Reserve some of the request budget
+    # for newly relevant routes, and bound optional early renewals.
+    reserve=min(4,capacity//4)
+    mandatory=[k for k in pending if k in missing][:capacity-reserve]
+    optional=[k for k in pending if k not in missing][:min(8,max(0,capacity-reserve-len(mandatory)))]
+    pending=mandatory+optional
     if not pending or run.iterations>=run.max_iterations: return 0,0.
     run.iterations+=1
     count=0;spent_total=0.
@@ -101,16 +107,21 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     groups.extend(pending[i:i+3] for i in range(missing_count,len(pending),3))
     for group in groups:
         if run.remaining<=0. or client.disabled or not allow_network(): break
-        batched=hasattr(client,'fetch_batch') and len(group)>1 and run.remaining>=6.
+        optional_group=all(k not in missing for k in group)
+        # Leave a little network time for new paths discovered by the solver.
+        if optional_group and run.remaining<=3.: break
+        available=run.remaining-(3. if optional_group else 0.)
+        batched=hasattr(client,'fetch_batch') and len(group)>1 and available>=6.
         if batched:
-            rows=await client.fetch_batch(group,settings,remaining=run.remaining,
+            rows=await client.fetch_batch(group,settings,remaining=available,
                                           allow_network=allow_network,refresh_before=cutoff)
         else:
             rows=[]
             for kind,tile in group:
-                if run.remaining<=0. or not allow_network(): break
+                available=run.remaining-(3. if optional_group else 0.)
+                if available<=0. or not allow_network(): break
                 metrics={};started=client.clock()
-                entry,status=await client.fetch(kind,tile,settings,deadline=started+run.remaining,
+                entry,status=await client.fetch(kind,tile,settings,deadline=started+available,
                                                 metrics=metrics,refresh_before=cutoff,allow_network=allow_network)
                 spent=metrics.get('network_seconds',max(0.,client.clock()-started))
                 rows.append((kind,tile,entry,status,spent))
@@ -125,7 +136,7 @@ async def prefetch_witness(client,settings,run,items,allow_network):
             spent_total+=spent
             if status not in nonrequests: run.requests+=1
             if status in terminal: stop=True
-            if status=='time_limit': run.remaining=0.
+            if status=='time_limit' and not optional_group: run.remaining=0.
             if entry is None: continue
             if old is not None and entry.expires<=old.expires: continue
             size=sum(v.size_bytes for v in run.snapshot.values())-(old.size_bytes if old else 0)+entry.size_bytes

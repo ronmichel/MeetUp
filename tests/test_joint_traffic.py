@@ -157,6 +157,29 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
         c0.download_tile=map_download;client.fetch=traffic_download
         return c0,[a,b],tile,other,timeline
 
+    async def test_coordinator_prefetches_certified_witness_on_next_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            c,points,a,b,timeline=self.setup_map(td,slow_static=True)
+            result,checked,_=await c.search_tiles(points)
+            self.assertTrue(checked)
+            self.assertTrue(result['traffic_joint_model_within_tolerance'])
+            self.assertIsNotNone(c._traffic_witness)
+            c.last_result=result
+            client=c.traffic_client
+            now=time.monotonic()
+            old=client.cache['vector',b]
+            client.cache['vector',b]=Tile(old.data,now+20.,now-100.)
+            client.cache.pop(('vector',a))
+            timeline.clear()
+            c._traffic_run=Run.start()
+            result2,checked,_=await c.search_tiles(points)
+            self.assertTrue(checked)
+            self.assertTrue(result2['traffic_joint_model_within_tolerance'])
+            self.assertEqual(timeline,[('vector',a),('vector',b)])
+            self.assertTrue(c._traffic_run.traffic_started)
+            self.assertEqual(c._traffic_run.iterations,1)
+            self.assertAlmostEqual(result2['travel_seconds'],result['travel_seconds'])
+
     async def test_static_solver_memo_only_reuses_identical_graph_inputs(self):
         with tempfile.TemporaryDirectory() as td:
             c,points,a,b,timeline=self.setup_map(td,slow_static=True)

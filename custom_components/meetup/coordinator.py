@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from math import isfinite, ceil, floor, inf
 from functools import partial
+from copy import deepcopy
 from threading import Event
 from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
 from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due
@@ -344,6 +345,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Invalidate graph/position dependent hints and pinned traffic models."""
         self._car_snap_history=None
         self._gps_traffic_sensitivity=None
+        self._static_mixed_memo=None
 
     def apply_source_settings(self):
         """Called under the maintenance lock, before taking a new snapshot."""
@@ -1256,6 +1258,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_key=None
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
+        self._static_mixed_memo=None
         self._graph_kind='car' if car_only else 'walking'
         self._mode_result_memo={}
         self._open_node_index = None
@@ -1409,6 +1412,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
         Never starts HTTP, never treats a failed extraction as coverage.
         """
+        started=time.monotonic()
         provider=self.pbf_provider
         area=TileCoverage(frozenset(records)).area if records else 0.
         online_limit=float(self.settings['max_area']) if online_limit is None else online_limit
@@ -1418,84 +1422,105 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not choices: return 0
         # Bound speculative work including disk reads, even for long corridors.
         choices=choices[:max(32,count*4)]
-        found=await self.read_tiles(choices)
-        mask=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in choices])
-        # Read the source timestamp once, not one PBF extraction per cached
-        # Overpass tile. Unknown local timestamps cannot displace known newer
-        # data. Providers without metadata support retain the post-read check.
+        # Bound the scan, not the number of decoded records up front.
+        read_s=coverage_s=extract_s=0.
+        read_count=added=generated=hits=0
+        offset=0
         timestamp_reader=getattr(provider,'snapshot_timestamp',None)
         timestamp_known=timestamp_reader is not None
-        local_stamp=await self.hass.async_add_executor_job(timestamp_reader) if timestamp_known and any(r.get('source')!='pbf' for r in found.values()) else None
-        added=0
-        started=time.monotonic()
-        prepared={}
-        prepared_keys=set()
-        many=getattr(provider,'tile_many',None)
-        max_bytes=self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB
-        if many is not None:
-            planned_area=area; planned_online=online_area; planned=0
-            for key,covered in zip(choices,mask):
+        local_stamp=None; timestamp_loaded=False
+        while offset<len(choices) and added<count:
+            self.require_current_mode()
+            chunk=[]
+            while offset<len(choices) and len(chunk)<count-added:
+                key=choices[offset];offset+=1
+                if area+bbox_area(tile_bbox(key))<=limit+1e-8:
+                    chunk.append(key)
+            if not chunk: break
+            phase=time.monotonic()
+            found=await self.read_tiles(chunk)
+            read_s+=time.monotonic()-phase;read_count+=len(chunk)
+            # Current cached PBF records already passed the version check.
+            phase=time.monotonic()
+            needs_mask=[k for k in chunk if (found.get(k) or {}).get('source')!='pbf']
+            checked=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in needs_mask]) if needs_mask else []
+            by_key=dict(zip(needs_mask,checked))
+            mask=[by_key.get(k,False) for k in chunk]
+            if timestamp_known and not timestamp_loaded and any(r.get('source')!='pbf' for r in found.values()):
+                local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
+                timestamp_loaded=True
+            coverage_s+=time.monotonic()-phase
+            phase=time.monotonic()
+            prepared={}
+            prepared_keys=set()
+            many=getattr(provider,'tile_many',None)
+            max_bytes=self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB
+            if many is not None:
+                planned_area=area; planned_online=online_area; planned=0
+                for key,covered in zip(chunk,mask):
+                    extra=bbox_area(tile_bbox(key))
+                    if planned_area+extra>limit+1e-8: continue
+                    existing=found.get(key)
+                    if existing is not None and existing.get('source')=='pbf':
+                        pass
+                    else:
+                        old_stamp=stamp(existing['raw'])[0] if existing is not None else None
+                        prefer_online=existing is not None and (not covered or key in online_only or
+                            (timestamp_known and old_stamp is not None and (local_stamp is None or local_stamp<old_stamp)))
+                        if covered and not prefer_online:
+                            prepared_keys.add(key)
+                        elif existing is not None:
+                            if planned_online+extra>online_limit+1e-8: continue
+                            planned_online+=extra
+                        else: continue
+                    planned_area+=extra;planned+=1
+                    if planned>=count-added: break
+                if prepared_keys:
+                    self.require_current_mode()
+                    prepared=await self.hass.async_add_executor_job(many,[tile_bbox(k) for k in sorted(prepared_keys)],max_bytes)
+            for key,covered in zip(chunk,mask):
+                self.require_current_mode()
                 extra=bbox_area(tile_bbox(key))
-                if planned_area+extra>limit+1e-8: continue
+                if area+extra>limit+1e-8: continue
                 existing=found.get(key)
-                if existing is not None and existing.get('source')=='pbf':
-                    pass
-                else:
+                record=existing
+                if existing is None or existing.get('source')!='pbf':
                     old_stamp=stamp(existing['raw'])[0] if existing is not None else None
                     prefer_online=existing is not None and (not covered or key in online_only or
                         (timestamp_known and old_stamp is not None and (local_stamp is None or local_stamp<old_stamp)))
-                    if covered and not prefer_online:
-                        prepared_keys.add(key)
-                    elif existing is not None:
-                        if planned_online+extra>online_limit+1e-8: continue
-                        planned_online+=extra
-                    else: continue
-                planned_area+=extra;planned+=1
-                if planned>=count: break
-            if prepared_keys:
-                self.require_current_mode()
-                prepared=await self.hass.async_add_executor_job(many,[tile_bbox(k) for k in sorted(prepared_keys)],max_bytes)
-        generated=hits=0
-        for key,covered in zip(choices,mask):
-            self.require_current_mode()
-            extra=bbox_area(tile_bbox(key))
-            if area+extra>limit+1e-8: continue
-            existing=found.get(key)
-            record=existing
-            if existing is None or existing.get('source')!='pbf':
-                old_stamp=stamp(existing['raw'])[0] if existing is not None else None
-                prefer_online=existing is not None and (not covered or key in online_only or
-                    (timestamp_known and old_stamp is not None and (local_stamp is None or local_stamp<old_stamp)))
-                if prefer_online:
-                    online_only.add(key)
-                elif covered:
-                    if key in prepared_keys:
-                        local=prepared.get(tile_bbox(key))
-                    else:
-                        local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),max_bytes,False)
-                    if local is not None and not self.obsolete_pbf(local):
-                        new_stamp=stamp(local['raw'])[0]
-                        if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
-                            online_only.add(key)
+                    if prefer_online:
+                        online_only.add(key)
+                    elif covered:
+                        if key in prepared_keys:
+                            local=prepared.get(tile_bbox(key))
                         else:
-                            try: local=await self.persist_tile(key,local)
-                            except ValueError: pass
-                            else: record=local
-                if record is None: continue
-            if record.get('source')!='pbf':
-                if online_area+extra>online_limit+1e-8: continue
-                online_area+=extra
-            records[key]=record
-            if record is existing: hits+=1
-            else: generated+=1
-            area+=extra;added+=1
-            if added>=count: break
+                            local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),max_bytes,False)
+                        if local is not None and not self.obsolete_pbf(local):
+                            new_stamp=stamp(local['raw'])[0]
+                            if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
+                                online_only.add(key)
+                            else:
+                                try: local=await self.persist_tile(key,local)
+                                except ValueError: pass
+                                else: record=local
+                    if record is None: continue
+                if record.get('source')!='pbf':
+                    if online_area+extra>online_limit+1e-8: continue
+                    online_area+=extra
+                records[key]=record
+                if record is existing: hits+=1
+                else: generated+=1
+                area+=extra;added+=1
+                if added>=count: break
+            extract_s+=time.monotonic()-phase
         if added:
             perf=getattr(self,'_search_perf',None)
             if perf is not None:
                 perf['local_search_cache_hits']+=hits
                 perf['local_search_pbf_tiles_generated']+=generated
-            self.log('TILE LOCAL BATCH added=%d cache_hits=%d generated=%d area_km2=%.3f elapsed=%.3fs',added,hits,generated,area,time.monotonic()-started)
+                perf['local_tile_reads']=perf.get('local_tile_reads',0)+read_count
+            self.log('TILE LOCAL BATCH added=%d cache_hits=%d generated=%d read=%d area_km2=%.3f elapsed=%.3fs read_s=%.3f coverage_s=%.3f extract_s=%.3f',
+                     added,hits,generated,read_count,area,time.monotonic()-started,read_s,coverage_s,extract_s)
         return added
 
     @staticmethod
@@ -1886,6 +1911,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         batch_count=min(16,max(batch_count,promising))
                     if 0<promising<batch_count:
                         batch_count=promising
+                self.log('MAP expansion trigger=%s candidates=%d batch=%d upper_s=%s lower_s=%s gap_s=%s tolerance_s=%s',
+                         'snap_repair' if failed_index is not None else 'traffic_boundary' if getattr(self,'_map_priority_result',None) is not None else 'no_route' if result is None else 'map_boundary',
+                         len(batch_keys),batch_count,(priority_result or {}).get('upper_bound_seconds'),
+                         (priority_result or {}).get('lower_bound_seconds'),(priority_result or {}).get('optimality_gap_seconds'),self.tolerance_seconds())
                 added=await self.local_batch(records,batch_keys,limit,batch_count,online_limit)
                 if added:
                     map_downloaded=True;next_missing=None
@@ -2023,15 +2052,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # reference-index memory on exceptional large certified maps. The
         # routing graph, arc indexes and certificate are not discarded.
         builder=getattr(self,'_merge_builder',None)
-        # Preserve incremental merges on small graphs; large certified maps
-        # can reconstruct this redundant dictionary on the next expansion.
-        if builder is not None and (len(builder.elements)>250_000 or len(self.graph.edges)>150_000):
+        # Live traffic can enlarge a previously certified car map. Keep
+        # incremental state on moderately large car maps, with hard caps.
+        keep=getattr(self,'_graph_kind',None)=='car' and len(self.graph.edges)<=250_000
+        builder_limit=650_000 if keep else 250_000
+        if builder is not None and (len(builder.elements)>builder_limit or len(self.graph.edges)>(250_000 if keep else 150_000)):
             self._merge_builder=None
         cached=getattr(self,'_profiles_cache',None)
         state=getattr(self.graph,'_osm_build_state',None)
         if state is None and cached and cached[0] is self.graph:
             state=getattr(cached[1]['car'],'_osm_build_state',None)
-        if state is None or len(state[0])+len(state[1])<=500_000: return
+        if state is None or len(state[0])+len(state[1])<=(1_000_000 if keep else 500_000): return
         self.graph._osm_build_state=None
         if cached and cached[0] is self.graph:
             cached[1]['car']._osm_build_state=None
@@ -2857,33 +2888,52 @@ class MeetingCoordinator(DataUpdateCoordinator):
                        for i in range(len(points)))
         solve_kwargs=dict(cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=None,preference_extra_seconds=0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
         solve_started=time.monotonic()
-        exact=None;bounds={};error=None
-        # One multi-source directed search covers stages 1/2/4 together:
-        # every local attachment competes on total time, even if nearest works.
-        for stage in (2,5):
-            domain=radii if stage==2 else expanded
-            if stage==5 and expanded==radii: break
-            solve_kwargs['recover_car_start']=stage==5
-            self._fixed_progress.clear()
-            solve_kwargs['snap_radii']=domain
-            try:
-                exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
-                error=None
-            except SnapError as exc:
-                error=exc;exact=None;bounds={'skip_reason':'snap_failed','snap_domain_m':domain}
-            self._fixed_progress['snap_m']=domain
-            self._fixed_progress['recovery_stage']=stage
-            snap_log=self.log if exact is None or stage==5 else self.detail
-            snap_log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
-                     stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
-                     self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
-            if stage==2:
-                # A strict GPS start that already snapped in the normal radius
-                # cannot be improved by expanding it just to repair the target.
-                counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
-                expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
-                               for i,m in enumerate(modes))
-            if exact is not None: break
+        # Exact static result is independent of traffic TTL. Include all
+        # modeled inputs and the exact profile and proof index identities.
+        static_key=(tuple(map(tuple,points)),tuple(modes),tuple(speeds),normal,
+                    radii,expanded,tuple(foot),mixed,zone_target,tuple(accuracy),
+                    tuple(sorted(hints.items())),tuple(candidates),coverage.keys,clean)
+        memo=getattr(self,'_static_mixed_memo',None)
+        static_reused=bool(sources and clean and memo is not None and
+                           memo[0] is profiles['car'] and memo[1] is index and memo[2]==static_key)
+        if static_reused:
+            exact,bounds,progress,domain,expanded,recover=deepcopy(memo[3])
+            self._fixed_progress.update(progress)
+            solve_kwargs.update(snap_radii=domain,recover_car_start=recover)
+            error=None
+        else:
+            exact=None;bounds={};error=None
+            # One multi-source directed search covers stages 1/2/4 together:
+            # every local attachment competes on total time, even if nearest works.
+            for stage in (2,5):
+                domain=radii if stage==2 else expanded
+                if stage==5 and expanded==radii: break
+                solve_kwargs['recover_car_start']=stage==5
+                self._fixed_progress.clear()
+                solve_kwargs['snap_radii']=domain
+                try:
+                    exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                    error=None
+                except SnapError as exc:
+                    error=exc;exact=None;bounds={'skip_reason':'snap_failed','snap_domain_m':domain}
+                self._fixed_progress['snap_m']=domain
+                self._fixed_progress['recovery_stage']=stage
+                snap_log=self.log if exact is None or stage==5 else self.detail
+                snap_log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
+                         stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
+                         self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
+                if stage==2:
+                    # A strict GPS start that already snapped in the normal radius
+                    # cannot be improved by expanding it just to repair the target.
+                    counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
+                    expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
+                                   for i,m in enumerate(modes))
+                if exact is not None: break
+            if clean and exact is not None and not exact.get('gps_snap_network_pending'):
+                self._static_mixed_memo=(profiles['car'],index,static_key,
+                    deepcopy((exact,bounds,self._fixed_progress,solve_kwargs['snap_radii'],expanded,solve_kwargs['recover_car_start'])))
+            else:
+                self._static_mixed_memo=None
         radii=solve_kwargs['snap_radii']
         recovery=tuple(radii)!=tuple(normal for _ in points)
         if exact is not None:
@@ -2891,8 +2941,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         elapsed=time.monotonic()-solve_started
         perf=getattr(self,'_search_perf',None)
         if perf is not None: perf['mixed_solver_seconds']+=elapsed
-        self.log('MIXED solver elapsed=%.3fs car_edges=%d walking_edges=%d settled=%s best_s=%s',
-                 elapsed,len(profiles['car'].graph.edges),len(profiles['walking'].graph.edges) if 'walking' in profiles else 0,
+        self.log('MIXED solver elapsed=%.3fs reused=%s car_edges=%d walking_edges=%d settled=%s best_s=%s',
+                 elapsed,static_reused,len(profiles['car'].graph.edges),len(profiles['walking'].graph.edges) if 'walking' in profiles else 0,
                  (exact or {}).get('settled'),(exact or {}).get('travel_seconds'))
         if not clean: bounds={'skip_reason':'incomplete_or_conflicting_osm'}
         full_snap_coverage=not (exact or {}).get('gps_snap_network_pending') and all(coverage.contains(p) and min((c.clearance_m[i] for c in candidates),default=inf)>radii[i]+SAFETY_M for i,p in enumerate(points))

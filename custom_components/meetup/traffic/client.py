@@ -88,6 +88,7 @@ class Client:
         self._released=False
         self._release_task=None
         self._inflight={}  # one HTTP request per tile; account-wide concurrency cap
+        self._waiters={}
         self.lifetimes={}  # bounded format-level TTL statistics, no geometry
 
     def get(self,kind,tile,limit=300):
@@ -180,9 +181,21 @@ class Client:
         try:
             return await self._await_download(item,task,owned,settings,deadline)
         finally:
-            if owned and not task.done():
-                task.cancel()
-                await asyncio.gather(task,return_exceptions=True)
+            await self._release_waiters((task,))
+
+    async def _release_waiters(self,tasks):
+        cancelled=[]
+        # Drop references before awaiting; shared downloads outlive any
+        # individual waiter, but abandoned downloads are still cancelled.
+        for task in tasks:
+            count=self._waiters[task]-1
+            if count:
+                self._waiters[task]=count
+            else:
+                self._waiters.pop(task)
+                if not task.done():
+                    task.cancel();cancelled.append(task)
+        if cancelled: await asyncio.gather(*cancelled,return_exceptions=True)
 
     async def _launch(self,item,settings,cache_only,deadline,metrics,allow_network=lambda:True,*,refresh_before=None):
         """Authorize one request under the ledger lock; never wait for HTTP there."""
@@ -199,14 +212,16 @@ class Client:
                 hit=self.get(kind,tile,settings.get('traffic_ttl',300))
                 if hit and (refresh_before is None or hit.expires>refresh_before): return hit,'cache_hit',None,False
                 existing=self._inflight.get(item)
-                if existing is not None and not existing.done():
+                if existing is not None and not existing.done() and not existing.cancelling():
+                    self._waiters[existing]+=1
                     return None,None,existing,False
                 active=[task for task in self._inflight.values() if not task.done()]
-                if len(active)<3:
+                if len(active)<3 and not (existing is not None and not existing.done()):
                     entry,status=await self._prepare(kind,tile,settings,False,deadline,allow_network,refresh_before=refresh_before)
                     if status is not None: return entry,status,None,False
                     task=asyncio.create_task(self._download(kind,tile,settings,deadline,metrics))
                     self._inflight[item]=task
+                    self._waiters[task]=1
                     def finished(done):
                         if self._inflight.get(item) is done: self._inflight.pop(item,None)
                     task.add_done_callback(finished)
@@ -219,13 +234,13 @@ class Client:
             if not done: return None,'time_limit',None,False
 
     async def _await_download(self,item,task,owned,settings,deadline):
-        if owned: return await task
+        if owned: return await asyncio.shield(task)
         # A joined request is not charged to the caller's HTTP budget. It
         # cannot cancel another entry's HTTP request on timeout/unload.
         timeout=None if deadline is None else max(0.,deadline-self.clock())
         done,_=await asyncio.wait((task,),timeout=timeout)
         if not done: return None,'time_limit'
-        if task.cancelled(): return None,'cache_only'
+        if task.cancelled(): return None,'fetch_error'
         entry,status=task.result()
         if entry is None: return None,status
         limit=settings.get('traffic_ttl',300)
@@ -360,10 +375,7 @@ class Client:
                 entry,status=await self._await_download(item,task,owned,settings,deadline)
                 results[item]=(entry,status,metrics.get('network_seconds',0.) if owned else 0.)
         finally:
-            for _,task,_,owned,_ in pending:
-                if owned and not task.done(): task.cancel()
-            tasks=[task for _,task,_,owned,_ in pending if owned]
-            if tasks: await asyncio.gather(*tasks,return_exceptions=True)
+            await self._release_waiters(tuple(task for _,task,_,_,_ in pending))
         return [(kind,tile,*results[kind,tile]) for kind,tile in items if (kind,tile) in results]
 
 

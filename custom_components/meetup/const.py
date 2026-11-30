@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.36'
+VERSION = '0.3.37'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -42,6 +42,7 @@ DETAILS = (
     'boundary_graph_checked', 'boundary_graph_skip_reason', 'boundary_graph_nodes', 'boundary_graph_lower_seconds',
     'boundary_graph_source_lower_seconds', 'boundary_graph_snap_radius_covered',
     'boundary_graph_infinite', 'boundary_graph_decisive', 'boundary_graph_avoids_expansion', 'boundary_graph_no_route',
+    'walking_snap_network_pending', 'gps_snap_network_pending', 'walking_snap_recovered', 'local_tile_reads',
     'snap_covered', 'snap_clearance_m', 'snap_strategy', 'snap_original_m', 'snap_isolated_sources', 'snap_recovery_sources', 'snap_recovery_exhausted', 'uncertainty_scenarios_planned',
     'map_fetched_at', 'overpass_download_pending', 'overpass_next_fetch_at', 'overpass_block_reason', 'overpass_block_reasons', 'overpass_budget_remaining_requests',
     'overpass_budget_remaining_bytes', 'overpass_budget_limit_requests', 'overpass_budget_limit_bytes', 'gps_age_status', 'gps_ready_count', 'gps_missing_sources', 'gps_stale_sources', 'position_quality', 'gps_snapshot_superseded',

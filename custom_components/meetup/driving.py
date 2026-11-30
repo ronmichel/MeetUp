@@ -550,6 +550,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     def start_metres(i,d):
         return 0. if strict_gps(i) else d
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
+    # Capture the caller's static model BEFORE normalizing the default
+    # traffic source set and constructing the always-present CostOverlay.
+    collect_static_recovery=(traffic_sources is None and overlay is None and car_times is None and car_pieces is None)
     traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
     if overlay is None:
         overlay=CostOverlay(profiles.get('car'),car_times,car_pieces)
@@ -986,6 +989,31 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['preferred']={'latitude':preferred_pos[0],'longitude':preferred_pos[1],
                              'travel_seconds':max(ptimes),'individual_seconds':ptimes,
                              'distance_m':max(pdist),'individual_m':pdist,'snap_m':poffsets,'route_paths':ppaths}
+        if optimize_car_snaps:
+            metadata=result['preferred']
+            starts=[None]*n;walk=[0.]*n;correction=[0.]*n
+            positions=[list(row) for row in result['traffic_snap_positions']]
+            edges=[list(row) for row in result['traffic_snap_edges']]
+            for i,(_,_,offset,state,tail) in zip(mobile,preferred_arrivals):
+                if not optimized(i):continue
+                root=roots[i].get(state) if state is not None else (tail[0],tail[2]) if tail is not None else None
+                if root is not None:
+                    j,f=root;e=profiles['car'].graph.edges[j]
+                    starts[i]=interpolate(profiles['car'].graph.nodes[e.u],profiles['car'].graph.nodes[e.v],f)
+                positions[i]=[root] if root is not None else []
+                edges[i]=[root[0]] if root is not None else []
+                walk[i]=start_connector(i,offset) if start_walk[i] else 0.
+                correction[i]=start_connector(i,offset) if not start_walk[i] else 0.
+            metadata.update(car_start_snap=starts,car_start_walk_seconds=walk,
+                            car_start_snap_correction_seconds=correction,
+                            car_target_snap=[None]*n,car_target_walk_seconds=[0.]*n,
+                            car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
+                            traffic_snap_edges=edges,traffic_snap_positions=positions)
+    if (result is None and anchor is None and fixed_progress is not None
+            and collect_static_recovery and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
+        # Transfer ownership of the already settled maps only on a failed
+        # solve. Compute component recovery once, after any wider attempt.
+        fixed_progress['walking_car_reachability']=(common,[arrivals[i] for i in mobile if modes[i]=='car'])
     if anchor is not None and fixed_progress is not None:
         fixed_progress.update(unreachable=tuple(i for i in mobile if i not in finals),
                               snap_m=tuple(radii if optimize_car_snaps else offsets), anchor=anchor)

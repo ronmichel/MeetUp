@@ -164,7 +164,10 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(checked)
             self.assertTrue(result['traffic_joint_model_within_tolerance'])
             self.assertIsNotNone(c._traffic_witness)
-            c.last_result=result
+            # Public HA traffic results deliberately clear the plain
+            # geographic within_tolerance flag while retaining the joint
+            # conditional certificate. Warm evidence must still be reused.
+            c.last_result={**result,'within_tolerance':False}
             client=c.traffic_client
             now=time.monotonic()
             old=client.cache['vector',b]

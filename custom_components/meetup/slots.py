@@ -196,6 +196,9 @@ class SlotConfiguration:
             else:
                 notify=getattr(self.coordinator,'async_update_listeners',None)
                 if notify is not None:notify()
+                # Coordinate mirrors also need to rebind when a draft edit
+                # changes which of the applied sources may still be shown.
+                for listener in tuple(getattr(self.coordinator,'_mode_listeners',())):listener()
             if pending and all(trackers):
                 if self.reload_requested:
                     # An already scheduled native reload can run at any

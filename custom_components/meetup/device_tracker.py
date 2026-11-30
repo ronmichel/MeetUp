@@ -127,10 +127,6 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
 
     @callback
     def _sync_source(self):
-        self._handle_coordinator_update()
-
-    @callback
-    def _handle_coordinator_update(self):
         source=self.source_entity
         if source!=self._watched_source:
             self._unbind_source()
@@ -138,7 +134,7 @@ class CoordinateTracker(MeetingEntity,TrackerEntity):
             if source:
                 from homeassistant.helpers.event import async_track_state_change_event
                 self._unsubscribe_source=async_track_state_change_event(self.hass,[source],self._source_changed)
-        super()._handle_coordinator_update()
+        self._handle_coordinator_update()
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

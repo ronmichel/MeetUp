@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.3.41'
+VERSION = '0.3.42'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -29,7 +29,7 @@ DETAILS = (
     'held_previous_point', 'optimal_latitude', 'optimal_longitude', 'optimal_distance_m',
     'input_gps_accuracy_m', 'meeting_accuracy_m', 'time_uncertainty_seconds',
     'optimal_time_uncertainty_seconds', 'uncertainty_method', 'uncertainty_status',
-    'uncertainty_scenarios', 'uncertainty_failed_scenarios',
+    'uncertainty_scenarios', 'uncertainty_failed_scenarios', 'uncertainty_recovered_scenarios',
     'sampled_earliest_seconds', 'sampled_latest_seconds',
     'tiles_required', 'tiles_cached', 'tiles_missing', 'tiles_missing_start', 'tiles_expired',
     'tile_count', 'tile_conflicts', 'tile_missing_refs', 'tile_duplicates',

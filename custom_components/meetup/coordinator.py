@@ -3524,19 +3524,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.uncertainty_result=data
             self.log('UNCERTAINTY mixed elapsed=%.3fs status=%s',self._uncertainty_elapsed,data['uncertainty_status'])
             return data
-        if result.get('walking_snap_recovered'):
-            data=empty_estimate(accuracy,fixed=0 in self.routing_speeds(points))
-            data.update(uncertainty_status='alternative_snap',uncertainty_method='not_evaluated')
-            return data
-        if result.get('snap_strategy') == 'alternative_local':
-            # Ordinary GPS scenarios use nearest-only snapping; mixing the
-            # two models would produce a misleading uncertainty estimate.
-            data = empty_estimate(accuracy, fixed=0 in self.routing_speeds(points))
-            data['uncertainty_status'] = 'alternative_snap'
-            return data
         # Keep graph identity in the memo, not just id(graph), which can be reused.
         speeds = self.routing_speeds(points)
-        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'))
+        key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'),not self.map_conflicting(),self.settings.get('car_target_recovery_m',500))
         if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
             self.detail('UNCERTAINTY reusing estimate')
             return self.uncertainty_result
@@ -3558,7 +3548,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         started=time.monotonic()
         self.detail('UNCERTAINTY begin: accuracy_m=%r',accuracy)
         try:
-            data=await self.hass.async_add_executor_job(partial(estimate,cancel=self.search_cancel_probe()),self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
+            data=await self.hass.async_add_executor_job(partial(estimate,cancel=self.search_cancel_probe(),recovery_allowed=not self.map_conflicting(),
+                zone_recovery_radius=self.settings.get('car_target_recovery_m',500)),self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
         except SearchSuperseded: raise
         except Exception:
             _LOGGER.exception('GPS uncertainty calculation failed; keeping valid nominal result')

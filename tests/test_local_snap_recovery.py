@@ -9,7 +9,7 @@ from tile_test.routing import from_osm, solve, radius_snaps, nearest, distance
 from tile_test.snap_recovery import recover_local_snap
 from tile_test.search import TileCoverage, point_tile
 from tile_test.tiles import tile_bbox
-from tile_test.uncertainty import offset_point
+from tile_test.uncertainty import offset_point, estimate, scenarios
 
 KEY = point_tile((48.,11.))
 s,w,n,e = tile_bbox(KEY)
@@ -61,6 +61,46 @@ class RecoveryTests(unittest.TestCase):
             self.assertGreaterEqual(exact['individual_seconds'][i],25-1e-6)
             self.assertAlmostEqual(exact['travel_seconds'],300,places=3)
 
+    def test_uncertainty_recovers_disconnected_sample_without_moving_it(self):
+        raw,_=island();g=from_osm(raw)
+        pts=[xy(-200),xy(0)]
+        speeds=(1.,1.)
+        selected=solve(g,pts,speeds=speeds)
+        selected.update(optimal_latitude=selected['latitude'],optimal_longitude=selected['longitude'],
+                        optimal_travel_seconds=selected['travel_seconds'])
+        accuracy=[1.,25.]
+        cases=list(scenarios(pts,accuracy))
+        q=cases[8]  # second source north onto the isolated road
+        self.assertIsNone(solve(g,q,speeds=speeds))
+        recovery=recover_local_snap(g,COVER,q,speeds,100)
+        self.assertIsNotNone(recovery.choices)
+        self.assertAlmostEqual(recovery.choices[1][2],25.,places=4)
+        r=estimate(g,COVER,pts,accuracy,selected,speeds,100)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['uncertainty_scenarios'],32)
+        self.assertGreater(r['uncertainty_recovered_scenarios'],0)
+        self.assertGreaterEqual(r['time_uncertainty_seconds'],13)
+        # Too small a radius for recovery: report every failed sample,
+        # but never present the successful subset as a complete estimate.
+        bad=estimate(g,COVER,pts,accuracy,selected,speeds,15)
+        self.assertEqual(bad['uncertainty_status'],'incomplete_scenarios')
+        self.assertIsNone(bad['time_uncertainty_seconds'])
+        self.assertEqual(bad['uncertainty_scenarios']+bad['uncertainty_failed_scenarios'],32)
+        self.assertGreater(bad['uncertainty_scenarios'],0)
+
+    def test_uncertainty_fixed_target_uses_same_recovery(self):
+        raw,_=island();g=from_osm(raw)
+        pts=[xy(-200),xy(0)]
+        speeds=(0.,1.)
+        selected=solve(g,pts,speeds=speeds)
+        selected.update(optimal_latitude=selected['latitude'],optimal_longitude=selected['longitude'],
+                        optimal_travel_seconds=selected['travel_seconds'])
+        r=estimate(g,COVER,pts,[0.,25.],selected,speeds,100)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['uncertainty_scenarios'],32)
+        self.assertGreater(r['uncertainty_recovered_scenarios'],0)
+        self.assertGreaterEqual(r['time_uncertainty_seconds'],25)
+
     def test_no_alternative_inside_radius(self):
         raw,pts=island(150);g=from_osm(raw)
         r=recover_local_snap(g,COVER,pts,(1,1,1),100)
@@ -109,7 +149,8 @@ class SearchRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(c.tile_progress['search_pending'])
             c.gps_accuracy=[10]*3
             estimate=await c.uncertainty(pts,result)
-            self.assertEqual(estimate['uncertainty_status'],'alternative_snap')
+            self.assertEqual(estimate['uncertainty_status'],'estimated')
+            self.assertGreater(estimate['uncertainty_recovered_scenarios'],0)
 
     async def test_closed_island_no_alternative_stops_downloads(self):
         raw,pts=island(150)
@@ -151,7 +192,8 @@ class SearchRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data['bound_scope'].endswith('_selected_snaps'))
             self.assertIn('Nearest snap disconnected',data['reason'])
             self.assertEqual(data['snap_recovery_sources'],[3])
-            self.assertEqual(data['uncertainty_status'],'alternative_snap')
+            self.assertEqual(data['uncertainty_status'],'estimated')
+            self.assertGreater(data['uncertainty_recovered_scenarios'],0)
             self.assertEqual(c.calls,[])
             data2=await c._calculate()
             self.assertEqual(data2['snap_recovery_sources'],[3]);self.assertEqual(c.calls,[])

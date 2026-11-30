@@ -90,7 +90,9 @@ class CoordinatorHardening(unittest.IsolatedAsyncioTestCase):
     async def test_setup_failure_and_cancellation_release_only_owner(self):
         integration=fixtures.load_integration()
         for error in (RuntimeError('setup failed'),asyncio.CancelledError()):
-            hass=SimpleNamespace(data={},config_entries=SimpleNamespace(async_forward_entry_setups=AsyncMock(side_effect=error)))
+            unsubscribers=[Mock(),Mock()]
+            hass=SimpleNamespace(data={},bus=SimpleNamespace(async_listen=Mock(side_effect=unsubscribers)),
+                                 config_entries=SimpleNamespace(async_forward_entry_setups=AsyncMock(side_effect=error)))
             store=fixtures.FakeStore()
             owner=shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='other')
             shared_client(hass,None,'fixture-key',lambda _:store,{},entry_id='failed')
@@ -99,6 +101,8 @@ class CoordinatorHardening(unittest.IsolatedAsyncioTestCase):
                  patch.object(integration,'sync_slot_registry'),patch.object(integration,'restore_slot_preferences'), \
                  patch.object(integration,'sync_source_controls'):
                 with self.assertRaises(type(error)): await integration.async_setup_entry(hass,entry)
+            self.assertNotIn('meetup_source_catalog',hass.data)
+            for unsubscribe in unsubscribers:unsubscribe.assert_called_once()
             self.assertEqual(set(owner.registrations),{'other'})
             release_client(hass,owner,'other')
             self.assertFalse(hass.data['meetup_traffic_clients'])

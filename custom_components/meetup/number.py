@@ -92,10 +92,8 @@ class WalkingSpeed(ConfigNumber):
 
     @property
     def available(self):
-        return (slot_active(self.coordinator,self.i)
-                and self.i<desired_count(self._entry)
-                and slot_controls_current(self.coordinator,self.i)
-                and not is_zone_source(slot_source(self.coordinator,self.i)))
+        source=slot_source(self.coordinator,self.i)
+        return slot_controls_current(self.coordinator,self.i) and bool(source) and not is_zone_source(source)
 
     @property
     def native_value(self):

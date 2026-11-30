@@ -384,6 +384,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._pending_source_settings=None
         old=list(self.trackers)
         self.trackers=configured_trackers(pending)
+        if old!=self.trackers:
+            self._local_window_anchor=self._local_window_peak_span=None
         for i,t in enumerate(self.trackers,1):
             self.settings[f'tracker_{i}']=t
             self.settings[f'speed_{i}']=pending.get(f'speed_{i}') or DEFAULT_SPEED
@@ -3670,7 +3672,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Reap on every path; any failure survives as bounded tile metadata.
         # The worker has already committed any valid tile.
         self.reap_http_task()
-        unassigned=[i+1 for i,t in enumerate(self.trackers,1) if not t]
+        unassigned=[i for i,t in enumerate(self.trackers,1) if not t]
         if unassigned:
             self.reset_search_progress()
             self.last_points=self.last_result=self.last_accuracy=None

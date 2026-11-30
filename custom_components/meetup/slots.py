@@ -2,6 +2,13 @@
 import logging
 from .const import DOMAIN,MAX_PERSONS,DEFAULT_PERSONS,DEFAULTS,entry_settings,configured_trackers
 _LOGGER=logging.getLogger(__name__)
+SOURCE_ERRORS={
+    'all_zone_sources':'At least one coordinate source must be mobile (person or device tracker).',
+    'duplicate_trackers':'Select a different coordinate source for each slot.',
+    'self_tracking':'MeetUp output trackers, including persons using them, cannot be coordinate sources.',
+    'invalid_tracker':'Select a valid person, device tracker or zone.',
+    'global_reload_failed':'Global configuration reload failed. Reload the integration or change its settings again.',
+}
 SLOT_KEYS=('person','route','departure_status','departure_delay','departure',
            'coordinate_tracker','source','travel_mode','traffic_mode','walking_speed')
 
@@ -48,7 +55,12 @@ def pending_slot_data(coordinator):
 
 
 def slot_controls_current(coordinator,index):
-    return slot_active(coordinator,index)
+    if not slot_active(coordinator,index):return False
+    controller=getattr(coordinator,'slot_configuration',None)
+    if controller is not None and controller.pending is not None and controller.ready is None:
+        entry=controller.entry
+        return index<desired_count(entry) and draft_source(entry,index)==slot_source(coordinator,index)
+    return True
 
 
 def notify_slot_edit(coordinator):
@@ -125,9 +137,12 @@ class SourceCatalog:
     def start(self):
         from homeassistant.core import callback
         listener=callback(lambda event:self.invalidate())
-        self.unsubscribe=[
-            self.hass.bus.async_listen('state_changed',listener,event_filter=callback(self.relevant_state)),
-            self.hass.bus.async_listen('entity_registry_updated',listener,event_filter=callback(self.relevant_registry))]
+        try:
+            self.unsubscribe.append(self.hass.bus.async_listen('state_changed',listener,event_filter=callback(self.relevant_state)))
+            self.unsubscribe.append(self.hass.bus.async_listen('entity_registry_updated',listener,event_filter=callback(self.relevant_registry)))
+        except BaseException:
+            self.close()
+            raise
 
     def invalidate(self):
         self.cached=None
@@ -148,8 +163,9 @@ class SourceCatalog:
 def acquire_catalog(hass,listener):
     catalog=hass.data.get('meetup_source_catalog')
     if catalog is None:
-        catalog=hass.data['meetup_source_catalog']=SourceCatalog(hass)
+        catalog=SourceCatalog(hass)
         catalog.start()
+        hass.data['meetup_source_catalog']=catalog
     catalog.listeners.add(listener)
     return catalog
 
@@ -178,12 +194,13 @@ class SlotConfiguration:
         self.visible=None
         self.catalog=None
         self.global_reload_requested=False
+        self.initialized=False
 
     def start(self):
         if self.catalog is None:self.catalog=acquire_catalog(self.hass,self.catalog_changed)
 
     def catalog_changed(self):
-        if self.closed:return
+        if self.closed or not self.initialized:return
         # Revalidate a completed/invalid draft, or an active configuration
         # whose person wrapper may now refer to a MeetUp output.
         # Even if the draft did not change, selectable options may have.
@@ -195,7 +212,7 @@ class SlotConfiguration:
             self._cancel_timer()
             self.ready=None
             self.signature=None
-            self._status(desired_settings(self.entry),'Global configuration reload failed')
+            self._status(desired_settings(self.entry),'global_reload_failed')
             self._notify()
 
     def pending_data(self):
@@ -206,6 +223,7 @@ class SlotConfiguration:
 
     def close(self):
         self.closed=True
+        self.initialized=False
         self._cancel_timer()
         self.ready=None
         if self.catalog is not None:
@@ -231,10 +249,11 @@ class SlotConfiguration:
         count=proposed['person_count']
         missing=[i+1 for i,t in enumerate(configured_trackers(proposed)) if not t]
         self.pending={'status':'waiting_for_sources' if missing else 'configuration_invalid' if error else 'initializing',
-                      'reason':'Select all requested coordinate sources' if missing else error or 'Applying coordinate sources',
+                      'reason':'Select all requested coordinate sources' if missing else SOURCE_ERRORS.get(error,'Invalid source configuration.') if error else 'Applying coordinate sources',
                       'slot_configuration_pending':True,'route_available':False,
                       'person_count':self.coordinator.person_count,'desired_person_count':count,
                       'unassigned_source_slots':missing}
+        if error and not missing:self.pending['configuration_error']=error
 
     def _validate(self,proposed,*,fresh=False):
         from .config_flow import excluded_trackers,validate_sources
@@ -255,6 +274,7 @@ class SlotConfiguration:
 
     def changed(self,*,revalidate=False):
         if self.closed:return True
+        self.initialized=True
         proposed=desired_settings(self.entry)
         count=proposed['person_count']
         trackers=tuple(configured_trackers(proposed))
@@ -316,11 +336,14 @@ class SlotConfiguration:
         if error:
             self.ready=None
             self._status(proposed,next(iter(error.values())))
+            self._notify()
             return False
         options={**self.entry.options,'person_count':proposed['person_count'],'max_area':proposed['max_area']}
         for i,source in enumerate(configured_trackers(proposed),1):options[f'tracker_{i}']=source
         self.coordinator.apply_slot_configuration(proposed,self.entry)
-        self.coordinator.data=self.coordinator.pending_mode_data()
+        # Keep the explicit status during the hand-off to the new calculation.
+        self.coordinator.data={**self.coordinator.pending_mode_data(),
+                               'slot_configuration_pending':True}
         self.ready=None
         self.pending=None
         if options!=self.entry.options:self.hass.config_entries.async_update_entry(self.entry,options=options)

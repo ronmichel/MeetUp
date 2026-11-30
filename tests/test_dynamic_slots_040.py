@@ -231,6 +231,8 @@ class StagedLifecycle(unittest.IsolatedAsyncioTestCase):
             excluded.return_value=['person.c']
             controller.commit(controller.generation)
             self.assertEqual(controller.pending_data()['status'],'configuration_invalid')
+            self.assertEqual(controller.pending_data()['configuration_error'],'self_tracking')
+            self.assertIn('cannot be coordinate sources',controller.pending_data()['reason'])
             self.assertFalse(controller.apply_ready())
             excluded.return_value=[]
             controller.changed(revalidate=True)
@@ -423,3 +425,64 @@ class CatalogTests(unittest.TestCase):
     def test_optional_timestamp_visibility_does_not_schedule_native_reload(self):
         from tile_test.slots import SourceCatalog
         self.assertFalse(SourceCatalog.relevant_registry({'entity_id':'sensor.meetup_departure_time_4','action':'update','changes':{'hidden_by':None}}))
+
+
+class DraftControlRegression(unittest.IsolatedAsyncioTestCase):
+    make_controller=StagedLifecycle.make_controller
+    async def test_stale_controls_and_continuous_status(self):
+        from tile_test.slots import slot_controls_current
+        flow,sensor,_=load_ui()
+        controller,hass,entry,c=self.make_controller()
+        ui_entry=types.SimpleNamespace(entry_id='stage',title='MeetUp')
+        status=sensor.MeetingStatus(c,ui_entry)
+        with patch('tile_test.slots.sync_slot_registry'), \
+             patch.dict(sys.modules,{'tile_test.config_flow':flow}), \
+             patch.object(flow,'excluded_trackers',return_value=[]):
+            controller.changed()
+            entry.options.update(desired_person_count=4,draft_tracker_1='zone.new')
+            controller.changed()
+            self.assertFalse(slot_controls_current(c,0))
+            self.assertTrue(slot_controls_current(c,1))
+            self.assertFalse(slot_controls_current(c,2))
+            entry.options.update(desired_person_count=2,draft_tracker_1='person.new')
+            controller.changed()
+            self.assertIsNotNone(controller.ready)
+            self.assertTrue(slot_controls_current(c,0))
+            self.assertEqual(status.native_value,'initializing')
+            self.assertTrue(controller.apply_ready())
+            self.assertEqual(status.native_value,'initializing')
+            self.assertTrue(slot_controls_current(c,0))
+            self.assertEqual(c.trackers[0],'person.new')
+            c.data={'status':'optimal_model','route_available':True}
+            self.assertEqual(status.native_value,'optimal_model')
+            entry.options['draft_tracker_1']=''
+            controller.changed()
+            self.assertFalse(slot_controls_current(c,0))
+            self.assertTrue(slot_controls_current(c,1))
+            self.assertEqual(status.native_value,'waiting_for_sources')
+
+
+    async def test_empty_speed_and_zone_controls(self):
+        mod=load_number()
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            entry=types.SimpleNamespace(entry_id='z',title='MeetUp',data=c.settings,options={},runtime_data=c)
+            speed=mod.WalkingSpeed(c,entry,0)
+            self.assertFalse(speed.available)
+            c.trackers[0]=''
+            self.assertFalse(speed.available)
+            c.trackers[0]='person.a'
+            self.assertTrue(speed.available)
+
+    def test_flat_text_fields_report_own_errors(self):
+        flow,_,_=load_ui()
+        base={'person_count':2,'tracker_1':'person.a','tracker_2':'person.b','endpoint':'https://example.org/api'}
+        for key,value,error in (
+            ('overpass_fallbacks','not-an-endpoint','invalid_endpoint'),
+            ('pbf_path','bad.txt','invalid_pbf_path'),
+            ('pbf_index_dir','../bad','invalid_pbf_path'),
+            ('traffic_api_key','bad key','invalid_traffic'),
+            ('traffic_strategy','bad','invalid_traffic'),
+            ('traffic_refresh_stationary','bad','invalid_traffic')):
+            with self.subTest(key=key):
+                self.assertEqual(flow.validate({**base,key:value}),{key:error})

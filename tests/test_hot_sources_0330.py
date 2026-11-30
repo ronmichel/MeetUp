@@ -87,6 +87,7 @@ class HotSourceRuntime(unittest.IsolatedAsyncioTestCase):
                 c.request_source_settings({**settings,'tracker_1':''})
                 data=await c._async_update_data()
                 self.assertEqual(data['status'],'waiting_for_sources')
+                self.assertEqual(data['unassigned_source_slots'],[1])
                 self.assertFalse(data['route_available'])
                 self.assertEqual(subscriptions[-1],('person.a','person.b'))
                 self.assertEqual(len(removed),1)

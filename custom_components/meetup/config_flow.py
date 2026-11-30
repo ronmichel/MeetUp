@@ -129,15 +129,16 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False, entries=(
     try:
         fallback_endpoints(data['endpoint'],data.get('overpass_fallbacks','auto'))
     except ValueError:
-        return {'base':'invalid_endpoint'}
+        return {'overpass_fallbacks':'invalid_endpoint'}
     path=data.get('pbf_path','')
     if not isinstance(path,str) or (path and (not path.endswith('.pbf') or '..' in PurePath(path).parts or any(ord(c)<32 for c in path))):
-        return {'base':'invalid_pbf_path'}
+        return {'pbf_path':'invalid_pbf_path'}
     index_dir=data.get('pbf_index_dir','')
-    if not isinstance(index_dir,str) or '..' in PurePath(index_dir).parts or any(ord(c)<32 for c in index_dir): return {'base':'invalid_pbf_path'}
+    if not isinstance(index_dir,str) or '..' in PurePath(index_dir).parts or any(ord(c)<32 for c in index_dir): return {'pbf_index_dir':'invalid_pbf_path'}
     key=data.get('traffic_api_key','')
-    if not isinstance(key,str) or len(key)>256 or any(c.isspace() or ord(c)<32 for c in key): return {'base':'invalid_traffic'}
-    if data.get('traffic_strategy',DEFAULTS['traffic_strategy']) not in ('raster_first','hybrid','vector','raster') or type(data.get('traffic_refresh_stationary',False)) is not bool: return {'base':'invalid_traffic'}
+    if not isinstance(key,str) or len(key)>256 or any(c.isspace() or ord(c)<32 for c in key): return {'traffic_api_key':'invalid_traffic'}
+    if data.get('traffic_strategy',DEFAULTS['traffic_strategy']) not in ('raster_first','hybrid','vector','raster'): return {'traffic_strategy':'invalid_traffic'}
+    if type(data.get('traffic_refresh_stationary',False)) is not bool: return {'traffic_refresh_stationary':'invalid_traffic'}
     for key, lo, hi, typ, _ in number_fields(count):
         if key.startswith('speed_') and is_zone_source(data.get('tracker_'+key.split('_')[1])):
             value=data.get(key,DEFAULT_SPEED)
@@ -160,7 +161,7 @@ def validate(data, excluded=(), *, count=None, allow_unassigned=False, entries=(
             if entry.entry_id==entry_id: continue
             other=entry_settings(entry.data,entry.options)
             if other.get('traffic_api_key')==api_key and other.get('traffic_reset_day',1)!=data['traffic_reset_day']:
-                return {'base':'conflicting_traffic_reset_day'}
+                return {'traffic_reset_day':'conflicting_traffic_reset_day'}
     return {}
 
 

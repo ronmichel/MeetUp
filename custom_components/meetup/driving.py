@@ -550,6 +550,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     def start_metres(i,d):
         return 0. if strict_gps(i) else d
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
+    # Capture the caller's static model BEFORE normalizing the default
+    # traffic source set and constructing the always-present CostOverlay.
+    collect_static_recovery=(traffic_sources is None and overlay is None and car_times is None and car_pieces is None)
     traffic_sources=frozenset(range(n) if traffic_sources is None else traffic_sources)
     if overlay is None:
         overlay=CostOverlay(profiles.get('car'),car_times,car_pieces)
@@ -1007,7 +1010,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
     if (result is None and anchor is None and fixed_progress is not None
-            and not traffic_sources and overlay is None and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
+            and collect_static_recovery and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
         # Transfer ownership of the already settled maps only on a failed
         # solve. Compute component recovery once, after any wider attempt.
         fixed_progress['walking_car_reachability']=(common,[arrivals[i] for i in mobile if modes[i]=='car'])

@@ -1208,7 +1208,8 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
     feasible=0
     edge_updates=0
     log("EDGE optimization begin: edges=%d",g.edge_count)
-    for e in g.eligible_edges(ds):
+    for iteration,e in enumerate(g.eligible_edges(ds)):
+        if iteration&255==0: check_cancelled(cancel)
         if not all((e.forward and e.u in d) or (e.backward and e.v in d) for d in ds):
             continue
         eligible+=1

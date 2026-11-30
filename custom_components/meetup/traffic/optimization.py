@@ -72,7 +72,7 @@ def witness(result, args, profile, obs, sources, *, require_nearest=True):
     return stop_verified(profile,result,obs,args)
 
 
-def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, nominal_bounds):
+def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, nominal_bounds, static_reference=None):
     """Solve the verified subgraph for a current incumbent, then a relaxation.
 
     Unknown traversal arcs are excluded from the upper search WITHOUT
@@ -132,6 +132,19 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             if witness(candidate,args,profile,obs,sources,require_nearest=not optimized): upper=candidate
         except SnapError:
             pass
+    # In the optimized attachment model, a verified upper witness with
+    # unchanged snaps and no closures can use the exact static local
+    # minimum as a lower bound. Keep its original geographic proof metadata.
+    # The caller supplies this reference only for a vector-only snapshot.
+    # Check before constructing the relaxation or running its Dijkstra.
+    if static_reference is not None and optimized and upper is not None and not args.get('alternative'):
+        initial,initial_bounds,tolerance=static_reference
+        if (initial is not None and not any(o.closed or o.estimate==inf or o.state.startswith('raster') for o in obs.values())
+                and upper.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
+                and upper.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
+                and initial['travel_seconds']-1e-8<=upper['travel_seconds']<=initial['travel_seconds']+tolerance):
+            _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=0 total_s=%.3f static_shortcut=True',upper_seconds,time.monotonic()-proof_started)
+            return upper,initial,initial_bounds,False
     # Remove raster estimates and closures from the relaxation. Closures
     # can enlarge the snap domain, so retaining them as infinite lower costs
     # would change the set of admissible starts/stops in the wrong direction.

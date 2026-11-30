@@ -485,7 +485,7 @@ class Matcher:
             a,b=g.nodes[edge.u],g.nodes[edge.v];x,y=xy(a,p);u,v=xy(b,p);dx,dy=u-x,v-y
             den=dx*dx+dy*dy;t=max(0.,min(1.,-(x*dx+y*dy)/den)) if den else 0.
             return t,hypot(x+t*dx,y+t*dy)
-        candidates=set(k for cell in self.cells(p,p,margin=.00025) for k in self.edge_grid.get(cell,()) if k!=j)
+        candidates=self.candidates(p,p,margin=.00025)-{j}
         close=[(k,t) for k in candidates for t,d in [projection(g.edges[k])] if d<25.]
         if not close:return True
         t,_=projection(e);dist={e.u:t*e.length,e.v:(1-t)*e.length}

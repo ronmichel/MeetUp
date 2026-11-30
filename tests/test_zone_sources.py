@@ -190,6 +190,10 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
                 entities=[]
                 await mod.async_setup_entry(None,entry,entities.extend)
             self.assertEqual(len(entities),12)
+            before=[(e.entity_id,e._attr_unique_id) for e in entities]
+            self.assertEqual([e.entity_id for e in entities],
+                [f'switch.meetup_{mode}_mode_{i}' for i in range(1,4)
+                 for mode in ('car','stationary','traffic','mixed_routing')])
             for entity in entities[:4]:
                 self.assertFalse(entity.available)
                 await entity.async_turn_on()
@@ -203,6 +207,11 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
             # Reconfiguring this slot as mobile makes the same entity IDs
             # usable without an entity registry migration.
             c.trackers[0]='person.replacement'
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i]):
+                recreated=[]
+                await mod.async_setup_entry(None,entry,recreated.extend)
+            self.assertEqual([(e.entity_id,e._attr_unique_id) for e in recreated],before)
+            self.assertEqual(recreated[0]._attr_translation_placeholders,{'tracker':'person.replacement'})
             self.assertTrue(entities[0].available)
             self.assertTrue(entities[1].available)
             c.set_mode(0,'car',True);c.set_traffic(0,True)

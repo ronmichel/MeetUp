@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.40 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.41 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -115,7 +115,29 @@ Existing selections are retained when upgrading; no configuration migration is n
 
 Sensor and switch unique IDs remain tied to the slot, rather than the selected source.
 Their integration-provided names follow the selected source's friendly name; a
-user-defined name or entity ID is not overwritten. A zone always represents its
+user-defined name or entity ID is not overwritten. Since 0.3.41, newly registered
+sensors and switches have generic, language-independent default entity IDs:
+
+| Entity | Default ID (slot 1) |
+| --- | --- |
+| Individual travel time | `sensor.meetup_travel_time_1` |
+| Route distance | `sensor.meetup_route_distance_1` |
+| Departure status | `sensor.meetup_departure_status_1` |
+| Departure delay | `sensor.meetup_departure_delay_1` |
+| Departure time (optional) | `sensor.meetup_departure_time_1` |
+| Car mode | `switch.meetup_car_mode_1` |
+| Stationary mode | `switch.meetup_stationary_mode_1` |
+| Traffic mode | `switch.meetup_traffic_mode_1` |
+| Mixed routing | `switch.meetup_mixed_routing_mode_1` |
+
+Slot numbers run from 1 to the configured source count. The shared sensors use
+`sensor.meetup_meeting_time`, `sensor.meetup_meeting_time_uncertainty`,
+`sensor.meetup_status` and `sensor.meetup_meeting_timestamp`. Existing registered
+entity IDs remain unchanged (including custom names and dashboard references).
+Rename existing IDs once in the HA entity settings if desired, or use these
+defaults on a fresh setup. HA adds collision suffixes if necessary for multiple
+configurations. Unique IDs, stored preferences and cache formats are unchanged.
+ A zone always represents its
 exact centre and is stationary, regardless of the saved mobile mode. Returning to
 a mobile source restores the slot's mobile preferences. Duplicate sources and
 MeetUp's own generated positions are excluded; unassigned or unavailable sources
@@ -1586,13 +1608,13 @@ Example for [ha-map-card](https://github.com/nathan-gs/ha-map-card) (substitute 
 ```yaml
 type: custom:map-card
 entities:
-  - entity: sensor.meetup_route_distance_person_a
+  - entity: sensor.meetup_route_distance_1
     geojson:
       attribute: geojson
       color: '#3388ff'
       weight: 4
       hide_marker: true
-  - entity: sensor.meetup_route_distance_person_b
+  - entity: sensor.meetup_route_distance_2
     geojson:
       attribute: geojson
       color: '#e67e22'

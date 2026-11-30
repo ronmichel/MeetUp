@@ -47,7 +47,7 @@ class MeetingTime(MeetingEntity, SensorEntity):
     _attr_icon = 'mdi:account-group'
 
     def __init__(self, c, entry):
-        super().__init__(c, entry, 'meeting_time')
+        super().__init__(c, entry, 'meeting_time', entity_domain='sensor')
 
     @property
     def native_value(self):
@@ -65,7 +65,7 @@ class IndividualTime(MeetingEntity, SensorEntity):
 
     def __init__(self, c, entry, i):
         self.i = i
-        super().__init__(c, entry, f'person_{i+1}')
+        super().__init__(c, entry, f'person_{i+1}', entity_domain='sensor', object_id=f'travel_time_{i+1}')
         self._attr_translation_key = 'individual_time'
         self._attr_translation_placeholders = {'tracker': source_name(c, i)}
 
@@ -79,7 +79,7 @@ class IndividualTime(MeetingEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        # Configuration metadata only; raw route data stays on MeetingStatus.
+        # Configuration metadata only; geometry is on IndividualRoute.
         mode=individual(self.result_data,'travel_modes',self.i)
         out={'source_tracker': getattr(self.coordinator,'requested_trackers',lambda:self.coordinator.trackers)()[self.i],
              'speed_kmh': None if mode=='car' else individual(self.result_data, 'speeds_kmh', self.i)}
@@ -101,7 +101,7 @@ class IndividualRoute(MeetingEntity, SensorEntity):
 
     def __init__(self,c,entry,i):
         self.i=i
-        super().__init__(c,entry,f'route_{i+1}')
+        super().__init__(c, entry, f'route_{i+1}', entity_domain='sensor', object_id=f'route_distance_{i+1}')
         self._attr_translation_key='individual_route'
         self._attr_translation_placeholders={'tracker':source_name(c,i)}
 
@@ -143,7 +143,7 @@ class DepartureStatus(MeetingEntity, SensorEntity):
 
     def __init__(self, c, entry, i):
         self.i = i
-        super().__init__(c, entry, f'departure_status_{i+1}')
+        super().__init__(c, entry, f'departure_status_{i+1}', entity_domain='sensor')
         self._attr_translation_key = 'departure_status'
         self._attr_translation_placeholders = {'tracker': source_name(c, i)}
 
@@ -163,7 +163,7 @@ class DepartureDelay(MeetingEntity, SensorEntity):
 
     def __init__(self, c, entry, i):
         self.i = i
-        super().__init__(c, entry, f'departure_delay_{i+1}')
+        super().__init__(c, entry, f'departure_delay_{i+1}', entity_domain='sensor')
         self._attr_translation_key = 'departure_delay'
         self._attr_translation_placeholders = {'tracker': source_name(c, i)}
 
@@ -188,7 +188,7 @@ class MeetingStatus(MeetingEntity, SensorEntity):
     _attr_icon = 'mdi:map-search'
 
     def __init__(self, c, entry):
-        super().__init__(c, entry, 'status')
+        super().__init__(c, entry, 'status', entity_domain='sensor')
 
     @property
     def native_value(self):
@@ -211,7 +211,7 @@ class MeetingUncertainty(MeetingEntity, SensorEntity):
     _attr_icon = 'mdi:timer-alert-outline'
 
     def __init__(self, c, entry):
-        super().__init__(c, entry, 'time_uncertainty')
+        super().__init__(c, entry, 'time_uncertainty', entity_domain='sensor', object_id='meeting_time_uncertainty')
 
     @property
     def native_value(self):
@@ -248,7 +248,7 @@ class MeetingTimestamp(ScheduleTimestamp):
     _attr_icon = 'mdi:clock-check-outline'
 
     def __init__(self, c, entry):
-        super().__init__(c, entry, 'meeting_timestamp')
+        super().__init__(c, entry, 'meeting_timestamp', entity_domain='sensor')
 
     @property
     def native_value(self):
@@ -264,7 +264,7 @@ class DepartureTimestamp(ScheduleTimestamp):
 
     def __init__(self, c, entry, i):
         self.i = i
-        super().__init__(c, entry, f'departure_{i+1}')
+        super().__init__(c, entry, f'departure_{i+1}', entity_domain='sensor', object_id=f'departure_time_{i+1}')
         self._attr_translation_key = 'departure_time'
         self._attr_translation_placeholders = {'tracker': source_name(c, i)}
 

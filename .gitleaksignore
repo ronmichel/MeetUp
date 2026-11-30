@@ -8,3 +8,5 @@
 728253d0197c93738ed9e797c743dee7cdefb2a4:custom_components/meetup/coordinator.py:generic-api-key:725
 # Verified false positive: test resets the internal uncertainty memo to None.
 b23aa3f3598093b4b4bb49cbf1c450dc086582a6:tests/test_short_mode_switch_0336.py:generic-api-key:106
+# Same verified memo reset in the v0.3.44 squash merge on main.
+be5a0d1ed93308583c0dee8ab81a3ccd5cd93a13:tests/test_short_mode_switch_0336.py:generic-api-key:106

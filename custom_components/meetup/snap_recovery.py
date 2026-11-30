@@ -48,8 +48,10 @@ class Components:
         return strictly_covered(p,self.coverage.keys,self.boxes)
 
     def label(self, choice):
+        return self.label_node(self.graph.edges[choice[0]].u)
+
+    def label_node(self,root):
         graph = self.graph
-        root = graph.edges[choice[0]].u
         if root in self.labels:
             return self.labels[root]
         label = root
@@ -84,8 +86,41 @@ class Components:
                              for k in OpenNodeIndex.rank_targets(point,cells)}))
 
 
+def car_stop_reachability(graph,coverage,common,arrivals,open_nodes,candidates,cancel=None):
+    """Actual reachable stops and optimistic stops via unloaded connections.
+
+    A closed car component cannot acquire a connection by adding tiles.
+    All open components may join, so never discard a nearer pedestrian
+    attachment merely because a route through them is currently missing.
+    """
+    reachable=set(common)
+    possible=set(common)
+    components=None
+    frontier=set()
+    for reached in arrivals:
+        check_cancelled(cancel)
+        reachable.intersection_update(reached)
+        outside=[node for node,_ in open_nodes if node in reached and node in graph.nodes]
+        if not outside:
+            possible.intersection_update(reached)
+            continue
+        if components is None:
+            components=Components(graph,coverage,cancel)
+            # Only stops relevant to both road profiles are tested.
+            for node in common:
+                components.label_node(node)
+            open_labels={label for label,closed in components.closed.items() if not closed}
+            potential={node for node in common if components.labels[node] in open_labels}
+        possible.intersection_update(reached.keys() | potential)
+        frontier.update(components.frontier(open_labels,candidates))
+        cells={c.key:c.key for c in candidates if c.key is not None}
+        frontier.update(k for node in outside for k in OpenNodeIndex.rank_targets(graph.nodes[node],cells))
+    return reachable,possible,tuple(sorted(frontier))
+
+
 def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,target=None,
-                           target_radius=None,target_all=True,shared_nodes=None,cancel=None):
+                           target_radius=None,target_all=True,shared_nodes=None,possible_shared_nodes=None,
+                           car_frontier=(),cancel=None):
     """Geographic recovery only after failure of the normal walking route.
 
     A pedestrian may use a small closed component when it serves the actual
@@ -113,11 +148,11 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     else:
         possible=None
     shared_nodes=set(shared_nodes or ())
-    def serves(label):
+    possible_shared_nodes=set(shared_nodes if possible_shared_nodes is None else possible_shared_nodes)
+    # Label membership is populated lazily for candidate components.
+    def serves(label,nodes=shared_nodes):
         if target is not None:return label in possible
-        # Shared stops cannot appear inside a genuinely closed walking
-        # component after consistent append-only coverage of BOTH profiles.
-        return any(components.labels.get(node)==label for node in shared_nodes)
+        return any(components.labels.get(node)==label for node in nodes)
     distinct=len(set(labels.values()))>1
     open_labels={v for v in labels.values() if not components.closed[v]}
     # For a fixed destination, another pedestrian's component is irrelevant.
@@ -176,6 +211,10 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
             return {},True,components.frontier(open_labels,candidates)
         if not distinct and serves(label):
             options[i]=(o,);continue
+        if serves(label,possible_shared_nodes):
+            # Nearest closed walking island may still be reachable by car
+            # once an open car component is joined.
+            return {},True,tuple(sorted(set(car_frontier)|set(components.frontier(open_labels,candidates))))
         alternatives=radius_snaps(graph,points[i],max_snap,directed_endpoints=True)
         options[i]=(o,*(c for c in alternatives if c!=o))
         for c in options[i]:components.label(c)
@@ -183,13 +222,15 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     # retaining nearest starts, then geometric connector lengths.
     common=set.intersection(*(set(components.label(c) for c in opts) for opts in options.values()))
     feasible=[]
+    optimistic_car=[]
     for label in common:
-        if not serves(label):continue
+        if not serves(label,possible_shared_nodes):continue
         selected={i:next(c for c in opts if components.label(c)==label) for i,opts in options.items()}
         score=(sum(selected[i]!=original[i] for i in indices),
                fsum(selected[i][2] for i in indices),
                max(selected[i][2] for i in indices),tuple((i,selected[i]) for i in indices))
-        feasible.append((score,selected))
+        if serves(label):feasible.append((score,selected))
+        else:optimistic_car.append(score)
     # Optimistically merge all open candidate components and allow a
     # future shared stop there. If this could select a geographically
     # preferable assignment, expand those boundaries before committing.
@@ -199,6 +240,8 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
         return label if components.closed[label] else open_label
     relaxed_common=set.intersection(*(set(relaxed(c) for c in opts) for opts in options.values()))
     best=min(feasible) if feasible else None
+    if optimistic_car and (best is None or min(optimistic_car)<best[0]):
+        return {},True,tuple(car_frontier)
     if open_label in relaxed_common:
         selected_open={i:next(c for c in opts if relaxed(c) is open_label) for i,opts in options.items()}
         score=(sum(selected_open[i]!=original[i] for i in indices),

@@ -38,7 +38,7 @@ def collection(features):
     return {'type':'FeatureCollection','features':list(features)}
 
 
-def trace_labels(view, labels, node, roots, *, reverse=False, speed=1., cancel=None):
+def trace_labels(view, labels, node, roots, *, reverse=False, speed=1., cancel=None, seed_offsets=None):
     """Follow tight directed edges in already settled labels.
 
     For forward search, trace backwards to the source; for reverse search,
@@ -47,13 +47,15 @@ def trace_labels(view, labels, node, roots, *, reverse=False, speed=1., cancel=N
     prevent cycles. Missing witnesses fail closed without inventing a line.
     """
     path=[view.nodes[node]]
+    target_offset=seed_offsets.get(node) if seed_offsets is not None else None
     while True:
         if len(path)&255==0:
             check_cancelled(cancel)
         cost=labels.get(node)
         if cost is None:
             return None
-        if node in roots and isclose(cost,roots[node],rel_tol=1e-10,abs_tol=1e-6):
+        if (node in roots and (seed_offsets is None or roots[node]==target_offset)
+                and isclose(cost,roots[node],rel_tol=1e-10,abs_tol=1e-6)):
             return path if reverse else list(reversed(path))
         candidates=[]
         for j in view.incident(node):
@@ -63,6 +65,8 @@ def trace_labels(view, labels, node, roots, *, reverse=False, speed=1., cancel=N
             elif e.v==node and (e.backward if reverse else e.forward):
                 other=e.u
             else:
+                continue
+            if seed_offsets is not None and seed_offsets.get(other)!=target_offset:
                 continue
             value=labels.get(other)
             if value is not None and value<cost and isclose(value+e.length/speed,cost,rel_tol=1e-10,abs_tol=1e-6):

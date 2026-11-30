@@ -896,7 +896,7 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
         routes=[[] for _ in points]
         roots={node:cost for node,(cost,_) in seeds.items()}
         for i,(_,_,_,node) in chosen.items():
-            network=trace_labels(view,settled,node,roots,reverse=True,cancel=cancel)
+            network=trace_labels(view,settled,node,roots,reverse=True,cancel=cancel,seed_offsets=end_offsets)
             routes[i]=route_features(points[i],target,network,'foot',fixed=True)
         geometry['route_geometry']=routes
     return {'latitude':target[0],'longitude':target[1],'travel_seconds':max(times),

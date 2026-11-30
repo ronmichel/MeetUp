@@ -284,6 +284,8 @@ def publication_data(data):
     out.pop('route_paths',None)  # internal path witness, never HA history/diagnostics
     out['route_available'] = data.get('individual_seconds') is not None
     hide_static_traffic_result(out)
+    if not out['route_available'] or out.get('mode_change_pending'):
+        out.pop('route_geometry',None)
     displayed = presentation_status(out)
     if displayed != out.get('status'):
         out['model_status'] = out.get('status')

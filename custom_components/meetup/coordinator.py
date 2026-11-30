@@ -2493,7 +2493,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                              data.get('optimality_gap_seconds'),data.get('within_tolerance'),data.get('traffic_status'),
                              data.get('traffic_reason'),data.get('search_pending'),data.get('position_quality'),
                              data.get('gps_missing_sources'),data.get('gps_stale_sources'),data.get('uncertainty_status'),data.get('reason'))
-            self.detail('RESULT data=%r', data)
+            self.detail('RESULT data=%r', {k:v for k,v in data.items() if k!='route_geometry'})
             return data
         except asyncio.CancelledError:
             self.log('END refresh cancelled after %.3fs', time.monotonic()-start)

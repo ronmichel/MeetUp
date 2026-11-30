@@ -1230,7 +1230,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 for profile in profiles.values(): nodes.update(profile.graph.nodes)
                 index=await self.hass.async_add_executor_job(OpenNodeIndex.build,SimpleNamespace(nodes=nodes),coverage)
                 profiles_cache=(graph,profiles,index)
-            self.log('GRAPH prepared disk snapshot restored kind=%s',desired)
+            self.detail('GRAPH prepared disk snapshot restored kind=%s',desired)
         else:
             graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental,cancel=cancel))
             walked=time.monotonic()
@@ -1244,7 +1244,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             perf['graph_build_seconds']+=time.monotonic()-started
             perf['walking_incremental_builds']+=int(hasattr(graph,'_osm_parent_token'))
             perf['car_incremental_builds']+=int(bool(profiles_cache and getattr(profiles_cache[1]['car'],'_incremental',False)))
-        self.log('GRAPH activation merge=%.3fs walking=%.3fs profiles=%.3fs',merged-started,walked-merged,time.monotonic()-walked)
+        graph_elapsed=time.monotonic()-started
+        profiles_elapsed=time.monotonic()-walked
         check_cancelled(cancel)
         # Commit only after all required operations succeeded.
         # TileDisk owns durable raw data. The active snapshot only needs
@@ -1259,8 +1260,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._profiles_cache = profiles_cache
         self.active_records, self._coverage = dict(records), coverage
         self.protect_active_tiles()
-        self.log('GRAPH ready tiles=%d area_km2=%.3f nodes=%d edges=%d conflicts=%d',
-                 len(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
+        self.log('GRAPH ready tiles=%d area_km2=%.3f nodes=%d edges=%d conflicts=%d elapsed=%.3fs merge_s=%.3f walking_s=%.3f profiles_s=%.3f',
+                 len(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'],
+                 graph_elapsed,merged-started,walked-merged,profiles_elapsed)
         self.log_source_age()
 
     def static_mode_key(self,points,accuracy,groups):
@@ -2001,7 +2003,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if cache_limit:
             protected=set(records)|seeds|(set(active.keys) if active else set())
             removed=await self.hass.async_add_executor_job(self.tile_disk.prune,cache_limit,protected)
-            self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
+            if removed: self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
         self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
         if result is not None and result.get('within_tolerance') and not self.map_conflicting():
             self.remember_mode_window(active.keys)
@@ -2787,6 +2789,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 out['traffic_enabled']=list(self.physical_traffic())
         return out
 
+    @logged_phase("traffic")
+    async def _run_logged_traffic(self,*args,**kwargs):
+        return await traffic_route(*args,**kwargs)
+
     @logged_phase("mixed_routing")
     async def run_mixed_solver(self, points, candidates=None):
         self._traffic_meta={};self._traffic_expiry=None
@@ -2864,7 +2870,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 error=exc;exact=None;bounds={'skip_reason':'snap_failed','snap_domain_m':domain}
             self._fixed_progress['snap_m']=domain
             self._fixed_progress['recovery_stage']=stage
-            self.log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
+            snap_log=self.log if exact is None or stage==5 else self.detail
+            snap_log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
                      stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
                      self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
             if stage==2:
@@ -2942,7 +2949,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self.detail('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
                     async def evaluate_traffic():
-                        return await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
@@ -3127,7 +3134,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     error=None
                 except SnapError as exc:
                     error=exc
-                self.log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
+                snap_log=self.log if exact is None or alternative else self.detail
+                snap_log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
                 if exact is not None: break
             if error is not None: raise error
             checked=await self.check_boundary(points,exact,candidates,graph_bounds=graph_bounds)
@@ -3328,7 +3336,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.last_result = None
             self.last_accuracy=None
             ready = self.gps_readiness()
-            self.log('GPS waiting: %d/%d ready; %s', ready['gps_ready_count'], len(self.trackers), exc)
+            self.detail('GPS waiting: %d/%d ready; %s', ready['gps_ready_count'], len(self.trackers), exc)
             return {**self.format_result(None, None, 'waiting_for_gps', str(exc)),
                     **ready, 'osm_data_status': 'not_required'}
         # Classify proximity before map loading or movement reuse: entry at

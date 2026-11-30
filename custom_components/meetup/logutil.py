@@ -12,6 +12,15 @@ SUMMARY_INTERVAL=60.
 SLOW_PHASE_SECONDS=2.
 
 
+def run_debug(logger,message,*args):
+    """Correlate ordinary module summaries with the originating refresh."""
+    context=RUN_CONTEXT.get()
+    if context is not None:
+        message="[%s run=%04d] "+message
+        args=(*context,*args)
+    logger.debug(message,*args)
+
+
 class DetailLogger:
     """Inherited integration DEBUG must not enable high-volume trace output."""
     def __init__(self,name):

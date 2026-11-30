@@ -15,7 +15,7 @@ from aiohttp import ClientTimeout
 from .mvt import decode, MAX_BYTES
 from ..cancellation import drain_owned_task
 
-from ..logutil import DetailLogger
+from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
 MAX_CACHE_BYTES=64*1024*1024
@@ -312,7 +312,7 @@ class Client:
             _DETAIL.debug('TRAFFIC HTTP 200 format=%s tile=%s bytes=%d items=%d ttl=%.1fs elapsed=%.3fs used=%d',kind,tile,len(data),len(payload),lifetime,self.clock()-started,self.used[kind])
             elapsed=self.clock()-started
             if elapsed>=1.:
-                _LOG.debug('TRAFFIC HTTP done format=%s bytes=%d network_s=%.3f total_s=%.3f',kind,len(data),received-started,elapsed)
+                run_debug(_LOG,'TRAFFIC HTTP done format=%s bytes=%d network_s=%.3f total_s=%.3f',kind,len(data),received-started,elapsed)
             limited=entry.limited(settings.get('traffic_ttl',300))
             # Fresh at receipt, pinned only by the current search. Expired
             # entries never re-enter the shared cache.

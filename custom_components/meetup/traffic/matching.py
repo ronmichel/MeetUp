@@ -695,8 +695,8 @@ class Matcher:
             shared['overlay_signature']=signature;shared['overlay']=output
         _LOG.debug('TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
         _LOG.debug('TRAFFIC geometry cache hits=%d misses=%d entries=%d estimated_bytes=%d evictions=%d transferred=%d',self.geometry_hits-geometry_hits,self.geometry_misses-geometry_misses,len(self.geometry_cache),self.geometry_cache_bytes,self.geometry_evictions-evictions,self.geometry_transferred)
-        _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
         if _LOG.isEnabledFor(logging.DEBUG):
+            _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
             logged=0;total_closed=sum(o.estimate==inf for o in obs.values())
             for (j,forward),o in obs.items():
                 if o.estimate==inf and logged<200:

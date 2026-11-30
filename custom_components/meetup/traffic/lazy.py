@@ -11,7 +11,7 @@ from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
 from .optimization import bounds_and_incumbent, stop_support, witness, known_arc
 
-from ..logutil import DetailLogger
+from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
 
@@ -161,7 +161,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
             elapsed=time.monotonic()-solve_started
             if elapsed>=2.:
-                _LOG.debug("TRAFFIC solve elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d",elapsed,nominal_elapsed,time.monotonic()-proof_started,len(costs))
+                run_debug(_LOG,"TRAFFIC solve elapsed=%.3fs nominal_s=%.3f proof_s=%.3f costs=%d",elapsed,nominal_elapsed,time.monotonic()-proof_started,len(costs))
             else:
                 _DETAIL.debug("TRAFFIC solve elapsed=%.3fs costs=%d",elapsed,len(costs))
         # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
@@ -477,7 +477,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             meta['traffic_raster_relative_unbounded_arcs']=sum(hi==inf for lo,hi in raster_intervals)
             _DETAIL.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
         _DETAIL.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
-    _LOG.debug('TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s',
+    run_debug(_LOG,'TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s',
                status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional)
     _DETAIL.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
     # Keep the immutable nominal matching model for optional GPS sensitivity.

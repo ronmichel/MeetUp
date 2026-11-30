@@ -1868,7 +1868,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     reason='Waiting for local PBF index; continuing next refresh'
                     break
                 exhausted = True
-                reason = repair_reason or ('Walking network connection unresolved within available map/search limits' if self._fixed_progress.get('walking_snap_network_pending') else
+                reason = repair_reason or ('Search area limit or unsupported geographic boundary reached; walking network connection unresolved' if self._fixed_progress.get('walking_snap_network_pending') else
                     'GPS public road network unresolved within available map/search limits' if self._fixed_progress.get('gps_snap_network_pending') else
                     'No common reachable path: closed local snap components; no connecting alternative within snap radius' if sealed else
                     ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else

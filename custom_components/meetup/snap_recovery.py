@@ -322,6 +322,16 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
         # not loaded would change the geographic snap prematurely.
         if any(c!=o and i not in isolated for i,(c,o) in enumerate(zip(choices,original))):
             return Recovery(isolated,None,original,frontier=frontier,pending=True)
+        # All open components may join beyond the loaded area. If that
+        # optimistic merge permits a geographically preferable assignment,
+        # the current alternative is not yet the final snap selection.
+        open_options=[tuple(c for c in opts if not components.closed[components.label(c)]) for opts in options]
+        if all(open_options):
+            optimistic=tuple(min(opts,key=lambda c:(c!=original[i],c[2],graph.arc(c[0])[4],c[1]))
+                             for i,opts in enumerate(open_options))
+            if choice_score(graph,points,optimistic,original,isolated)<choice_score(graph,points,choices,original,isolated):
+                unresolved={components.label(c) for opts in open_options for c in opts}
+                return Recovery(isolated,None,original,frontier=components.frontier(unresolved,candidates),pending=True)
         stable=False
         if (prove_stable and 0 not in speeds and
                 all(coverage.clearance(p)>max_snap+SAFETY_M for p in points)):

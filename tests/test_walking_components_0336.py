@@ -2,12 +2,12 @@
 import tempfile
 import time
 import unittest
+import test_tiles as fixtures
 from tile_test.snap_recovery import recover_local_snap, walking_start_recovery
 from tile_test.routing import from_osm, solve, solve_zone
 from tile_test.driving import driving_profile, walking_profile, solve_profiles, CAR_CAP_KMH
 from tile_test.search import TileCoverage, prioritized
 from test_local_snap_recovery import KEY, CENTER, COVER, xy, s, w, n, e, island
-import test_tiles as fixtures
 from test_car_profile import raw
 
 

@@ -1916,7 +1916,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     if 0<promising<batch_count:
                         batch_count=promising
                 self.log('MAP expansion trigger=%s candidates=%d batch=%d upper_s=%s lower_s=%s gap_s=%s tolerance_s=%s',
-                         'snap_repair' if failed_index is not None else 'traffic_boundary' if getattr(self,'_map_priority_result',None) is not None else 'no_route' if result is None else 'map_boundary',
+                         'gps_network_pending' if self._fixed_progress.get('gps_snap_network_pending') else 'snap_repair' if failed_index is not None else 'traffic_boundary' if getattr(self,'_map_priority_result',None) is not None else 'no_route' if result is None else 'map_boundary',
                          len(batch_keys),batch_count,(priority_result or {}).get('upper_bound_seconds'),
                          (priority_result or {}).get('lower_bound_seconds'),(priority_result or {}).get('optimality_gap_seconds'),self.tolerance_seconds())
                 added=await self.local_batch(records,batch_keys,limit,batch_count,online_limit)
@@ -2930,6 +2930,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 snap_log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
                          stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
                          self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
+                if exact is None or self._fixed_progress.get('gps_snap_network_pending'):
+                    for slot,diagnostic in self._fixed_progress.get('gps_snap_diagnostics',{}).items():
+                        self.log('GPS SNAP source=%s projected=%s public=%s excluded=%s outside_main=%s nearest_m=%s selected_m=%s open_components=%s frontier_cells=%s',
+                                 slot,diagnostic['projected'],diagnostic['public'],diagnostic['excluded'],diagnostic['outside_main'],
+                                 diagnostic['nearest_public_m'],diagnostic['selected_m'],diagnostic['open_components'],diagnostic['frontier_cells'])
                 if stage==2:
                     # A strict GPS start that already snapped in the normal radius
                     # cannot be improved by expanding it just to repair the target.

@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.38 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.39 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -257,7 +257,7 @@ SQLite way/node lookups are batched in bounded groups; adjacent requested
 cells share a single read transaction while retaining their own coverage and
 response limits. Static mixed GPS sensitivity is evaluated only on small maps
 within a separate work budget; large maps keep the nominal route without an
-expensive sensitivity run. Traffic uncertainty remains explicitly unsupported. Exact static results can be
+expensive sensitivity run. At that release, traffic uncertainty was explicitly unsupported; current strict-GPS car traffic sensitivity is described above. Exact static results can be
 reused across a mode toggle only when the graph, source positions, accuracies,
 groups and speeds still match and the final GPS snapshot was verified. The CI
 also compares a synthetic residential-grid car switch against the PR base. New timing/counter attributes distinguish graph construction,
@@ -1057,7 +1057,7 @@ Future Lazy-Path verification must not assume monotonic route costs if snap sele
   are not known. A connector without a detected intersection is still an
   approximate straight-line connector. The existing map-free co-located
   shortcut remains a local geometric estimate (`not_required_local_estimate`),
-  not a verified route. Traffic and car GPS sensitivity remain unimplemented.
+  not a verified route. Traffic and car GPS sensitivity were not implemented in that release; see the current limitations below.
 
 ## New in 0.2.9 — shared XYZ raster and per-person car mode
 
@@ -1516,7 +1516,7 @@ results can be provisional. Car routing is an estimated model, not legal navigat
 Optional traffic observations are heuristic, not a future travel-time prediction.
 Time-dependent access/speed limits, acceleration, signal delay and full via-way
 turn handling are not included. Complex/conditional turn and access rules are conservatively
-excluded rather than assumed passable. GPS sensitivity is not yet supported in mixed/car network routing.
+excluded rather than assumed passable. GPS sensitivity is supported for small static mixed/car graphs and selected strict-GPS car traffic scenarios, subject to the existing work and coverage limits. Mixed-routing-only traffic scenarios and recovered pedestrian snaps may have no estimate. GPS sensitivity is an estimate, not a certificate.
 Previous-point hysteresis is supported for static car routing but disabled during
 traffic estimation.
 

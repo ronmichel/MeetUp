@@ -321,7 +321,7 @@ def choice_score(graph, points, choices, original, isolated):
              fsum(offsets), max(offsets), signature)
 
 
-def choose_reachable(graph, points, speeds, options, original, max_snap, isolated):
+def choose_reachable(graph, points, speeds, options, original, max_snap, isolated, *, cancel=None):
     """Prefer retaining nearest snaps, then minimize connector distances.
 
     Select one snap per source, never allow a connector to become a graph
@@ -339,7 +339,7 @@ def choose_reachable(graph, points, speeds, options, original, max_snap, isolate
     anchor = speeds.index(0) if 0 in speeds else None
     active = [i for i in range(len(points)) if anchor is None or
               (i != anchor and tuple(points[i]) != tuple(points[anchor]))]
-    labels = {i: reachability_labels(view, per_source[i]) for i in active}
+    labels = {i: reachability_labels(view, per_source[i],cancel=cancel) for i in active}
     best = None
     selected = None
     seen = set()
@@ -359,7 +359,8 @@ def choose_reachable(graph, points, speeds, options, original, max_snap, isolate
         # A feasible common interior implies a common reachable endpoint:
         # a one-way arc has one permitted entry, a two-way arc joins both.
         smallest = min(labels.values(), key=len)
-        for node in smallest:
+        for iteration,node in enumerate(smallest):
+            if iteration&255==0: check_cancelled(cancel)
             if all(node in ls for ls in labels.values()):
                 consider([labels[i][node] for i in range(len(points))])
     else:
@@ -416,7 +417,7 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
                       key=lambda cs: choice_score(graph,points,cs,original,isolated))
     elif common:
         feasible = [tuple(c for c in opts if components.label(c) in common) for opts in options]
-        choices = choose_reachable(graph,points,speeds,feasible,original,max_snap,isolated)
+        choices = choose_reachable(graph,points,speeds,feasible,original,max_snap,isolated,cancel=cancel)
     if choices is not None:
         # Preserve all nearest attachments on still-open components. An
         # alternative chosen merely because their missing connection is

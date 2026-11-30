@@ -868,7 +868,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                   for a in profile.adjacency.get(node,())}
         possible.update(tuple(sorted((profile.graph.edges[j].u,profile.graph.edges[j].v)))
                         for j in source_snaps[seed])
-        for u,v in sorted(shared & possible):
+        for iteration,(u,v) in enumerate(sorted(shared & possible)):
+            if iteration&255==0: check_cancelled(cancel)
             # Cheap rejection: every source must have reached an endpoint or
             # have its own start on this segment, possibly without reaching an end.
             if not all(u in arrivals[i] or v in arrivals[i] or any(j in source_snaps[i] for j in profiles[modes[i]].meeting_segments[u,v]) for i in mobile):

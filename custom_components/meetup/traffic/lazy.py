@@ -211,7 +211,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
         started=time.monotonic()
         if obs and result is not None:
-            incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds)
+            incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds,
+                (initial,initial_bounds,tolerance) if not raster_tiles else None)
             if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
                     and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
                     and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
@@ -254,7 +255,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                     overlay=await execute(CostOverlay,profile,costs,pieces)
                     previous_overlay=overlay
                     result,bounds=await execute(partial(solve_profiles,**solve_kwargs,overlay=overlay,traffic_sources=sources))
-                    if result is None and full_snap_coverage:
+                    if result is None and full_snap_coverage and not solve_kwargs.get('optimize_car_snaps'):
+                        # Legacy nearest-snap model only. The optimized car
+                        # model already compares its legal attachments; this
+                        # retry would silently enable pedestrian multi-snaps.
                         result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},overlay=overlay,traffic_sources=sources))
                 except SnapError:
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}

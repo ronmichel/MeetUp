@@ -518,7 +518,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -701,6 +701,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 found=[c for c in found if c in snap_options[key]]
             return found
         if key in snap_options: return snap_options[key]
+        if not target and modes[i]=='walking' and walking_start_choices and i in walking_start_choices:
+            return [walking_start_choices[i]]
         hint=snap_hints.get((i,target))
         if optimized(i) and (target or start_walk[i]):
             found=car_attachment_choices(profile,points[slot],radii[slot],target=target,position_filter=position_filter,hint=hint)
@@ -944,6 +946,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['snap_domain_m']=list(radii)
         result['gps_free_snap_m']=list(free_radii)
         result['gps_snap_network_pending']=gps_network_pending
+        result['walking_snap_recovered']=bool(walking_start_choices)
         result['gps_snap_frontier_keys']=tuple(sorted(gps_frontier))
         result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]
         result['snap_candidate_counts']=candidate_counts

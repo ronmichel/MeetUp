@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from math import fsum
 
 from .routing import nearest, radius_snaps, snap
+from .graph_bounds import OpenNodeIndex
+from .cancellation import check_cancelled
 from .search import SAFETY_M, strictly_covered
 
 
@@ -21,6 +23,8 @@ class Recovery:
     original: tuple = ()
     exhausted: bool = False
     stable: bool = False  # choices invariant under consistent append-only coverage
+    frontier: tuple = ()
+    pending: bool = False
 
 
 class Components:
@@ -30,13 +34,15 @@ class Components:
     reachability test. Keeping it separate avoids declaring one-way paths
     locally isolated simply because a forward search did not find a route.
     """
-    def __init__(self, graph, coverage):
+    def __init__(self, graph, coverage, cancel=None):
         self.graph = graph
         self.coverage = coverage
         self.labels = {}
         self.closed = {}
         self.bidirectional = {}
         self.boxes = {}
+        self.cancel=cancel
+        self.open_nodes={}
 
     def inside(self, p):
         return strictly_covered(p,self.coverage.keys,self.boxes)
@@ -51,10 +57,15 @@ class Components:
         closed = True
         bidirectional = True
         pending = [root]
+        outside=[]
+        iterations=0
         while pending:
+            iterations+=1
+            if iterations&255==0: check_cancelled(self.cancel)
             u = pending.pop()
-            if closed and not self.inside(graph.nodes[u]):
+            if not self.inside(graph.nodes[u]):
                 closed = False
+                outside.append(graph.nodes[u])
             for j in graph.incidence.get(u, ()):
                 e = graph.edges[j]
                 bidirectional = bidirectional and e.forward and e.backward
@@ -62,9 +73,89 @@ class Components:
                 if v not in self.labels:
                     self.labels[v] = label
                     pending.append(v)
+        self.open_nodes[label]=tuple(outside)
         self.closed[label] = closed
         self.bidirectional[label] = bidirectional
         return label
+
+    def frontier(self,labels,candidates):
+        cells={c.key:c.key for c in candidates if c.key is not None}
+        return tuple(sorted({k for label in labels for point in self.open_nodes[label]
+                             for k in OpenNodeIndex.rank_targets(point,cells)}))
+
+
+def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,target=None,
+                           target_radius=None,shared_nodes=None,cancel=None):
+    """Geographic recovery only after failure of the normal walking route.
+
+    A pedestrian may use a small closed component when it serves the actual
+    destination. Never replace a nearest open component just because the
+    incomplete graph currently cannot route from it. A closed component
+    without any eligible destination can be excluded once the full target
+    and source snap domains are covered. This is not travel-time ranking.
+    """
+    indices=tuple(indices)
+    if not indices: return {},False,()
+    components=Components(graph,coverage,cancel)
+    try:
+        original={i:nearest(graph,points[i],max_distance=max_snap) for i in indices}
+    except ValueError:
+        return {},False,()
+    labels={i:components.label(c) for i,c in original.items()}
+    if target is not None:
+        # No target-domain certificate until every possible attachment is loaded.
+        if coverage.clearance(target)<=target_radius+SAFETY_M:
+            return {},True,components.frontier(set(labels.values()),candidates)
+        targets=radius_snaps(graph,target,target_radius,directed_endpoints=True,endpoint_edges=range(len(graph.edges)))
+        possible={components.label(c) for c in targets}
+    else:
+        possible=None
+    shared_nodes=set(shared_nodes or ())
+    def serves(label):
+        if target is not None:return label in possible
+        # Shared stops cannot appear inside a genuinely closed walking
+        # component after consistent append-only coverage of BOTH profiles.
+        return any(components.labels.get(node)==label for node in shared_nodes)
+    distinct=len(set(labels.values()))>1
+    open_labels={v for v in labels.values() if not components.closed[v]}
+    # For a fixed destination, another pedestrian's component is irrelevant.
+    # For a free meeting, all walking sources need the same weak component.
+    unresolved={label for label in open_labels if not serves(label) or (target is None and distinct)}
+    if unresolved:
+        return {},True,components.frontier(unresolved,candidates)
+    options={}
+    for i in indices:
+        label=labels[i];o=original[i]
+        if not components.closed[label] or (target is not None and serves(label)):
+            options[i]=(o,);continue
+        if coverage.clearance(points[i])<=max_snap+SAFETY_M:
+            return {},True,components.frontier(open_labels,candidates)
+        if target is None and not distinct and serves(label):
+            options[i]=(o,);continue
+        alternatives=radius_snaps(graph,points[i],max_snap,directed_endpoints=True)
+        options[i]=(o,*(c for c in alternatives if c!=o))
+        for c in options[i]:components.label(c)
+    if target is not None:
+        changed={}
+        for i,opts in options.items():
+            if serves(labels[i]):continue
+            selected=next((c for c in opts if serves(components.label(c)) and components.closed[labels[i]]),None)
+            if selected is not None and selected!=original[i]:changed[i]=selected
+        return changed,False,()
+    # A common weak component containing a shared stopping point. Prefer
+    # retaining nearest starts, then geometric connector lengths.
+    common=set.intersection(*(set(components.label(c) for c in opts) for opts in options.values()))
+    feasible=[]
+    for label in common:
+        if not serves(label):continue
+        selected={i:next(c for c in opts if components.label(c)==label) for i,opts in options.items()}
+        score=(sum(selected[i]!=original[i] for i in indices),
+               fsum(selected[i][2] for i in indices),
+               max(selected[i][2] for i in indices),tuple((i,selected[i]) for i in indices))
+        feasible.append((score,selected))
+    if not feasible:return {},False,()
+    _,selected=min(feasible)
+    return {i:c for i,c in selected.items() if c!=original[i]},False,()
 
 
 def reachability_labels(view, options):
@@ -150,7 +241,7 @@ def choose_reachable(graph, points, speeds, options, original, max_snap, isolate
     return selected
 
 
-def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stable=False):
+def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stable=False,candidates=(),cancel=None):
     """Try alternative local snaps only after the ordinary solver failed.
 
     Once a closed, disconnected component is detected, use the configured
@@ -166,13 +257,15 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
         original = tuple(nearest(graph,p,max_distance=max_snap) for p in points)
     except ValueError:
         return Recovery()
-    components = Components(graph,coverage)
+    components = Components(graph,coverage,cancel)
     labels = tuple(components.label(c) for c in original)
     if len(set(labels)) < 2:
         return Recovery()
     isolated = tuple(i for i,label in enumerate(labels) if components.closed[label])
+    open_labels={label for label in labels if not components.closed[label]}
+    frontier=components.frontier(open_labels,candidates)
     if not isolated:
-        return Recovery()
+        return Recovery(original=original,frontier=frontier,pending=True)
     options = []
     for i,p in enumerate(points):
         o = original[i]
@@ -195,6 +288,11 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
         feasible = [tuple(c for c in opts if components.label(c) in common) for opts in options]
         choices = choose_reachable(graph,points,speeds,feasible,original,max_snap,isolated)
     if choices is not None:
+        # Preserve all nearest attachments on still-open components. An
+        # alternative chosen merely because their missing connection is
+        # not loaded would change the geographic snap prematurely.
+        if any(c!=o and i not in isolated for i,(c,o) in enumerate(zip(choices,original))):
+            return Recovery(isolated,None,original,frontier=frontier,pending=True)
         stable=False
         if (prove_stable and 0 not in speeds and
                 all(coverage.clearance(p)>max_snap+SAFETY_M for p in points)):
@@ -233,4 +331,4 @@ def recover_local_snap(graph, coverage, points, speeds, max_snap, *, prove_stabl
     sealed = any(all(components.closed[label] for label in choice_labels[i])
                  and coverage.clearance(points[i]) > max_snap + SAFETY_M
                  for i in necessary)
-    return Recovery(isolated, None, original, sealed)
+    return Recovery(isolated, None, original, sealed,frontier=frontier,pending=bool(open_labels and not sealed))

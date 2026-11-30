@@ -783,7 +783,7 @@ def reverse_distances(g, target, wanted, cancel=None):
     return settled
 
 
-def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, progress=None, boundary_probe=None, cancel=None):
+def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, start_choices=None, progress=None, boundary_probe=None, cancel=None):
     """Exact finite-domain pedestrian routes to one fixed zone.
 
     Seed the reversed graph with every admissible destination attachment
@@ -812,7 +812,10 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
     for i in mobile:
         check_cancelled(cancel)
         try:
-            choices=radius_snaps(graph,points[i],max_snap,directed_endpoints=True,endpoint_edges=range(len(graph.edges))) if alternative else (nearest(graph,points[i],max_distance=max_snap),)
+            if start_choices and i in start_choices:
+                choices=(start_choices[i],)
+            else:
+                choices=radius_snaps(graph,points[i],max_snap,directed_endpoints=True,endpoint_edges=range(len(graph.edges))) if alternative else (nearest(graph,points[i],max_distance=max_snap),)
         except ValueError as exc:
             raise SnapError(i,str(exc)) from exc
         if not choices: raise SnapError(i,'No accessible walking attachment within configured radius')
@@ -873,7 +876,8 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
             'snap_m':actual,'settled':len(settled),'snap_domain_m':list(radii),
             'snap_strategy':'zone_target_optimized','zone_target_mixed':True,
             'zone_target_candidates':len(targets),'zone_target_walk_seconds':final_walk,
-            'zone_start_alternative':alternative}
+            'zone_start_alternative':bool(alternative or start_choices),
+            'walking_snap_recovered':bool(start_choices)}
 
 
 def solve_fixed(graph, points, speeds, max_snap=100, trace=True, *, progress=None, snap_choices=None, boundary_probe=None, cancel=None):

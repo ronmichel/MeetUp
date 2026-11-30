@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from itertools import accumulate
 import struct
 import zlib
+from .cancellation import check_cancelled
 
 MAX_HEADER=64*1024
 MAX_BLOB=32*1024*1024
@@ -144,7 +145,8 @@ def primitive(data,kinds=None):
                 yield {'type':'relation','id':signed(one(msg,1)),'members':members,'tags':tags(msg)}
 
 
-def stream(path,kinds=None):
+def stream(path,kinds=None,cancel=None):
+    check_cancelled(cancel)
     with open(path,'rb') as f:
         blobs=iter(blocks(f))
         kind,raw=next(blobs,(None,None))
@@ -156,5 +158,7 @@ def stream(path,kinds=None):
         ts=one(header,32)
         yield datetime.fromtimestamp(signed(ts),timezone.utc).isoformat().replace('+00:00','Z') if ts is not None else None
         for kind,raw in blobs:
+            # Filtered blocks may yield nothing; still honour unload.
+            check_cancelled(cancel)
             if kind!=b'OSMData': raise ValueError('Unexpected PBF block type')
             yield from primitive(raw,kinds)

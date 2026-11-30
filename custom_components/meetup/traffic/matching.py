@@ -9,7 +9,8 @@ import time
 from hashlib import sha256
 from struct import Struct
 from sys import getsizeof
-_LOG=logging.getLogger(__name__)
+from ..logutil import DetailLogger
+_LOG=DetailLogger(__name__)
 from dataclasses import dataclass
 from math import cos,radians, hypot,ceil,floor,inf,isfinite,asinh,tan,pi
 from ..routing import distance, interpolate
@@ -71,11 +72,15 @@ def green_rows(data):
     if size is None: return None
     blocked=[];cores=[];cache={}
     for y in range(size):
-        bad=bytearray(size//8);good=bytearray(size//8)
         row=data[y*size*4:(y+1)*size*4]
-        for x in range(size):
+        alpha=row[3::4]
+        # bytes.count runs in C; alpha < 8 is never positive or blocking evidence.
+        if alpha.count(0)==size:
+            blocked.append(0);cores.append(0);continue
+        bad=bytearray(size//8);good=bytearray(size//8)
+        for x,a in enumerate(alpha):
+            if a<8: continue
             k=4*x
-            if not row[k+3]: continue
             rgba=row[k:k+4];cls=cache.get(rgba)
             if cls is None: cls=cache[rgba]=green_colour(*rgba)
             mask=1<<(x%8)
@@ -533,7 +538,15 @@ class Matcher:
         available_tiles=vectors.keys()|rasters.keys()
         tokens={t:e.token for t,e in vectors.items()}
         previous=memo.get('vectors') if memo is not None else None
-        incremental=(not rasters and previous is not None and memo.get('matcher') is self
+        raster_tokens={t:e.token for t,e in rasters.items()}
+        # A changed raster (including a newly available halo tile) may
+        # change evidence beyond the edge's own tile. Rebuild in that case.
+        # With identical raster data and policy, additive vector coverage
+        # only affects matching edges and edges touching the new vector tiles.
+        incremental=(previous is not None and memo.get('matcher') is self
+                     and memo.get('green_only')==green_only
+                     and raster_tokens.keys()==memo.get('rasters',{}).keys()
+                     and all(memo['rasters'][t] is token for t,token in raster_tokens.items())
                      and all(tokens.get(t) is token for t,token in previous.items()))
         changed=set(tokens)-set(previous) if incremental else set(available_tiles)
         relevant=set();contributions=[]
@@ -676,14 +689,14 @@ class Matcher:
         output=(obs,pieces,{k:v for k,v in counts.items() if v},features)
         if memo is not None:
             memo.clear()
-            if not rasters:
-                memo.update(matcher=self,vectors=tokens,relevant=all_relevant,output=output,incremental_edges=len(relevant) if incremental else None)
+            memo.update(matcher=self,vectors=tokens,rasters=raster_tokens,green_only=green_only,
+                        relevant=all_relevant,output=output,incremental_edges=len(relevant) if incremental else None)
         if owner is not None:
             shared['overlay_signature']=signature;shared['overlay']=output
         _LOG.debug('TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
         _LOG.debug('TRAFFIC geometry cache hits=%d misses=%d entries=%d estimated_bytes=%d evictions=%d transferred=%d',self.geometry_hits-geometry_hits,self.geometry_misses-geometry_misses,len(self.geometry_cache),self.geometry_cache_bytes,self.geometry_evictions-evictions,self.geometry_transferred)
-        _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
         if _LOG.isEnabledFor(logging.DEBUG):
+            _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
             logged=0;total_closed=sum(o.estimate==inf for o in obs.values())
             for (j,forward),o in obs.items():
                 if o.estimate==inf and logged<200:

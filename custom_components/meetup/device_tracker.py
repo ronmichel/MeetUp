@@ -1,13 +1,15 @@
 import logging
+from .logutil import DetailLogger
 from homeassistant.components.device_tracker import TrackerEntity, SourceType
 from .entity import MeetingEntity
 
 
 _LOGGER = logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    _LOGGER.debug("PLATFORM device_tracker setup: entry=%s",entry.entry_id)
+    _DETAIL.debug("PLATFORM device_tracker setup: entry=%s",entry.entry_id)
     async_add_entities([MeetingTracker(entry.runtime_data,entry)])
 
 

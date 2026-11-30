@@ -281,9 +281,9 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(combined['person_count'],n);self.assertEqual(len(configured_trackers(combined)),n)
             self.assertEqual(combined['speed_1'],7.);self.assertNotIn(f'speed_{n+1}',combined)
             # Exercise both flow steps with schema generation isolated from HA selectors.
-            f=flow.MeetUpConfigFlow();f.hass=None
+            f=flow.MeetUpConfigFlow();f.hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[]))
             f.async_show_form=lambda **kw:kw;f.async_create_entry=lambda **kw:kw
-            o=flow.MeetUpOptionsFlow();o.hass=None;o.config_entry=types.SimpleNamespace(data=data,options={})
+            o=flow.MeetUpOptionsFlow();o.hass=f.hass;o.config_entry=types.SimpleNamespace(entry_id='self',data=data,options={})
             o.async_show_form=lambda **kw:kw;o.async_create_entry=lambda **kw:kw
             with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',side_effect=lambda v,c,*a,**kw:c),patch.object(flow,'source_schema',side_effect=lambda v,c,*a:c),patch.object(flow,'setup_schema',return_value='setup'):
                 first=await f.async_step_user();self.assertEqual(first['step_id'],'user')
@@ -298,6 +298,15 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 rejected=await o.async_step_settings({**settings_payload,'person_count':n+1});self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
                 rejected=await o.async_step_settings({**settings_payload,'speed_1':0});self.assertEqual(rejected['errors'],{'speed_1':'invalid_speed'})
                 accepted=await o.async_step_settings({**settings_payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)
+
+    def test_shared_traffic_reset_day_checked_against_effective_options(self):
+        flow,_,_=load_ui()
+        data={**settings(2),'traffic_api_key':'fixture-key','traffic_reset_day':7}
+        entry=types.SimpleNamespace(entry_id='other',data=data,options={'traffic_reset_day':9})
+        self.assertEqual(flow.validate(dict(data),entries=[entry]),{'base':'conflicting_traffic_reset_day'})
+        self.assertEqual(flow.validate({**data,'traffic_reset_day':9},entries=[entry]),{})
+        self.assertEqual(flow.validate(dict(data),entries=[entry],entry_id='other'),{})
+        self.assertEqual(flow.validate({**data,'traffic_api_key':'different'},entries=[entry]),{})
 
     async def test_fresh_install_no_migration(self):
         mod=fixtures.load_integration()
@@ -373,6 +382,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fields['expert'][0]['traffic_strategy']['translation_key'],'traffic_strategy')
                 self.assertTrue(fields['expert'][1]['collapsed'])
                 self.assertFalse(flow.schema(settings(n),n,errors={'base':'invalid_traffic'})['expert'][1]['collapsed'])
+                self.assertFalse(flow.schema(settings(n),n,errors={'base':'conflicting_traffic_reset_day'},include_sources=False)['expert'][1]['collapsed'])
 
     async def test_name_fallback_from_registry_then_entity_id(self):
         _,sensor,_=load_ui()

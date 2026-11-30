@@ -65,6 +65,29 @@ class CompactIndex(unittest.TestCase):
             self.assertNotIn(501,got)
             self.assertEqual(pbf.unpack_refs(pbf.pack_refs([123456789012,5,5,99999999999,1])),[123456789012,5,5,99999999999,1])
 
+    def test_cancelled_binary_pass_preserves_published_index(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'region.osm.pbf';fixture(path)
+            target=Path(td)/'index.sqlite'
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream):
+                pbf.build_index(path,target,'original')
+                original=target.read_bytes()
+                calls=0
+                def cancel():
+                    nonlocal calls
+                    calls+=1
+                    return calls>=4
+                with self.assertRaises(pbf.SearchSuperseded):
+                    pbf.build_index(path,target,'replacement',cancel)
+                self.assertEqual(target.read_bytes(),original)
+                self.assertEqual(list(Path(td).glob('.pbf-*.sqlite')),[])
+            # Even a pass filtering out all OSMData elements must stop.
+            event=threading.Event()
+            stream=pbf_binary.stream(path,set(),event.is_set)
+            next(stream)
+            event.set()
+            with self.assertRaises(pbf.SearchSuperseded): next(stream)
+
     def test_incomplete_way_cannot_certify_unknown_extent(self):
         a=(47.95,56.36);b=(48.2,56.6)
         box_a=tile_bbox(point_tile(a));box_b=tile_bbox(point_tile(b))
@@ -145,6 +168,34 @@ class AsyncRegression(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await asyncio.to_thread(c.pbf_provider.tile,BOX,100000,False))
                 finally:release.set();await c._pbf_task
             self.assertTrue(await c.check_pbf_version());self.assertTrue(c._pbf_ready)
+
+    async def test_unload_cooperatively_drains_pbf_builder(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path)
+            c,mod=fixtures.CoordinatorTests().make(td)
+            c.pbf_provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            c._pbf_task=None;c._pbf_ready=False;c._legacy_pbf_cleaned=False;c._pbf_version=None
+            c._mode_generation=0;c._maintenance_lock=asyncio.Lock()
+            c.config_entry=SimpleNamespace(async_create_background_task=lambda h,co,n:asyncio.create_task(co))
+            c.hass=SimpleNamespace(async_add_executor_job=lambda f,*a:asyncio.to_thread(f,*a))
+            started=threading.Event();exited=threading.Event()
+            def slow(path,target,version,cancel):
+                started.set()
+                try:
+                    for _ in range(200):
+                        if cancel(): break
+                        time.sleep(.01)
+                    pbf.check_cancelled(cancel)
+                    raise AssertionError('worker was not cancelled')
+                finally: exited.set()
+            with patch.object(pbf,'build_index',slow):
+                await c.check_pbf_version()
+                self.assertTrue(await asyncio.to_thread(started.wait,2))
+                await asyncio.wait_for(c.async_stop_sources(),3)
+                self.assertTrue(exited.is_set())
+                self.assertTrue(c._pbf_task.done())
+                self.assertFalse(c.pbf_provider.index.exists())
+                self.assertTrue(c.pbf_provider.can_prepare())
 
     async def test_network_worker_does_not_block_and_clear_generation_discards(self):
         with tempfile.TemporaryDirectory() as td:

@@ -8,7 +8,8 @@ from heapq import heappush, heappop
 from functools import cached_property
 from math import radians, degrees, sin, cos, asin, atan2, sqrt, inf, isfinite, pi
 
-_LOGGER = logging.getLogger(__name__)
+from .logutil import DetailLogger
+_LOGGER = DetailLogger(__name__)
 
 R = 6371008.8
 WALK = set('footway pedestrian path steps living_street residential service unclassified tertiary tertiary_link secondary secondary_link primary primary_link trunk trunk_link track road corridor cycleway bridleway crossing'.split())
@@ -481,7 +482,8 @@ def from_osm(raw, previous=None, incremental=False, *, cancel=None):
             old = unique.get((u, v))
             unique[u, v] = Edge(u, v, edge.length, forward or bool(old and old.forward), backward or bool(old and old.backward))
         edges = list(unique.values())
-    _LOGGER.debug("GRAPH complete: nodes=%d edges=%d one_direction=%d stats=%r rejected_highways=%r elapsed=%.3fs",len(used),len(edges),sum(e.forward != e.backward for e in edges),dict(stats),dict(rejected),time.monotonic()-started)
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        _LOGGER.debug("GRAPH complete: nodes=%d edges=%d one_direction=%d stats=%r rejected_highways=%r elapsed=%.3fs",len(used),len(edges),sum(e.forward != e.backward for e in edges),dict(stats),dict(rejected),time.monotonic()-started)
     graph=Graph({n:nodes[n] for n in used},edges)
     from .connector import ConnectorGuard
     graph.connector_guard=ConnectorGuard(raw,'walking',coords=nodes,
@@ -1100,11 +1102,14 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
     stop="heap exhausted"
     log("DIJKSTRA begin: starts=%r offsets_m=%r",starts,offsets)
     preferred_possible=preferred_node is not None
+    preferred_remaining=len(starts) if preferred_possible else 0
+    preference_extra=max(0.,preference_extra_seconds)
     def search_limit():
-        needs_preferred=preferred_possible and not all(preferred_node in di for di in ds)
+        needs_preferred=preferred_possible and preferred_remaining>0
         if needs_preferred and evaluate_preferred:
             return inf
-        return best+(max(0.,preference_extra_seconds) if needs_preferred else 0.)+1e-8
+        return best+(preference_extra if needs_preferred else 0.)+1e-8
+    limit=search_limit()
     reusable=search_memo is not None and preferred is None and snap_choices is None and not evaluate_preferred
     resumed=resume_walk(graph,g,starts,offsets,speeds,search_memo,cancel) if reusable else None
     proof_cutoff=None
@@ -1125,12 +1130,15 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
             if popped&255==0: check_cancelled(cancel)
             d,i,u=heappop(heap)
             popped+=1
-            if d>search_limit():
+            if d>limit:
                 stop="upper bound reached"
                 break
             if u in ds[i] or d!=pending[i].get(u):
                 continue
             ds[i][u]=d
+            if preferred_possible and u==preferred_node:
+                preferred_remaining-=1
+                limit=search_limit()
             counts[u]=counts.get(u,0)+1
             settled+=1
             if debug and settled%10000==0:
@@ -1143,18 +1151,20 @@ def solve(graph, points, max_snap=100, preferred=None, preference_extra_seconds=
                     point=g.nodes[u]
                     times=t
                     best_sum=total
+                    limit=search_limit()
                     improvements+=1
                     if improvements<=10 or improvements%1000==0:
                         log("DIJKSTRA common vertex: node=%s point=%r cost_s=%.3f times=%r improvements=%d",u,point,best,t,improvements)
             for v,w in adj.get(u,()):
                 nd=d+w/speeds[i]
-                if v not in ds[i] and nd<=search_limit() and nd<pending[i].get(v,inf):
+                if v not in ds[i] and nd<=limit and nd<pending[i].get(v,inf):
                     pending[i][v]=nd
                     heappush(heap,(nd,i,v))
             # With full preferred evaluation enabled the exhausted source has
             # no remaining reachable vertices; continuing to infinity is futile.
             if evaluate_preferred and preferred_possible and preferred_node not in ds[i] and len(pending[i])==len(ds[i]):
                 preferred_possible=False
+                limit=search_limit()
     if reusable:
         search_memo.clear()
         if getattr(graph,'_osm_token',None) is not None and isfinite(best) and sum(map(len,ds))<=250_000:

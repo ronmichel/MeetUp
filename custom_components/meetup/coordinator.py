@@ -5,15 +5,20 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from email.utils import parsedate_to_datetime
 from math import isfinite, ceil, floor, inf
 from functools import partial
 from threading import Event
-from .cancellation import SearchSuperseded, check_cancelled
+from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
+from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
 from .osm_sources import fallback_endpoints, query_for as osm_query_for
+from .overpass import (OSMResponseError, FetchDeferred, retry_delay, retry_after_seconds,
+                       sanitize_budget, query_for, parse_map, MAX_RETRY_AFTER, QUERY_TIMEOUT)
+from .presentation import (position_quality, plan_inputs, build_departure_plan, add_schedule,
+                           presentation_status, hide_static_traffic_result, apply_green_eta,
+                           classify_published_model, publication_data, SCHEDULE_KEYS, SCHEDULE_INTERVAL_SECONDS)
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
@@ -41,10 +46,8 @@ from .bounds import geometric_lower_seconds, gps_free_seconds
 from types import SimpleNamespace
 
 _LOGGER = logging.getLogger(__name__)
-_DETAIL_LOGGER = logging.getLogger(__name__ + ".detail")
-MAX_RETRY_AFTER = 86400
+_DETAIL_LOGGER = DetailLogger(__name__)
 BUDGET_WINDOW_SECONDS = 86400
-QUERY_TIMEOUT = 120
 HTTP_TIMEOUT = 210
 HTTP_POOL_TIMEOUT = 180
 HTTP_FALLBACK_TIMEOUT = 90
@@ -53,41 +56,9 @@ MAX_SEARCH_STEPS = 12
 LOCAL_BATCH_MAX = 8
 LOCAL_BATCH_NEAR = 4
 CONFLICT_RETRY_SECONDS = 3600
-SCHEDULE_INTERVAL_SECONDS = 300
 # On a superseded snapshot, favor a fresh nominal plan over a second long
 # sensitivity run. This affects only the optional uncertainty calculation.
 RETRY_SCENARIO_WORK = 1_000_000
-
-
-class OSMResponseError(ValueError):
-    """Safe, locally constructed response validation message."""
-
-
-class FetchDeferred(ValueError):
-    """Normal retry/budget deferral, not a network failure."""
-
-
-def retry_delay(failures):
-    return min(3600, 120 * 2 ** min(max(0, failures - 1), 5))
-
-
-def retry_after_seconds(value, now):
-    """Parse delta-seconds or an HTTP date without using local time.
-
-    RFC mail-style -0000 dates parse as naive UTC. Treat them as UTC,
-    never as the host's timezone. Invalid headers do not override backoff.
-    """
-    try:
-        delay = float(value)
-    except (TypeError, ValueError):
-        try:
-            date = parsedate_to_datetime(value)
-            if date.tzinfo is None:
-                date = date.replace(tzinfo=timezone.utc)
-            delay = date.timestamp() - now
-        except (ValueError, TypeError, OverflowError, OSError):
-            return 0.
-    return min(MAX_RETRY_AFTER, max(0., delay)) if isfinite(delay) else 0.
 
 
 def snapshot_keys(snapshot):
@@ -117,31 +88,6 @@ def physical_unreachable(indices, members):
     if any(type(i) is not int or not 0 <= i < len(members) for i in indices):
         raise ValueError('Invalid effective source index')
     return sorted(p + 1 for i in indices for p in members[i])
-
-
-def sanitize_budget(value):
-    """Recover valid rolling-budget records without trusting storage types."""
-    value = value if isinstance(value, dict) else {}
-
-    def numeric(v):
-        return type(v) in (int, float) and 0 <= v <= 2**53 and isfinite(v)
-
-    def sequence(v):
-        return v if isinstance(v, (tuple, list)) else ()
-
-    now = time.time()
-    # A future timestamp (clock correction/corruption) must not reserve
-    # rolling budget for years; retain its charge for at most the next day.
-    times = [min(t, now) for t in sequence(value.get('fetch_times')) if numeric(t)]
-    downloads = [[min(row[0], now), row[1]] for row in sequence(value.get('downloads'))
-                 if isinstance(row, (tuple, list)) and len(row) == 2
-                 and all(numeric(v) for v in row)]
-    failures = value.get('fetch_failures', 0)
-    next_fetch = value.get('next_fetch', 0.)
-    return {'endpoint': value.get('endpoint') if isinstance(value.get('endpoint'), str) else None,
-            'fetch_times': times, 'downloads': downloads,
-            'fetch_failures': failures if type(failures) is int and failures >= 0 else 0,
-            'next_fetch': next_fetch if numeric(next_fetch) else 0.}
 
 
 def cached_expansions(pool, found, area, limit):
@@ -207,366 +153,6 @@ def trim_active_tiles(previous, seeds, points, limit):
     return kept
 
 
-def query_for(b):
-    return osm_query_for(b, QUERY_TIMEOUT)
-
-
-def parse_map(payload):
-    """Validate the response without building a graph twice per download."""
-    _LOGGER.debug('OSM parse: decoding JSON (%d bytes)', len(payload))
-    try:
-        raw = json.loads(payload)
-    except (ValueError, RecursionError):
-        raise OSMResponseError('Invalid Overpass JSON') from None
-    if isinstance(raw, dict) and 'remark' in raw:
-        raise OSMResponseError('Incomplete Overpass response (server remark)')
-    try:
-        validate_raw(raw)
-    except ValueError as exc:
-        raise OSMResponseError(str(exc)) from None
-    # The query explicitly requests every referenced node. Refuse a partial
-    # response before it can overwrite a complete cached tile.
-    nodes={el['id'] for el in raw['elements'] if el['type']=='node'}
-    if any(ref not in nodes for el in raw['elements'] if el['type']=='way' for ref in el['nodes']):
-        raise OSMResponseError('Overpass response missing referenced way nodes')
-    _LOGGER.debug('OSM parse: %d elements', len(raw['elements']))
-    return raw
-
-
-
-def position_quality(accuracy):
-    """Classify the reported radii of the GPS sample used by a plan."""
-    if any(a is not None and a >= ACCURACY_LIMIT_M for a in accuracy):
-        return 'low'
-    return 'unknown' if any(a is None for a in accuracy) else 'good'
-
-
-def plan_inputs(data):
-    """Validate complete physical-person durations and speeds before planning."""
-    values, speeds = data.get('individual_seconds'), data.get('speeds_kmh')
-    if (data.get('route_available') is False
-            or data.get('status') in ('initializing', 'waiting_for_gps', 'not_available', 'no_common_path', 'search_area_exhausted', 'stationary_conflict')
-            or not isinstance(values, (list, tuple)) or len(values) < 2
-            or ('person_count' in data and len(values) != data['person_count'])
-            or not isinstance(speeds, (list, tuple)) or len(speeds) != len(values)
-            or any(type(v) not in (int, float) or not isfinite(v) or v < 0
-                   for v in (*values, *speeds))):
-        return None
-    return tuple(values), tuple(speeds), max(values)
-
-
-def build_departure_plan(data, threshold=IMMEDIATE_THRESHOLD_SECONDS):
-    """Relative advice for an immediate start of the slowest route, not a countdown."""
-    inputs = plan_inputs(data)
-    if inputs is None:
-        count = data.get('person_count', 0)
-        count = count if type(count) is int and 2 <= count <= 4 else 0
-        return {'departure_statuses': [None] * count, 'departure_delays_seconds': [None] * count}
-    values, speeds, upper = inputs
-    # A short trip needs no departure schedule, but it does not establish
-    # that the physical sources share a location. Use the same proximity
-    # classification as the stationary-anchor logic.
-    together = data.get('calculation_mode') == 'co_located' and data.get('status') == 'co_located'
-    statuses, delays = [], []
-    for value, speed in zip(values, speeds):
-        delay = max(0., upper - value)
-        if speed == 0:
-            status, delay = 'stationary', None
-        elif together:
-            status, delay = 'already_together', 0
-        elif delay <= threshold:
-            status, delay = 'leave_now', 0
-        else:
-            status, delay = 'wait', round(delay)
-        statuses.append(status)
-        delays.append(delay)
-    return {'departure_statuses': statuses, 'departure_delays_seconds': delays}
-
-
-SCHEDULE_KEYS = ('meeting_timestamp', 'departure_timestamps', 'schedule_reference_timestamp')
-
-
-def add_schedule(data, now, previous=None, *, snapshot=None):
-    """Static departure advice plus optional, throttled UTC forecasts.
-
-    Short trips never have absolute timestamps. Longer forecasts share a
-    reference for at most five minutes, renewing at the first expiry or
-    route change. Every emitted offset exceeds the immediate threshold,
-    so unchanged routes cannot trigger a sub-minute renewal.
-    """
-    out = {k:v for k,v in data.items() if k not in SCHEDULE_KEYS}
-    out.update(build_departure_plan(data))
-    inputs = plan_inputs(data)
-    if inputs is None:
-        return out
-    values, speeds, upper = inputs
-    if data.get('calculation_mode') == 'co_located' or upper <= IMMEDIATE_THRESHOLD_SECONDS:
-        return out
-    reference = now
-    previous = previous or {}
-    if (tuple(previous.get('individual_seconds') or ()) == values
-            and tuple(previous.get('speeds_kmh') or ()) == speeds
-            and previous.get('snapshot') == snapshot):
-        try:
-            candidate = datetime.fromisoformat(previous['schedule_reference_timestamp'])
-            age = (now - candidate).total_seconds()
-            # Renew the whole plan at the earliest expiry, not just the
-            # meeting time. All emitted offsets exceed the 60 s threshold.
-            earliest = min((upper-v for v, status in zip(values, out['departure_statuses'])
-                            if status == 'wait'), default=upper)
-            if (0 <= age < SCHEDULE_INTERVAL_SECONDS
-                    and candidate + timedelta(seconds=earliest) > now):
-                reference = candidate
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
-    try:
-        meeting = reference + timedelta(seconds=upper)
-        departures = [reference + timedelta(seconds=upper-v) if status == 'wait' else None
-                      for v, status in zip(values, out['departure_statuses'])]
-    except OverflowError:
-        return out
-    out['meeting_timestamp'] = meeting.isoformat()
-    out['departure_timestamps'] = [t.isoformat() if t is not None else None for t in departures]
-    out['schedule_reference_timestamp'] = reference.isoformat()
-    return out
-
-
-def presentation_status(data):
-    """Translate the model classification into the actionable HA enum state.
-
-    Keep reason text and raw model status separately. When several limitations
-    apply, the OSM blocker is the first actionable one, except a traffic
-    configuration/authentication failure (which cannot be fixed by map work).
-    """
-    status = data.get('status')
-    reason = data.get('reason') or ''
-    traffic = data.get('traffic_reason')
-    enabled = any(data.get('traffic_enabled') or ())
-    if data.get('mode_change_pending'):
-        return status
-    # A local proximity result requires no road/traffic queries.
-    traffic_relevant = enabled and status not in ('co_located', 'stationary_conflict', 'waiting_for_gps')
-    if traffic_relevant:
-        if traffic == 'no_api_key': return 'traffic_api_key_missing'
-        if traffic in ('auth_disabled', 'http_401', 'http_403'): return 'traffic_auth_failed'
-    if status not in ('provisional', 'not_available', 'no_common_path'):
-        return status
-    # A completed failure is not merely the cooldown it caused.
-    if reason.startswith(('OSM download failed', 'Cannot read persistent Overpass budget', 'Cannot persist tile')):
-        return 'osm_download_failed'
-    if status != 'provisional' and not data.get('search_pending') and not traffic_relevant:
-        return status
-    if data.get('search_pending') or status == 'provisional':
-        if reason.startswith(('Daily Overpass request', 'Daily Overpass download', 'Overpass cooldown',
-                              'Waiting for mandatory start tiles', 'Waiting for next permitted tile download',
-                              'Waiting for Overpass tile download', 'Waiting for local PBF index',
-                              'Waiting for tile maintenance')):
-            block = data.get('overpass_block_reason')
-            if reason.startswith('Waiting for local PBF index'):
-                return 'waiting_for_osm_tiles'
-            if reason.startswith('Waiting for Overpass tile download') and data.get('overpass_download_pending'):
-                return 'waiting_for_osm_tiles'
-            budget_status = {'request_budget': 'waiting_for_request_budget',
-                             'download_budget': 'waiting_for_download_budget',
-                             'cooldown': 'waiting_for_overpass'}.get(block)
-            if budget_status: return budget_status
-            if reason.startswith('Waiting for tile maintenance'): return 'waiting_for_tile_maintenance'
-            return 'waiting_for_osm_tiles'
-        if reason.startswith('GPS changed during'): return 'gps_changed_recalculating'
-        if reason.startswith('Local search step limit'): return 'osm_search_step_limit'
-    if status == 'provisional':
-        if data.get('tile_conflicts') or data.get('tile_missing_refs') or data.get('tile_car_conflicts') or data.get('tile_car_missing_refs') or reason.startswith('OSM tile versions conflict'):
-            return 'osm_data_conflict'
-        if reason.startswith('Search area limit'):
-            return 'search_area_exhausted'
-        if data.get('map_cache_expired') or reason.startswith('Map cache expired'): return 'osm_cache_expired'
-        if data.get('snap_failed_sources') or reason.startswith('Nearest snap disconnected'): return 'snap_unresolved'
-    if traffic_relevant:
-        if traffic == 'snapshot_expired': return 'waiting_for_traffic_refresh'
-        if traffic == 'osm_first': return 'waiting_for_osm_tiles'
-        if traffic == 'budget_exhausted': return 'waiting_for_traffic_budget'
-        if traffic in ('backoff', 'http_429'): return 'waiting_for_traffic_retry'
-        if traffic in ('refresh_limit', 'time_limit'): return 'waiting_for_traffic_limit'
-        if traffic == 'cache_only': return 'waiting_for_traffic_cache'
-        if traffic == 'cache_not_permitted': return 'traffic_cache_not_permitted'
-        if traffic == 'ledger_error': return 'traffic_budget_error'
-        if traffic == 'traffic_no_route': return 'traffic_route_unavailable'
-        if traffic in ('fetch_error', 'expired') or (isinstance(traffic,str) and traffic.startswith('http_')):
-            return 'traffic_download_failed'
-        if traffic == 'unobserved_or_ambiguous_path': return 'traffic_matching_incomplete'
-        if traffic == 'optimality_unproven': return 'traffic_optimality_unproven'
-        if data.get('traffic_result_hidden'): return 'waiting_for_traffic'
-        if data.get('traffic_path_model_complete') and not data.get('traffic_joint_model_within_tolerance'):
-            return 'traffic_optimality_unproven'
-        if status == 'provisional':
-            if data.get('traffic_joint_model_within_tolerance'): return 'traffic_model_within_tolerance'
-            if data.get('traffic_status') in ('vector_model', 'green_interval_model', 'partial'): return 'traffic_model_estimate'
-    if status == 'provisional':
-        if data.get('search_pending') or reason.startswith('Search region needs expansion'): return 'osm_search_incomplete'
-        return 'optimization_not_certified'
-    return status
-
-
-def hide_static_traffic_result(out):
-    """Never expose an OSM-only ETA as an answer to a traffic-enabled request.
-
-    A fully evaluated unmonitored path is valid model fallback even while
-    alternatives remain unproven. Otherwise partial coverage needs at least
-    one relevant observation. Keep hidden results internal for retry logic.
-    """
-    if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode') == 'co_located' or not out.get('route_available'):
-        return
-    states = out.get('traffic_path_states') or {}
-    if out.get('traffic_status') in ('vector_model','green_interval_model') or (out.get('traffic_status') == 'partial' and (out.get('traffic_path_model_complete') or any(states.get(k,0)>0 for k in ('vector','vector_fallback','partial_vector','raster_green','raster_estimate')))):
-        return
-    out['traffic_result_hidden'] = True
-    out['route_available'] = False
-    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds'):
-        out.pop(key,None)
-    for key in ('travel_seconds','minutes','individual_seconds','individual_minutes','individual_m','distance_m',
-                'latitude','longitude','meeting_accuracy_m','optimal_latitude','optimal_longitude','optimal_distance_m',
-                'optimal_travel_seconds','time_uncertainty_seconds','optimal_time_uncertainty_seconds',
-                'sampled_earliest_seconds','sampled_latest_seconds','local_earliest_seconds','local_latest_seconds',
-                'lower_bound_seconds','upper_bound_seconds','lower_bound_minutes','upper_bound_minutes','optimality_gap_seconds',
-                'departure_statuses','departure_delays_seconds',*SCHEDULE_KEYS):
-        out.pop(key,None)
-
-
-def apply_green_eta(data, result, groups, *, expanded=False):
-    """Display the nominal ETA without changing the feasible upper witness.
-
-    Keep individual times in the same source order as the caller. Bounds
-    are always expressed in seconds; publication rounds them outward.
-    """
-    nominal=list(result['traffic_green_nominal_individual_seconds'])
-    pessimistic=list(result['traffic_green_upper_individual_seconds'])
-    eta=max(nominal);upper=max(pessimistic)
-    lower=min(eta,data.get('lower_bound_seconds',eta))
-    data.update(individual_seconds=groups.expand(nominal) if expanded else nominal,
-                travel_seconds=eta,minutes=round(eta/60,2),optimal_travel_seconds=eta,
-                lower_bound_seconds=lower,upper_bound_seconds=upper,
-                optimality_gap_seconds=max(0.,upper-lower),
-                traffic_green_nominal_individual_seconds=groups.expand(nominal),
-                traffic_green_upper_individual_seconds=groups.expand(pessimistic))
-
-
-def classify_published_model(out):
-    """Classify the optimization proof, independently of live-data certainty.
-
-    Internal traffic results stay provisional for retry and memo decisions.
-    Only a visible, current joint certificate may promote the HA result.
-    """
-    if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode')=='co_located':
-        visible=bool(out.get('route_available'))
-        if visible and out.get('status') in ('optimal_model','within_tolerance'):
-            out.update(estimate=False,model_status=out['status'])
-        elif visible and (out.get('model_status')=='provisional' or out.get('status')=='provisional'):
-            out.update(estimate=True,model_status='estimate',within_tolerance=False)
-            if out.get('status') in ('optimization_not_certified','provisional'):
-                out['status']='estimate'
-        else:
-            out['estimate']=False
-        return
-    visible=bool(out.get('route_available'))
-    lower=out.get('traffic_joint_lower_seconds');upper=out.get('traffic_incumbent_seconds')
-    tolerance=out.get('optimization_tolerance_seconds')
-    valid_bounds=all(type(v) in (int,float) and isfinite(v) and v>=0 for v in (lower,upper,tolerance))
-    certified=bool(visible and out.get('traffic_model_within_tolerance')
-                   and out.get('traffic_joint_model_within_tolerance') and valid_bounds
-                   and lower<=upper+1e-8 and upper-lower<=tolerance+1e-8
-                   and not any(out.get(k) for k in ('traffic_snap_relaxed','traffic_static_map_pending',
-                       'traffic_snapshot_expired','traffic_result_hidden','gps_snapshot_superseded','snap_recovery_uncertain',
-                       'mode_change_pending','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
-                   and out.get('traffic_reason') not in ('osm_first','snapshot_expired','expired','no_api_key','auth_disabled','http_401','http_403'))
-    out['traffic_model_within_tolerance']=certified
-    out['within_tolerance']=certified
-    out['estimate']=out['traffic_estimated']=visible and not certified
-    out['traffic_live_estimate']=visible
-    if certified:
-        gap=max(0.,upper-lower)
-        classification='optimal_model' if gap<=1e-8 else 'within_tolerance'
-        out.update(status=classification,model_status=classification,
-                   lower_bound_seconds=lower,upper_bound_seconds=upper,optimality_gap_seconds=gap,
-                   traffic_model_gap_seconds=gap,boundary_checked=True,
-                   bound_scope='traffic_snapshot_joint_model')
-        if not out.get('map_cache_expired'):
-            out['reason']='Traffic snapshot model certified; live travel times may differ'
-    elif visible:
-        out['model_status']='estimate'
-        if out.get('status') in ('traffic_model_estimate','traffic_model_within_tolerance',
-                                  'traffic_optimality_unproven','optimization_not_certified','provisional',
-                                  'within_tolerance','optimal_model'):
-            out['status']='estimate'
-
-
-def publication_data(data):
-    """Round display-only diagnostics, leaving decisions and schedule raw.
-
-    Bounds are rounded outward to preserve their meaning. Schedule timestamps
-    have already been computed from raw durations. Never publish infinite costs.
-    """
-    out = dict(data)
-    out.pop('traffic_snap_edges',None)
-    out.pop('traffic_snap_positions',None)
-    out.pop('route_paths',None)  # internal path witness, never HA history/diagnostics
-    out['route_available'] = data.get('individual_seconds') is not None
-    hide_static_traffic_result(out)
-    displayed = presentation_status(out)
-    if displayed != out.get('status'):
-        out['model_status'] = out.get('status')
-        out['status'] = displayed
-    classify_published_model(out)
-    # Minute bounds must use the same raw certificate as the seconds bounds.
-    raw_bounds={key:out.get(key) for key in ('lower_bound_seconds','upper_bound_seconds')}
-    for key in ('lower_bound_seconds','upper_bound_seconds','optimality_gap_seconds',
-                'boundary_escape_lower_seconds','boundary_geometric_lower_seconds','boundary_graph_lower_seconds','search_next_lower_seconds','search_next_relevant_lower_seconds','traffic_lower_seconds','traffic_local_lower_seconds','traffic_model_gap_seconds','traffic_joint_lower_seconds','traffic_incumbent_seconds','traffic_local_gap_seconds','traffic_green_upper_seconds','traffic_optimistic_boundary_seconds','traffic_rematch_lower_seconds','traffic_outside_lower_seconds'):
-        value = out.get(key)
-        if value is None:
-            continue
-        if not isfinite(value):
-            out[key] = None
-        elif key in ('lower_bound_seconds','boundary_escape_lower_seconds','boundary_geometric_lower_seconds','boundary_graph_lower_seconds','search_next_lower_seconds','search_next_relevant_lower_seconds','traffic_lower_seconds','traffic_local_lower_seconds','traffic_joint_lower_seconds','traffic_optimistic_boundary_seconds','traffic_rematch_lower_seconds','traffic_outside_lower_seconds'):
-            out[key] = max(0., floor((value+1e-9)*1000)/1000)
-        else:
-            # Match the solver's 1e-8 s comparison tolerance for the gap.
-            epsilon = 1e-8 if key == 'optimality_gap_seconds' else 1e-9
-            out[key] = max(0., ceil((value-epsilon)*1000)/1000)
-    # Derive the minute display directly from raw seconds, not from the
-    # already rounded seconds or the nearest-rounded minute fields.
-    # The published minute interval must remain conservative as well.
-    for key, seconds_key, rounding in (
-        ('lower_bound_minutes', 'lower_bound_seconds', floor),
-        ('upper_bound_minutes', 'upper_bound_seconds', ceil),
-    ):
-        if seconds_key in out:
-            seconds = raw_bounds[seconds_key]
-            if seconds is None or not isfinite(seconds):
-                out[key] = None
-            else:
-                epsilon = 1e-9 if rounding is floor else -1e-9
-                out[key] = max(0., rounding((seconds + epsilon) / 60 * 10000) / 10000)
-    for key in ('travel_seconds', 'optimal_travel_seconds'):
-        if key in out and out[key] is not None:
-            out[key] = round(out[key], 3)
-    for key in ('individual_seconds','traffic_green_nominal_individual_seconds','traffic_green_upper_individual_seconds'):
-        if out.get(key) is not None:
-            # Upper interval endpoints remain conservative after rounding.
-            out[key] = [(max(0.,ceil((t-1e-9)*1000)/1000) if key=='traffic_green_upper_individual_seconds' else round(t,3))
-                        if t is not None and isfinite(t) else None for t in out[key]]
-    if out.get('boundary_graph_source_lower_seconds') is not None:
-        out['boundary_graph_source_lower_seconds'] = [max(0., floor((v+1e-9)*1000)/1000) if isfinite(v) else None
-                                                       for v in out['boundary_graph_source_lower_seconds']]
-    if 'fixed_individual_lower_seconds' in out:
-        out['fixed_individual_lower_seconds'] = [max(0., floor((t+1e-9)*1000)/1000) for t in out['fixed_individual_lower_seconds']]
-    for key in ('distance_m', 'optimal_distance_m', 'max_pair_distance_m'):
-        if out.get(key) is not None:
-            out[key] = round(out[key], 2)
-    for key in ('individual_m', 'snap_m', 'snap_clearance_m', 'snap_original_m'):
-        if out.get(key) is not None:
-            out[key] = [round(v, 2) if v is not None and isfinite(v) else None for v in out[key]]
-    return out
-
-
 class MeetingCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
         self.settings = entry_settings(entry.data, entry.options)
@@ -597,6 +183,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Keep the existing index location/hash, including symlink aliases.
         self._pbf_provider_pending=bool(self.settings.get('pbf_path',''))
         self._pbf_task=None
+        self._pbf_cancel=None
         self._pbf_ready=False
         self._legacy_pbf_cleaned=False
         self._http_task=None
@@ -642,7 +229,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._quiet_gps_read = False
         self.run_number = 0
         self.entry_tag = entry.entry_id
-        self.log('INIT coordinator ready version=%s; trackers=%r settings=%r', VERSION, self.trackers, {k:v for k,v in self.settings.items() if k not in ('endpoint','traffic_api_key','pbf_path','pbf_index_dir','overpass_fallbacks')})
+        self.log('INIT version=%s sources=%d',VERSION,len(self.trackers))
 
     def _init_modes(self):
         """Initialize controls before the platforms restore their HA states."""
@@ -670,17 +257,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_generation_snapshot = None
 
     def log(self, message, *args):
-        _LOGGER.debug('[%s run=%04d] ' + message, self.entry_tag, self.run_number, *args)
+        if not _LOGGER.isEnabledFor(logging.DEBUG): return
+        tag=getattr(self,'entry_tag','meetup')
+        context=RUN_CONTEXT.get()
+        run=context[1] if context is not None and context[0]==tag else self.run_number
+        _LOGGER.debug('[%s run=%04d] ' + message,tag,run,*args)
 
     def detail(self, message, *args):
         if _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
-            _DETAIL_LOGGER.debug('[%s run=%04d] ' + message, self.entry_tag, self.run_number, *args)
+            _DETAIL_LOGGER.debug(message, *args)
 
     @callback
     def start(self):
         self._sources_stopped=False
         self._mode_started = True
-        self.log('EVENT registering state listeners: %r', self.trackers)
+        self.detail('EVENT registering state listeners: %r', self.trackers)
         self._bind_sources()
         return self.stop_sources
 
@@ -697,6 +288,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if cancel is not None: cancel.set()
         self._http_generation=getattr(self,'_http_generation',0)+1
         self._shutdown_tasks=[]
+        # Cancelling an asyncio wrapper alone does not stop its executor.
+        # Signal the worker and drain it on unload, without cancelling it.
+        pbf_cancel=getattr(self,'_pbf_cancel',None)
+        if pbf_cancel is not None: pbf_cancel.set()
+        pbf_task=getattr(self,'_pbf_task',None)
+        if pbf_task is not None and not pbf_task.done():
+            self._shutdown_tasks.append(pbf_task)
         for name in ('_mode_refresh_task','_http_task','_prepared_task'):
             task=getattr(self,name,None)
             if task is not None and not task.done():
@@ -742,6 +340,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_changed()
         return True
 
+    def _reset_position_caches(self):
+        """Invalidate graph/position dependent hints and pinned traffic models."""
+        self._car_snap_history=None
+        self._gps_traffic_sensitivity=None
+
     def apply_source_settings(self):
         """Called under the maintenance lock, before taking a new snapshot."""
         pending=getattr(self,'_pending_source_settings',None)
@@ -759,7 +362,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_result=None
         self._mode_result_memo={}
         self._mode_snapshots={}
-        self._car_snap_history=None
+        self._reset_position_caches()
         self._walking_search_memo={}
         self._local_recovery_memo=None
         self._routing_context=None
@@ -863,7 +466,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and previous.get('speeds_kmh') == list(speeds)
                         and accuracies == self.last_accuracy
                         and self.source_positions_unchanged(points,self.last_points)):
-                    self.log('EVENT small movement; periodic refresh still checks age and maintenance')
+                    self.detail('EVENT small movement; periodic refresh still checks age and maintenance')
                     return
             except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
                 pass
@@ -880,7 +483,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.config_entry.async_create_background_task(
                     self.hass, self.refresh_gps_ready(), 'GPS sources ready')
                 return
-        self.log('EVENT %s; requesting refresh', event.data.get('entity_id'))
+        self.detail('EVENT %s; requesting refresh', event.data.get('entity_id'))
         self.detail('EVENT old=%r new=%r', before, after)
         self.config_entry.async_create_background_task(self.hass, self.async_request_refresh(), 'tracker changed')
 
@@ -1000,7 +603,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             except OSError:
                 _LOGGER.warning('Could not persist repaired download budget', exc_info=True)
         self.bookkeeping_loaded = True
-        self.log('CACHE budget loaded: %d request records, %d download records',
+        self.detail('CACHE budget loaded: %d request records, %d download records',
                  len(self.fetch_times), len(self.downloads))
 
     async def local_working_set(self, keys, points):
@@ -1048,14 +651,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return kept
         return set(keys)
 
+    @logged_phase("cache_load")
     async def load_cache(self, points=None):
         if self.loaded:
-            self.log('CACHE disk load skipped: already attempted; in-memory cache=%s graph=%s', self.cache is not None, self.graph is not None)
+            self.detail('CACHE disk load skipped: already attempted; in-memory cache=%s graph=%s', self.cache is not None, self.graph is not None)
             return
         self.loaded = True
         try:
             await self.load_bookkeeping()
-            self.log('CACHE reading active tile index')
+            self.detail('CACHE reading active tile index')
             cached = await self.store.async_load()
             if not isinstance(cached, dict):
                 return
@@ -1118,6 +722,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         key=sha256(str(canonical).encode()).hexdigest()[:24]
         return PBFProvider(source,cache_dir/key/'pbf-index-v2.sqlite')
 
+    @logged_phase("pbf_check")
     async def check_pbf_version(self):
         if getattr(self,'_pbf_provider_pending',False):
             self.pbf_provider=await self.hass.async_add_executor_job(self.make_pbf_provider)
@@ -1129,7 +734,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not version:
             changed=getattr(self,'_pbf_ready',False)
             self._pbf_ready=False
-            if changed: self._mode_snapshots={}
+            if changed:
+                self._mode_snapshots={}
+                self._reset_position_caches()
             return changed  # previous complete tiles remain usable
         changed=version!=getattr(self,'_pbf_version',None)
         self._pbf_version=version
@@ -1142,7 +749,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if ready and provider.status in ('available','not_checked','building_index','source_changed'):
                 provider.status='ready'
             task=self._pbf_task
-            if not ready and (task is None or task.done()) and provider.can_prepare():
+            if not ready and (task is None or task.done()) and provider.can_prepare() and not getattr(self,'_sources_stopped',False):
+                self._pbf_cancel=Event()
                 self._pbf_task=self.config_entry.async_create_background_task(
                     self.hass,self._prepare_pbf_index(),'Build compact OSM index')
         obsolete={k for k,r in self.active_records.items() if self.obsolete_pbf(r)}
@@ -1157,7 +765,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._local_recovery_memo=None
             self.last_points=self.last_result=None
             self.conflict_attempts={}
-        if changed: self._mode_snapshots={}
+        if changed or obsolete:
+            self._mode_snapshots={}
+            self._reset_position_caches()
         return changed or bool(obsolete)
 
     def _remove_legacy_pbf_index(self):
@@ -1168,7 +778,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
             _LOGGER.warning('Unable to remove obsolete PBF index');return False
 
     async def _prepare_pbf_index(self):
-        await self.hass.async_add_executor_job(self.pbf_provider.prepare)
+        cancel=self._pbf_cancel
+        worker=asyncio.ensure_future(self.hass.async_add_executor_job(self.pbf_provider.prepare,cancel.is_set))
+        if await drain_owned_task(worker,cancel.set):
+            raise asyncio.CancelledError
 
     def obsolete_pbf(self,record):
         version=getattr(self,'_pbf_version',None)
@@ -1249,6 +862,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         task=getattr(self,'_http_task',None)
         return task is not None and not task.done()
 
+    @logged_phase("tile_request")
     async def download_tile(self,b):
         self._cached_tile_return=None
         completed=self.reap_http_task()
@@ -1278,7 +892,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         raise FetchDeferred('Local PBF changed during refresh; retry next refresh')
                     new_stamp=stamp(record['raw'])[0]
                     if old_stamp is None or (new_stamp is not None and new_stamp>=old_stamp):
-                        self.log('TILE generated from local PBF')
+                        self.detail('TILE generated from local PBF')
                         self.recent_http_errors().pop(key,None)
                         return record
                     prefer_old=True
@@ -1415,14 +1029,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
         max_requests=self.settings.get('daily_requests',DEFAULTS['daily_requests'])
         _, remaining = self.budget_remaining(now)
         max_response=self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB
-        self.log('FETCH budget: requests=%d/%d remaining_bytes=%d cooldown_remaining=%.1fs', len(self.fetch_times), max_requests, remaining, max(0., self.next_fetch-now))
+        self.detail('FETCH budget: requests=%d/%d remaining_bytes=%d cooldown_remaining=%.1fs', len(self.fetch_times), max_requests, remaining, max(0., self.next_fetch-now))
         blocked = self.http_blockers(now)
         if blocked:
             reason = max(blocked, key=blocked.get)
             raise FetchDeferred({'request_budget': 'Daily Overpass request budget reached',
                                  'download_budget': 'Daily Overpass download budget reached',
                                  'cooldown': 'Overpass cooldown active'}[reason])
-        self.log('FETCH prepare: bbox=%r area=%.3f km² limit=%s km²', b, area, self.settings['max_area'])
+        self.detail('FETCH prepare: bbox=%r area=%.3f km² limit=%s km²', b, area, self.settings['max_area'])
         self.fetch_times.append(now)
         # The worker itself owns the in-flight reservation. next_fetch is
         # only a real retry/cooldown deadline, never an HTTP timeout marker.
@@ -1430,13 +1044,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
         resp=None
         body=bytearray()
         started = time.monotonic()
+        stage='connect';host=None
         query = osm_query_for(b, timeout=max(1,min(QUERY_TIMEOUT,int(timeout)-5)))
         try:
             # Do not dump endpoint query parameters or response headers containing secrets.
             url = urlsplit(endpoint)
-            self.log('FETCH HTTP POST host=%s timeout=%ss query=%s', url.hostname, timeout, query)
+            host=url.hostname
+            self.log('OSM HTTP begin host=%s timeout_s=%s',host,timeout)
             async with self.session.post(endpoint, data={'data':query}, headers={'User-Agent':f'HomeAssistant-MeetUp/{VERSION} (personal travel-time routing)'}, timeout=ClientTimeout(total=timeout, connect=min(30 if persist else 15,timeout)), allow_redirects=False) as resp:
-                self.log('FETCH HTTP response: status=%s elapsed=%.3fs', resp.status, time.monotonic()-started)
+                header_at=time.monotonic()
+                stage='body'
+                next_progress=header_at+15.
                 if resp.headers.get('Retry-After'):
                     retry_after = retry_after_seconds(resp.headers['Retry-After'], time.time())
                 if resp.status != 200:
@@ -1447,26 +1065,29 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 async for chunk in resp.content.iter_chunked(65536):
                     body.extend(chunk)
                     chunks += 1
-                    if chunks == 1 or chunks % 16 == 0:
-                        self.log('FETCH receiving: chunks=%d bytes=%d elapsed=%.3fs', chunks, len(body), time.monotonic()-started)
+                    if time.monotonic()>=next_progress:
+                        self.log('OSM HTTP receiving host=%s bytes=%d elapsed=%.1fs',host,len(body),time.monotonic()-started)
+                        next_progress=time.monotonic()+15.
                     if len(body)>max_response:
                         raise OSMResponseError('Map download exceeds per-response decoded size limit')
                     if getattr(resp.content,'total_raw_bytes',len(body))>remaining:
                         raise OSMResponseError('Map download exceeds remaining daily network budget')
-            self.log('FETCH complete: chunks=%d bytes=%d elapsed=%.3fs; parsing in executor', chunks, len(body), time.monotonic()-started)
+            body_at=time.monotonic()
+            stage='parse'
             raw = await self.hass.async_add_executor_job(parse_map, body)
-            self.log('FETCH parse complete: elements=%d elapsed=%.3fs', len(raw['elements']), time.monotonic()-started)
+            self.log('OSM HTTP done host=%s status=200 bytes=%d elements=%d headers_s=%.3f body_s=%.3f parse_s=%.3f total_s=%.3f',
+                     host,len(body),len(raw['elements']),header_at-started,body_at-header_at,time.monotonic()-body_at,time.monotonic()-started)
         except asyncio.CancelledError:
             # Reload/shutdown is not a server failure. Keep a server-supplied
             # Retry-After if already received, otherwise just the normal gap.
             self.next_fetch = time.time() + max(15, retry_after)
             raise
         except (ClientError, asyncio.TimeoutError, ValueError) as exc:
-            self.log('FETCH failed after %.3fs; type=%s', time.monotonic()-started, type(exc).__name__)
             self.fetch_failures += 1
             delay = max(retry_delay(self.fetch_failures), retry_after)
             self.next_fetch = time.time()+delay
-            self.log('FETCH BACKOFF: failures=%d next_retry_in=%.1fs', self.fetch_failures, delay)
+            self.log('OSM HTTP failed host=%s stage=%s status=%s error=%s elapsed=%.3fs retry_s=%.1f failures=%d',
+                     host,stage,getattr(resp,'status',None),type(exc).__name__,time.monotonic()-started,delay,self.fetch_failures)
             # aiohttp exceptions may contain the full request URL including
             # private endpoint query parameters. Never propagate their text.
             detail = str(exc) if isinstance(exc, OSMResponseError) else type(exc).__name__
@@ -1482,7 +1103,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if persist:
                 try:
                     await self.budget_store.async_save({'fetch_times':self.fetch_times, 'downloads':self.downloads, 'endpoint':self.settings['endpoint'], 'next_fetch':self.next_fetch, 'fetch_failures':self.fetch_failures})
-                    self.log('FETCH budget persisted: %d requests, %d bytes', len(self.fetch_times), sum(x[1] for x in self.downloads))
+                    self.detail('FETCH budget persisted: %d requests, %d bytes', len(self.fetch_times), sum(x[1] for x in self.downloads))
                 except OSError:
                     _LOGGER.warning('Unable to persist Overpass budget', exc_info=True)
         return {'bbox':list(b),'timestamp':time.time(),'raw':raw,'source':'overpass'}
@@ -1538,12 +1159,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     and (car_only or getattr(graph,'_osm_parent_token',None) is getattr(previous['walking'].graph,'_osm_token',object())))
         index=(OpenNodeIndex.extend(combined,coverage,previous_index,tuple(p.graph for p in previous.values()))
                if can_extend else OpenNodeIndex.build(combined,coverage))
-        _LOGGER.debug('PROFILES build elapsed=%.3fs open_index=%.3fs car_edges=%d incremental=%s car_only=%s',
+        _DETAIL_LOGGER.debug('PROFILES build elapsed=%.3fs open_index=%.3fs car_edges=%d incremental=%s car_only=%s',
                       built-started,time.monotonic()-built,len(profiles['car'].graph.edges),
                       getattr(profiles['car'],'_incremental',False),car_only)
         check_cancelled(cancel)
         return profiles,index
 
+    @logged_phase("graph_activation")
     async def activate(self, records):
         """Build an exact sparse-union graph, never a fictitious rectangle."""
         cancel=self.search_cancel_probe()
@@ -1610,7 +1232,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 for profile in profiles.values(): nodes.update(profile.graph.nodes)
                 index=await self.hass.async_add_executor_job(OpenNodeIndex.build,SimpleNamespace(nodes=nodes),coverage)
                 profiles_cache=(graph,profiles,index)
-            self.log('GRAPH prepared disk snapshot restored kind=%s',desired)
+            self.detail('GRAPH prepared disk snapshot restored kind=%s',desired)
         else:
             graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental,cancel=cancel))
             walked=time.monotonic()
@@ -1624,7 +1246,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             perf['graph_build_seconds']+=time.monotonic()-started
             perf['walking_incremental_builds']+=int(hasattr(graph,'_osm_parent_token'))
             perf['car_incremental_builds']+=int(bool(profiles_cache and getattr(profiles_cache[1]['car'],'_incremental',False)))
-        self.log('GRAPH activation merge=%.3fs walking=%.3fs profiles=%.3fs',merged-started,walked-merged,time.monotonic()-walked)
+        graph_elapsed=time.monotonic()-started
+        profiles_elapsed=time.monotonic()-walked
         check_cancelled(cancel)
         # Commit only after all required operations succeeded.
         # TileDisk owns durable raw data. The active snapshot only needs
@@ -1639,8 +1262,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._profiles_cache = profiles_cache
         self.active_records, self._coverage = dict(records), coverage
         self.protect_active_tiles()
-        self.log('TILE MERGE sparse keys=%r area_km2=%.3f nodes=%d edges=%d conflicts=%d',
-                 sorted(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'])
+        self.log('GRAPH ready tiles=%d area_km2=%.3f nodes=%d edges=%d conflicts=%d elapsed=%.3fs merge_s=%.3f walking_s=%.3f profiles_s=%.3f',
+                 len(records), coverage.area, len(graph.nodes), len(graph.edges), cache['tile_conflicts'],
+                 graph_elapsed,merged-started,walked-merged,profiles_elapsed)
         self.log_source_age()
 
     def static_mode_key(self,points,accuracy,groups):
@@ -1696,7 +1320,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     sum(len(r['raw']['elements']) for r in records.values()))
         while snapshots:
             edges,elements=footprint()
-            if len(snapshots)<=2 and edges<=500_000 and elements<=650_000: break
+            max_snapshots=1 if len(self.graph.edges)>150_000 or edges>150_000 else 2
+            if len(snapshots)<=max_snapshots and edges<=500_000 and elements<=650_000: break
             snapshots.pop(next(iter(snapshots)))
 
     def restore_mode_snapshot(self,key):
@@ -1739,6 +1364,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         windows[mode]=frozenset(keys)
         while len(windows)>12: windows.pop(next(iter(windows)))
 
+    @logged_phase("active_map_save")
     async def save_active(self):
         """Persist the index only when its last successful contents change."""
         if not self.cache or not self.cache.get('tile_keys'):
@@ -1757,6 +1383,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._saved_active_index = index
             self._saved_mode_windows=dict(windows)
 
+    @logged_phase("map_search")
     async def search_tiles(self, points, *, members=None):
         # A single map/traffic scheduler owns the refresh. The traffic loop
         # yields before each network batch if the map can still improve.
@@ -1776,6 +1403,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if generation is not None and generation!=getattr(self,'_mode_generation',0):
             raise FetchDeferred('Travel mode changed; recalculating')
 
+    @logged_phase("local_tiles")
     async def local_batch(self, records, keys, limit, count, online_limit=None):
         """Fill an ordered, bounded set of cells from disk/PBF only.
 
@@ -2000,13 +1628,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 keys=set(warm)|seeds
             self._local_window_anchor=tuple(points)
             self._local_window_peak_span=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
-            self.log('TILE mode window hint cells=%d',len(warm))
+            self.detail('TILE mode window hint cells=%d',len(warm))
         elif local_ready:
             keys=await self.local_working_set(keys,points)
         if TileCoverage(frozenset(keys)).area > limit + 1e-8:
             keys = trim_active_tiles(keys, seeds, points, limit)
         records = await self.read_tiles(keys)
-        self.log('TILE SEARCH seeds=%r initial=%r cached=%r area_limit=%.3f local_ready=%s modes=%r', sorted(seeds), sorted(keys), sorted(records), limit,local_ready,self.active_modes())
+        self.log('MAP search seeds=%d initial=%d cached=%d area_limit_km2=%.3f pbf_ready=%s modes=%s', len(seeds),len(keys),len(records),limit,local_ready,self.active_modes())
         attempted = False
         map_downloaded = False
         reason = None
@@ -2055,7 +1683,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     pending.remove(key)
                 except ValueError as exc:
                     reason = str(exc)
-                    self.log('TILE SEED deferred key=%r reason=%s', key, exc)
+                    self.detail('TILE SEED deferred key=%r reason=%s', key, exc)
                     break
                 continue
             if corridor_pending:
@@ -2134,7 +1762,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self._prefer_overpass_repair=False
                     self._repair_request_key=None
                 repair_reason = reason
-                self.log('TILE REPAIR deferred key=%r reason=%s',key,reason)
+                self.detail('TILE REPAIR deferred key=%r reason=%s',key,reason)
             if result and (result['within_tolerance'] or result.get('traffic_geographic_sealed')):
                 # Refresh a usable old tile only after boundary search has
                 # finished. No speculative expansion to refresh source age.
@@ -2167,8 +1795,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
                 ranked=rank_graph_frontier(ordered,self._frontier_scores,priority_result,self.routing_speeds(points),self.tolerance_seconds(),self._fixed_progress)
                 used_graph_priority=used_graph_priority or bool(ranked)
-                if ranked and _LOGGER.isEnabledFor(logging.DEBUG):
-                    self.log('TILE graph priority (heuristic, not certificate): %r',[(c.key, self._frontier_scores.get(c.key)) for c in ranked[:8]])
+                if ranked and _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
+                    self.detail('TILE graph priority (heuristic, not certificate): %r',[(c.key, self._frontier_scores.get(c.key)) for c in ranked[:8]])
                 ordered=ranked
             online_area=sum(bbox_area(tile_bbox(k)) for k,r in records.items() if r.get('source')!='pbf')
             potential=[c for c in ordered if c.key is not None and c.key not in records
@@ -2179,9 +1807,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 eligible=[c for c,box,is_local in zip(potential,boxes,local_coverage)
                           if (is_local and c.key not in self._local_online_only) or online_area+bbox_area(box)<=online_limit+1e-8]
             else: eligible=potential
-            if _LOGGER.isEnabledFor(logging.DEBUG):
-                self.log('TILE FRONTIER step=%d area=%.3f candidates=%r', step, coverage.area,
-                     [(c.key,round(c.lower_cost,2),tuple(round(x,2) for x in c.clearance_m)) for c in ordered])
+            self.detail('MAP frontier step=%d area_km2=%.3f candidates=%d eligible=%d',step,coverage.area,len(ordered),len(eligible))
             if not eligible:
                 expired_keys = [k for k,r in records.items() if self.tile_expired(r,time.time())]
                 if expired_keys and not attempted and step < MAX_SEARCH_STEPS:
@@ -2293,7 +1919,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if hits:
                 for candidate in hits:
                     records[candidate.key] = found[candidate.key]
-                    self.log('TILE EXPAND cache hit key=%r priority_bound_s=%.3f', candidate.key, candidate.lower_cost)
+                    self.detail('TILE EXPAND cache hit key=%r priority_bound_s=%.3f', candidate.key, candidate.lower_cost)
                 next_missing = None
                 continue
             if attempted:
@@ -2301,7 +1927,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 break
             attempted = True
             key = first.key
-            self.log('TILE EXPAND download key=%r priority_bound_s=%.3f', key, first.lower_cost)
+            self.detail('TILE EXPAND download key=%r priority_bound_s=%.3f', key, first.lower_cost)
             self._restrict_overpass=local_ready and online_area+bbox_area(tile_bbox(key))>online_limit+1e-8
             try:
                 record = await self.download_tile(tile_bbox(key))
@@ -2379,20 +2005,28 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if cache_limit:
             protected=set(records)|seeds|(set(active.keys) if active else set())
             removed=await self.hass.async_add_executor_job(self.tile_disk.prune,cache_limit,protected)
-            self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
+            if removed: self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
         self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
         if result is not None and result.get('within_tolerance') and not self.map_conflicting():
             self.remember_mode_window(active.keys)
             self.trim_build_state()
         await self.save_active()
-        self.log('TILE SEARCH performance: evaluations=%d batches=%d local_tiles=%d elapsed=%.3fs local=%s',evaluations,local_batches,local_tiles_added,time.monotonic()-search_started,local_ready)
-        self.log('TILE SEARCH complete progress=%r reason=%r', self.tile_progress, reason)
+        self.log('MAP done elapsed=%.3fs evaluations=%d batches=%d local_tiles=%d cached=%d missing=%d pending=%s gap_s=%s reason=%r',
+                 time.monotonic()-search_started,evaluations,local_batches,local_tiles_added,len(records),
+                 self.tile_progress['tiles_missing'],self.tile_progress['search_pending'],
+                 (result or {}).get('optimality_gap_seconds'),reason)
+        self.detail('MAP diagnostics=%r',self.tile_progress)
         return result, checked, reason
 
     def trim_build_state(self):
         # Keep exact incremental comparisons on normal maps; cap retained
         # reference-index memory on exceptional large certified maps. The
         # routing graph, arc indexes and certificate are not discarded.
+        builder=getattr(self,'_merge_builder',None)
+        # Preserve incremental merges on small graphs; large certified maps
+        # can reconstruct this redundant dictionary on the next expansion.
+        if builder is not None and (len(builder.elements)>250_000 or len(self.graph.edges)>150_000):
+            self._merge_builder=None
         cached=getattr(self,'_profiles_cache',None)
         state=getattr(self.graph,'_osm_build_state',None)
         if state is None and cached and cached[0] is self.graph:
@@ -2403,6 +2037,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             cached[1]['car']._osm_build_state=None
         self.log('GRAPH large certified snapshot: released raw comparison indexes')
 
+    @logged_phase("tile_save")
     async def persist_tile(self,key,record):
         cached=getattr(self,'_cached_tile_return',None)
         self._cached_tile_return=None
@@ -2412,7 +2047,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return record  # already committed by the background HTTP worker
         try:
             stored=await self.hass.async_add_executor_job(self.tile_disk.write,key,record)
-            self.log('TILE SAVE key=%r permanent compressed cache',key)
+            self.detail('TILE SAVE key=%r permanent compressed cache',key)
             if record.get('source')=='pbf':
                 self.recent_http_errors().pop(key,None)
             return stored if stored is not None else record
@@ -2520,7 +2155,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def log_source_age(self):
         meta=self.map_metadata()
-        self.log('OSM DATA freshness: %r', {k:v for k,v in meta.items() if not k.startswith('tile_cache_')})
+        self.detail('OSM DATA freshness: %r', {k:v for k,v in meta.items() if not k.startswith('tile_cache_')})
         if meta.get('osm_data_status') != 'fresh':
             _LOGGER.warning('OSM database timestamp is %s: %s (age hours=%s); cached routes may be outdated',meta.get('osm_data_status'),meta.get('osm_data_timestamp'),meta.get('osm_data_age_hours'))
 
@@ -2577,7 +2212,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data['upper_bound_seconds']=upper
             data['optimization_tolerance_seconds']=self.settings['optimization_tolerance']
             data['bound_scope']='osm_merged_tile_model' if self.cache.get('tile_snapshot_mixed') else 'osm_snapshot_model'
-            self.log('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
+            self.detail('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
         return data
 
     def queue_prepared_snapshot(self,data):
@@ -2668,6 +2303,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._saved_mode_windows={}
                 self._mode_result_memo={}
                 self._mode_snapshots={}
+                self._reset_position_caches()
                 self._local_recovery_memo=None
                 self._cached_tile_return=None
                 self.conflict_attempts={}
@@ -2725,7 +2361,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _refresh_locked(self):
         self.run_number += 1
         start = time.monotonic()
-        self.log('BEGIN refresh')
+        token=RUN_CONTEXT.set((getattr(self,'entry_tag','meetup'),self.run_number))
+        self._refresh_trace=RefreshTrace(self) if _LOGGER.isEnabledFor(logging.DEBUG) else None
+        self.detail('BEGIN refresh')
         try:
             raw = await self._calculate_checked()
             if (getattr(self, '_mode_snapshot', None) is not None and
@@ -2737,6 +2375,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._traffic_snapshot = None
                 self.invalidate_snapshot('initializing', 'Travel mode changed; recalculating')
                 self._schedule_snapshot = None
+                self.log('END refresh superseded elapsed=%.3fs reason=mode_changed',time.monotonic()-start)
                 return self.pending_mode_data()
             if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=time.monotonic() and raw.get('car_model')=='osm_traffic_estimate':
                 # The completed frozen model stays usable. This is only a
@@ -2746,7 +2385,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 meta=dict(traffic_refresh_due=True,traffic_tiles_past_ttl=count)
                 raw={**raw,**meta}
                 if self.last_result is not None: self.last_result.update(meta)
-                self.log('TRAFFIC completed pinned search; newer data due on next refresh')
+                self.detail('TRAFFIC completed pinned search; newer data due on next refresh')
             # Use the last calculated (not jittering live) source positions.
             snapshot = (tuple(map(tuple, self.last_points or ())), raw.get('latitude'),
                         raw.get('longitude'), tuple(tuple(g) for g in raw.get('routing_groups', ())), tuple(raw.get('travel_modes',())))
@@ -2757,20 +2396,29 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 'schedule_reference_timestamp': data['schedule_reference_timestamp']}
                 if 'schedule_reference_timestamp' in data else None)
             data = publication_data(data)
-            self.log('MODEL status=%s estimate=%s within_tolerance=%s lower_s=%s upper_s=%s gap_s=%s tolerance_s=%s traffic_live_estimate=%s',
-                     data.get('model_status',data.get('status')),data.get('estimate'),data.get('within_tolerance'),
-                     data.get('lower_bound_seconds'),data.get('upper_bound_seconds'),data.get('optimality_gap_seconds'),
-                     data.get('optimization_tolerance_seconds'),data.get('traffic_live_estimate'))
             self.queue_prepared_snapshot(data)
-            self.log('END refresh: elapsed=%.3fs status=%s mode=%s sources=%s travel_s=%s gps_age=%s quality=%s pending=%s reason=%r', time.monotonic()-start, data.get('status'), data.get('calculation_mode'), data.get('effective_person_count'), data.get('travel_seconds'), data.get('gps_age_status'), data.get('position_quality'), data.get('search_pending'), data.get('reason'))
+            elapsed=time.monotonic()-start
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                summary=refresh_summary_due(getattr(self,'_last_log_summary',None),data,elapsed,time.monotonic())
+                if summary is not None:
+                    self._last_log_summary=summary
+                    self.log('END refresh elapsed=%.3fs status=%s mode=%s travel_s=%s gap_s=%s certified=%s traffic=%s traffic_reason=%s pending=%s gps=%s gps_missing=%s gps_stale=%s reason=%r',
+                             elapsed,data.get('status'),data.get('calculation_mode'),data.get('travel_seconds'),
+                             data.get('optimality_gap_seconds'),data.get('within_tolerance'),data.get('traffic_status'),
+                             data.get('traffic_reason'),data.get('search_pending'),data.get('position_quality'),
+                             data.get('gps_missing_sources'),data.get('gps_stale_sources'),data.get('reason'))
             self.detail('RESULT data=%r', data)
             return data
         except asyncio.CancelledError:
             self.log('END refresh cancelled after %.3fs', time.monotonic()-start)
             raise
         except Exception:
-            _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs', self.entry_tag, self.run_number, time.monotonic()-start)
+            _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs',getattr(self,'entry_tag','meetup'),self.run_number,time.monotonic()-start)
             raise
+        finally:
+            if self._refresh_trace is not None: self._refresh_trace.close()
+            self._refresh_trace=None
+            RUN_CONTEXT.reset(token)
 
     def invalidate_snapshot(self, status, reason):
         """Discard a superseded plan, retaining durable maps and HTTP budget."""
@@ -2934,7 +2582,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             decisive = no_route and not (recovery and recovery.exhausted)
             self.boundary_details = dict(diagnostics, graph_no_route=no_route,
                                          graph_decisive=decisive, graph_avoids_expansion=decisive)
-            self.log('BOUNDARY no feasible result: %r', self.boundary_details)
+            self.detail('BOUNDARY no feasible result: %r', self.boundary_details)
             return False
         geometric = await self.hass.async_add_executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds))
         detail = geometric
@@ -2947,7 +2595,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         decisive = graph_checked and ((detail['checked'] and not geometric['checked']) or avoids_expansion)
         self.boundary_details = dict(detail, **diagnostics, graph_decisive=decisive,
                                      graph_avoids_expansion=avoids_expansion)
-        self.log('BOUNDARY %s: upper_s=%.3f details=%r', 'geometric_and_graph' if graph_checked else 'ellipse', result['travel_seconds'], self.boundary_details)
+        self.detail('BOUNDARY %s: upper_s=%.3f details=%r', 'geometric_and_graph' if graph_checked else 'ellipse', result['travel_seconds'], self.boundary_details)
         return detail['checked']
 
     def requested_modes(self):
@@ -3144,6 +2792,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 out['traffic_enabled']=list(self.physical_traffic())
         return out
 
+    @logged_phase("traffic")
+    async def _run_logged_traffic(self,*args,**kwargs):
+        return await traffic_route(*args,**kwargs)
+
+    @logged_phase("mixed_routing")
     async def run_mixed_solver(self, points, candidates=None):
         self._traffic_meta={};self._traffic_expiry=None
         self._gps_traffic_sensitivity=None
@@ -3220,7 +2873,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 error=exc;exact=None;bounds={'skip_reason':'snap_failed','snap_domain_m':domain}
             self._fixed_progress['snap_m']=domain
             self._fixed_progress['recovery_stage']=stage
-            self.log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
+            snap_log=self.log if exact is None or stage==5 else self.detail
+            snap_log('CAR SNAP stage=%d radii_m=%s candidates=%s targets=%s reached_states=%s history=%s found=%s error=%s',
                      stage,domain,self._fixed_progress.get('snap_candidate_counts'),self._fixed_progress.get('snap_target_candidate_counts'),
                      self._fixed_progress.get('reachable_states'),bool(hints),exact is not None,str(error) if error else None)
             if stage==2:
@@ -3264,7 +2918,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self._map_priority_result=static_selected
                     self._traffic_meta=dict(traffic_status='pending',traffic_reason='osm_first',traffic_verified=False,
                                             traffic_pending=True,traffic_model_complete=False)
-                    self.log('TRAFFIC scheduler static_map_ok=False action=osm_first (cold cache)')
+                    self.detail('TRAFFIC scheduler static_map_ok=False action=osm_first (cold cache)')
                 else:
                     cached_matcher=getattr(self,'_traffic_matcher',None)
                     graph_changed=cached_matcher is None or cached_matcher.profile is not profiles['car'] or cached_matcher.zoom!=self.settings.get('traffic_zoom',13)
@@ -3295,10 +2949,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         current_selected=select_time_result(candidate,points,detail,self.tolerance_seconds(),speeds)
                         current_ok=current_selected['within_tolerance']
                         if static_ok and not current_ok: self._map_priority_result=current_selected
-                        self.log('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
+                        self.detail('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
                     async def evaluate_traffic():
-                        return await traffic_route(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
@@ -3359,7 +3013,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if self._traffic_meta.get('traffic_reason')=='osm_first' or self._traffic_meta.get('traffic_static_map_pending'):
                 selected['within_tolerance']=False
                 checked=False
-            self.log('TRAFFIC OSM boundary updated: map_model_within_tolerance=%s arrival_s=%.3f local_gap_s=%.3f',selected['within_tolerance'],selected['travel_seconds'],selected['optimality_gap_seconds'])
+            self.detail('TRAFFIC OSM boundary updated: map_model_within_tolerance=%s arrival_s=%.3f local_gap_s=%.3f',selected['within_tolerance'],selected['travel_seconds'],selected['optimality_gap_seconds'])
             # Separate joint conditional proof from nominal map search. The
             # upper witness may be different from the optimistic minimizer.
             upper=self._traffic_meta.get('traffic_incumbent_seconds')
@@ -3372,11 +3026,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                 traffic_optimistic_boundary_relaxed=bool(self._traffic_meta.get('traffic_snap_relaxed')),
                                 traffic_optimistic_boundary_reason=lower_bounds.get('skip_reason'),
                                 traffic_rematch_lower_seconds=max(geometric_lower_seconds(points,speeds,lower_result),joint/lower_bounds.get('rematch_static_scale',inf)))
-                self.log('TRAFFIC optimistic boundary lower=%.3f escape=%.3f relaxed=%s scope=%s',joint,low_detail['escape_lower_seconds'],selected['traffic_optimistic_boundary_relaxed'],selected['traffic_optimistic_boundary_scope'])
+                self.detail('TRAFFIC optimistic boundary lower=%.3f escape=%.3f relaxed=%s scope=%s',joint,low_detail['escape_lower_seconds'],selected['traffic_optimistic_boundary_relaxed'],selected['traffic_optimistic_boundary_scope'])
                 if upper is not None and not self._traffic_meta.get('traffic_snap_relaxed') and joint<=upper+1e-8:
                     gap=max(0.,upper-joint)
                     selected.update(traffic_lower_seconds=joint,traffic_joint_lower_seconds=joint,traffic_model_gap_seconds=gap,traffic_joint_model_within_tolerance=gap<=self.tolerance_seconds()+1e-8)
-                    self.log('TRAFFIC joint bounds upper=%.3f lower=%.3f gap=%.3f',upper,joint,gap)
+                    self.detail('TRAFFIC joint bounds upper=%.3f lower=%.3f gap=%.3f',upper,joint,gap)
                     # A cached, jointly proven witness needs neither map nor
                     # traffic downloads, even if static-only proof is looser.
                     if selected['traffic_joint_model_within_tolerance'] and self._traffic_meta.get('traffic_reason')!='osm_first':
@@ -3409,7 +3063,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 outside=max(0.,outside-safety)
                 sealed=outside>=upper-self.tolerance_seconds()
                 selected.update(traffic_outside_lower_seconds=outside,traffic_geographic_sealed=sealed)
-                self.log('TRAFFIC geographic lower=%.3f local gap=%.3f incumbent=%.3f sealed=%s',outside,local_gap,upper,sealed)
+                self.detail('TRAFFIC geographic lower=%.3f local gap=%.3f incumbent=%.3f sealed=%s',outside,local_gap,upper,sealed)
         return selected,checked
 
     def routing_speeds(self, points):
@@ -3429,12 +3083,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
     def tolerance_seconds(self):
         return self.settings['optimization_tolerance']
 
+    @logged_phase("routing")
     async def run_solver(self, points, candidates=None):
         if 'car' in self.active_modes():
             return await self.run_mixed_solver(points,candidates)
         if getattr(self,'_graph_kind','walking')=='car':
             await self.activate(self.active_records)
-        self.log('ROUTING dispatch: nodes=%d edges=%d points=%r max_snap=%s', len(self.graph.nodes), len(self.graph.edges), points, self.settings['max_snap'])
+        self.detail('ROUTING dispatch nodes=%d edges=%d sources=%d max_snap=%s',len(self.graph.nodes),len(self.graph.edges),len(points),self.settings['max_snap'])
         start = time.monotonic()
         previous=self.last_result or {}
         preferred=None
@@ -3452,7 +3107,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if cached is None or cached[0] is not self.graph or cached[1] != coverage.keys:
                 index = await self.hass.async_add_executor_job(OpenNodeIndex.build, self.graph, coverage)
                 cached = self._open_node_index = (self.graph, coverage.keys, index)
-                self.log('BOUNDARY open-node index: %d/%d nodes', len(index.nodes), len(self.graph.nodes))
+                self.detail('BOUNDARY open-node index: %d/%d nodes', len(index.nodes), len(self.graph.nodes))
             def probe(offsets, settled, cutoff):
                 graph_bounds.clear()
                 graph_bounds.update(evaluate_graph_bounds(cached[2], coverage, candidates, points, speeds, offsets, settled, cutoff))
@@ -3482,7 +3137,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     error=None
                 except SnapError as exc:
                     error=exc
-                self.log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
+                snap_log=self.log if exact is None or alternative else self.detail
+                snap_log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
                 if exact is not None: break
             if error is not None: raise error
             checked=await self.check_boundary(points,exact,candidates,graph_bounds=graph_bounds)
@@ -3507,7 +3163,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if key==old_key and (token is old_token or
                     (old_recovery.stable and getattr(self.graph,'_osm_parent_token',None) is old_token and old_coverage<=coverage.keys)):
                 recovery=old_recovery
-                self.log('SNAP RECOVERY reusing verified alternatives stable=%s',recovery.stable)
+                self.detail('SNAP RECOVERY reusing verified alternatives stable=%s',recovery.stable)
             else:
                 recovery=await find_recovery()
         if recovery is None or recovery.choices is None:
@@ -3550,11 +3206,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._local_recovery_memo=None
         checked=await self.check_boundary(points,exact,candidates, graph_bounds=graph_bounds)
         selected=select_time_result(exact,points,self.boundary_details or {},self.tolerance_seconds(),speeds)
-        self.log('ROUTING returned after %.3fs: %r', time.monotonic()-start, selected)
+        self.log('ROUTING done elapsed=%.3fs found=%s travel_s=%s gap_s=%s certified=%s',
+                 time.monotonic()-start,selected is not None,(selected or {}).get('travel_seconds'),
+                 (selected or {}).get('optimality_gap_seconds'),checked)
         if selected:
-            self.log('TOLERANCE gap_s=%.3f allowed_s=%.3f within=%s held_previous=%s exact_boundary=%s',selected['optimality_gap_seconds'],self.tolerance_seconds(),selected['within_tolerance'],selected['held_previous_point'],checked)
+            self.detail('TOLERANCE gap_s=%.3f allowed_s=%.3f within=%s held_previous=%s exact_boundary=%s',selected['optimality_gap_seconds'],self.tolerance_seconds(),selected['within_tolerance'],selected['held_previous_point'],checked)
         return selected,checked
 
+    @logged_phase("gps_uncertainty")
     async def uncertainty(self,points,result,accuracy=None):
         accuracy = self.gps_accuracy if accuracy is None else accuracy
         if 'car' in self.active_modes():
@@ -3613,7 +3272,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         speeds = self.routing_speeds(points)
         key=(tuple(points),tuple(accuracy),speeds,result['latitude'],result['longitude'],result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],result.get('snap_strategy'),tuple(result.get('snap_domain_m',())),result.get('zone_start_alternative'))
         if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
-            self.log('UNCERTAINTY reusing estimate')
+            self.detail('UNCERTAINTY reusing estimate')
             return self.uncertainty_result
         fixed = 0 in speeds
         work = len(self.graph.edges) * (9 if fixed else len(points) * scenario_count(len(points)))
@@ -3631,7 +3290,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.log('UNCERTAINTY deferred after changed GPS snapshot; keeping nominal route')
             return data
         started=time.monotonic()
-        self.log('UNCERTAINTY begin: accuracy_m=%r',accuracy)
+        self.detail('UNCERTAINTY begin: accuracy_m=%r',accuracy)
         try:
             data=await self.hass.async_add_executor_job(partial(estimate,cancel=self.search_cancel_probe()),self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
         except SearchSuperseded: raise
@@ -3640,7 +3299,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data=empty_estimate(accuracy, fixed=0 in speeds)
             data['uncertainty_status']='error'
         self._uncertainty_elapsed = time.monotonic()-started
-        self.log('UNCERTAINTY complete: elapsed=%.3fs result=%r',self._uncertainty_elapsed,data)
+        self.log('UNCERTAINTY done elapsed=%.3fs status=%s',self._uncertainty_elapsed,data.get('uncertainty_status'))
         self.uncertainty_key=(self.graph,key)
         self.uncertainty_result=data
         return data
@@ -3680,7 +3339,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.last_result = None
             self.last_accuracy=None
             ready = self.gps_readiness()
-            self.log('GPS waiting: %d/%d ready; %s', ready['gps_ready_count'], len(self.trackers), exc)
+            self.detail('GPS waiting: %d/%d ready; %s', ready['gps_ready_count'], len(self.trackers), exc)
             return {**self.format_result(None, None, 'waiting_for_gps', str(exc)),
                     **ready, 'osm_data_status': 'not_required'}
         # Classify proximity before map loading or movement reuse: entry at
@@ -3753,7 +3412,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # Local GPS estimates remain available even if storage fails.
                 _LOGGER.warning('Could not read cache diagnostics for local estimate', exc_info=True)
             if unchanged and not accuracy_changed and same_groups and same_speeds and (self.last_result or {}).get('status') != 'stationary_conflict':
-                self.log('PROXIMITY reusing local result (movement threshold)')
+                self.detail('PROXIMITY reusing local result (movement threshold)')
                 data = {**self.last_result, **self.map_metadata(), **self.gps_metadata(),
                         'osm_data_status': 'not_required', 'search_pending': False,
                         'search_exhausted': False, 'search_strategy': 'not_required'}
@@ -3804,7 +3463,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # Keep the original certificate/area, but refresh budget diagnostics.
             current=self.map_metadata()
             self.last_result.update({k:v for k,v in current.items() if k.startswith('overpass_') or k in ('fetch_failures','osm_pbf_status','map_age_hours','cache_age_hours','map_cache_expired','osm_data_age_hours','osm_data_status','tile_cache_total','tile_cache_size_bytes')})
-            self.log('DECISION exact static mode result reused')
+            self.detail('DECISION exact static mode result reused')
             return self.last_result
         self.detail('DECISION accuracy_changed=%s current=%r previous=%r',accuracy_changed,self.gps_accuracy,self.last_accuracy)
         self.detail('DECISION movement_m=%r threshold=%s unchanged=%s cache_expired=%s prior_status=%s last_compute_age=%s', movement, self.settings['movement'], unchanged, expired, self.last_result.get('status') if self.last_result else None, 'not_calculated' if self.last_compute is None or self.last_compute == 0 else f'{max(0., time.monotonic()-self.last_compute):.1f}s')
@@ -3832,7 +3491,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                       and not self.last_result.get('search_pending')
                       and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('traffic_geographic_sealed') or self.last_result.get('search_exhausted')))
             if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and not index_wait_ended and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
-                self.log('DECISION reusing previous result (movement/retry threshold)')
+                self.detail('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
                 if data.get('within_tolerance') and self.map_conflicting(data):
                     data['status']='provisional'
@@ -3881,7 +3540,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             else:
                 status = 'provisional'
                 reason = reason or ('Map cache expired' if not fresh else 'Traffic matching limits local optimality' if result.get('traffic_geographic_sealed') else 'Search region needs expansion')
-            self.log('RESULT classification: has_result=%s boundary_checked=%s fresh=%s status=%s reason=%r', result is not None, checked, fresh, status, reason)
+            self.detail('RESULT classification: has_result=%s boundary_checked=%s fresh=%s status=%s reason=%r', result is not None, checked, fresh, status, reason)
             data = self.format_result(result,points,status,reason)
             if any(self.physical_traffic()):
                 if result is None: data.update(getattr(self,'_traffic_meta',{}))
@@ -3939,7 +3598,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         except SearchSuperseded:
             raise
         except ValueError as exc:
-            _LOGGER.debug('Calculation unavailable: %s', exc, exc_info=not isinstance(exc, FetchDeferred))
+            self.detail('Calculation unavailable: %s',exc)
             data = self.format_result(None,points,'not_available',str(exc))
         if 0 in effective_speeds:
             anchor = effective_speeds.index(0)

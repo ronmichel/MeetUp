@@ -221,7 +221,7 @@ class PersistentMatchingTests(unittest.TestCase):
     def test_closure_diagnostic_does_not_log_raw_reference(self):
         args,a,_,fs=two_tiles();m=Matcher(args['profiles']['car'])
         closed=Feature(fs[0].points,'residential',0,0,True,True,'private-reference')
-        with self.assertLogs('tile_test.traffic.matching',level='DEBUG') as logs:
+        with self.assertLogs('tile_test.traffic.matching.detail',level='DEBUG') as logs:
             obs,_,_,_=m.observations({a:Tile((closed,),200.)},{})
         text=' '.join(logs.output)
         self.assertIn('TRAFFIC closure feature',text);self.assertIn('max_cross_track_m=',text)

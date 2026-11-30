@@ -18,6 +18,7 @@ from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
 from .connector import LINE_BARRIERS
+from .cancellation import SearchSuperseded, check_cancelled
 from .tiles import validate_raw, stamp
 from .osm_sources import NODE_TAGS as SOURCE_NODE_TAGS, EXCEPTION_TAGS, RESTRICTIONS, rounded_bbox
 
@@ -181,17 +182,18 @@ def rows_for(db,table,ids):
         yield from (map(node_row,rows) if table=='nodes' else rows)
 
 
-def stream_pbf(path,kinds=None):
+def stream_pbf(path,kinds=None,cancel=None):
     """Copy ephemeral pyosmium objects into plain Python data as they stream."""
+    check_cancelled(cancel)
     try:
         import osmium
     except ImportError:
         from .pbf_binary import stream
-        yield from stream(path,kinds)
+        yield from stream(path,kinds,cancel)
         return
     if not hasattr(osmium,"FileProcessor"):
         from .pbf_binary import stream
-        yield from stream(path,kinds)
+        yield from stream(path,kinds,cancel)
         return
     processor=osmium.FileProcessor(str(path))
     header=processor.header
@@ -200,7 +202,10 @@ def stream_pbf(path,kinds=None):
     timestamp=header.get('osmosis_replication_timestamp') or None
     yield timestamp
     types={'n':'node','w':'way','r':'relation'}
-    for obj in processor:
+    for i,obj in enumerate(processor):
+        # Also check ignored objects: pass one can skip millions of nodes
+        # before the first selected way is yielded.
+        if i&8191==0: check_cancelled(cancel)
         typ=types.get(obj.type_str())
         if typ is None or (kinds is not None and typ not in kinds): continue
         tags=dict(obj.tags)
@@ -243,12 +248,14 @@ def unpack_refs(data):
     return refs
 
 
-def build_index(path,target,version):
+def build_index(path,target,version,cancel=None):
     """Two passes: preserve every selected way, store only referenced/safety nodes.
 
     Membership is disk-backed, so even regional extracts need no huge Python set.
     The temporary ID table is never part of the published database.
     """
+    check_cancelled(cancel)
+    started=time.monotonic();next_progress=started+30.
     initial_stat=path.stat()
     target.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(prefix='.pbf-',suffix='.sqlite',dir=target.parent)
@@ -256,7 +263,7 @@ def build_index(path,target,version):
     try:
         with closing(sqlite3.connect(tmp)) as db:
             db.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;'+DDL+'CREATE TEMP TABLE needed (id INTEGER PRIMARY KEY);')
-            stream=iter(stream_pbf(path,{'way','relation'}));timestamp=next(stream)
+            stream=iter(stream_pbf(path,{'way','relation'},cancel));timestamp=next(stream)
             if timestamp:
                 date=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
                 if date.tzinfo is None: raise ValueError('PBF timestamp has no timezone')
@@ -267,7 +274,12 @@ def build_index(path,target,version):
                 db.executemany('INSERT OR IGNORE INTO needed VALUES (?)',needed);needed.clear()
                 db.executemany('INSERT INTO relations VALUES (?,?)',rels);rels.clear()
                 db.executemany('INSERT OR IGNORE INTO parents VALUES (?,?)',parents);parents.clear()
-            for el in stream:
+            for i,el in enumerate(stream):
+                if i&255==0:
+                    check_cancelled(cancel)
+                    if time.monotonic()>=next_progress:
+                        _LOGGER.info('PBF progress phase=ways selected=%d elapsed=%.1fs',way_count,time.monotonic()-started)
+                        next_progress=time.monotonic()+30.
                 typ=el['type'];ident=el['id'];tags=el.get('tags',{})
                 if typ=='way' and selected_way(tags):
                     refs=el['nodes']
@@ -280,7 +292,7 @@ def build_index(path,target,version):
                 if len(needed)>=16384 or len(rels)>=4096: flush()
             flush()
             _LOGGER.info('PBF pass 1 complete: %d selected ways, %d referenced nodes',way_count,db.execute('SELECT count(*) FROM needed').fetchone()[0])
-            stream=iter(stream_pbf(path,{'node'}));next(stream)
+            stream=iter(stream_pbf(path,{'node'},cancel));next(stream)
             batch=[];count=retained=0
             def flush_nodes():
                 nonlocal retained
@@ -302,14 +314,26 @@ def build_index(path,target,version):
             for el in stream:
                 if el['type']!='node': continue
                 batch.append(el);count+=1
-                if len(batch)>=8192: flush_nodes()
-                if count%1_000_000==0: _LOGGER.info('PBF pass 2: %d nodes read; %d retained',count,retained)
+                if len(batch)>=8192:
+                    check_cancelled(cancel)
+                    flush_nodes()
+                if count%8192==0 and time.monotonic()>=next_progress:
+                    _LOGGER.info('PBF progress phase=nodes read=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
+                    next_progress=time.monotonic()+30.
+            check_cancelled(cancel)
             flush_nodes()
             if not count and not way_count: raise ValueError('Empty PBF')
             db.execute('DROP TABLE needed')
             good=[];bad=[];incomplete=0
+            _LOGGER.info('PBF phase=spatial_index nodes=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
+            indexed=0
             cursor=db.execute('SELECT id,refs FROM ways')
             while batch:=cursor.fetchmany(256):
+                check_cancelled(cancel)
+                indexed+=len(batch)
+                if time.monotonic()>=next_progress:
+                    _LOGGER.info('PBF progress phase=spatial_index ways=%d/%d elapsed=%.1fs',indexed,way_count,time.monotonic()-started)
+                    next_progress=time.monotonic()+30.
                 decoded=[(ident,set(unpack_refs(data))) for ident,data in batch]
                 needed={ref for _,refs in decoded for ref in refs}
                 found={r[0]:r[1:3] for r in rows_for(db,'nodes',needed)}
@@ -330,10 +354,11 @@ def build_index(path,target,version):
             db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good)
             db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad)
             db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
-            _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576)
+            _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB elapsed=%.1fs',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576,time.monotonic()-started)
         final_stat=path.stat()
         if (initial_stat.st_dev,initial_stat.st_ino,initial_stat.st_size,initial_stat.st_mtime_ns,initial_stat.st_ctime_ns)!=(final_stat.st_dev,final_stat.st_ino,final_stat.st_size,final_stat.st_mtime_ns,final_stat.st_ctime_ns):
             raise ValueError('PBF changed during index construction')
+        check_cancelled(cancel)
         os.replace(tmp,target)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
@@ -347,7 +372,8 @@ def extract_tile(db,box,version,timestamp,max_bytes,*,metrics=None):
     ways=[]; nodes={}; relations=set(); size=0
     def charge(el):
         nonlocal size
-        size+=len(encode(el).encode('utf8'))+1
+        encoded=encode(el)
+        size+=(len(encoded) if encoded.isascii() else len(encoded.encode('utf8')))+1
         if size>max_bytes: raise ValueError('Local tile exceeds decoded response size limit')
     cursor=db.execute(query.format('way_space'),args)
     while batch:=cursor.fetchmany(128):
@@ -371,11 +397,15 @@ def extract_tile(db,box,version,timestamp,max_bytes,*,metrics=None):
         if accepted:
             relations.update(r[0] for r in db.execute(
                 f'SELECT relation FROM parents WHERE way IN ({",".join("?" for _ in accepted)})',accepted))
-    for nid, in db.execute(query.format('barrier_space'),args):
-        if nid in nodes: continue
-        r=node_row(db.execute('SELECT * FROM nodes WHERE id=?',(nid,)).fetchone())
-        if s<=r[1]<=n and w<=r[2]<=e:
-            el=node_element(r); charge(el); nodes[nid]=el
+    cursor=db.execute(query.format('barrier_space'),args)
+    while batch:=cursor.fetchmany(256):
+        ids=[nid for nid, in batch if nid not in nodes]
+        found={r[0]:r for r in rows_for(db,'nodes',ids)}
+        if len(found)!=len(ids): raise ValueError('Incomplete local barrier index')
+        for nid in ids:
+            r=found[nid]
+            if s<=r[1]<=n and w<=r[2]<=e:
+                el=node_element(r); charge(el); nodes[nid]=el
     rels=[]
     for _,raw in rows_for(db,'relations',relations):
         el=decode_json(raw); charge(el); rels.append(el)
@@ -471,7 +501,7 @@ class PBFProvider:
             self._tile_failures={k:v for k,v in self._tile_failures.items() if v>now}
             allowed=[self.covers(b) and tuple(b) not in self._tile_failures for b in boxes]
         try:
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 meta=db.execute('SELECT version,schema FROM metadata').fetchone()
                 if meta!=(version,INDEX_SCHEMA): return [False]*len(boxes)
                 def valid(b,covered):
@@ -486,7 +516,7 @@ class PBFProvider:
     def snapshot_timestamp(self):
         """Actual OSM timestamp of the current ready index, or None."""
         try:
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 version,timestamp,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
             with self._state_lock:
                 current=self._version
@@ -503,7 +533,7 @@ class PBFProvider:
         with self._state_lock: version=self._version
         if not version: return False
         try:
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 meta=db.execute('SELECT version,schema FROM metadata').fetchone()
                 incomplete=bool(meta==(version,INDEX_SCHEMA) and db.execute(
                     'SELECT 1 FROM incomplete_space WHERE s<=-90 AND n>=90 AND w<=-180 AND e>=180 LIMIT 1').fetchone())
@@ -519,7 +549,8 @@ class PBFProvider:
                 return valid
         except (OSError,sqlite3.Error): return False
 
-    def prepare(self):
+    def prepare(self,cancel=None):
+        if cancel is not None and cancel(): return False
         version=self.probe()
         if not version: return False
         if not self.can_prepare(): return False
@@ -534,7 +565,9 @@ class PBFProvider:
                 return True
             self.status='building_index'
             _LOGGER.info('Building compact local OSM PBF index')
-            build_index(self.path,self.index,version)
+            # Keep the shared file lock until the worker actually exits.
+            build_index(self.path,self.index,version,cancel)
+            check_cancelled(cancel)
             if self.probe()!=version:
                 self.status='source_changed';return False
             with self._state_lock:
@@ -545,6 +578,12 @@ class PBFProvider:
             if not self.ready(): return False
             if self.status=='ready': _LOGGER.info('Local OSM PBF index ready')
             return True
+        except SearchSuperseded:
+            _LOGGER.info('PBF index build cancelled; previous published index retained if present')
+            # Unload is not an index failure and must not impose a retry delay.
+            with self._state_lock:
+                if self._version==version: self.status='available'
+            return False
         except (OSError,ValueError,RuntimeError,ImportError,sqlite3.Error,TypeError,IndexError,OverflowError,KeyError,zlib.error) as exc:
             with self._state_lock:
                 if self._version==version:
@@ -572,7 +611,7 @@ class PBFProvider:
         index_stat=None
         try:
             index_stat=self.index.stat()
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 db.execute('BEGIN')
                 v,ts,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
                 if v!=version or schema!=INDEX_SCHEMA: return {}
@@ -636,7 +675,7 @@ class PBFProvider:
         index_stat=None
         try:
             index_stat=self.index.stat()
-            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro',uri=True)) as db:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
                 v,ts,schema=db.execute('SELECT version,timestamp,schema FROM metadata').fetchone()
                 if v!=version or schema!=INDEX_SCHEMA: return None
                 record=extract_tile(db,box,v,ts,max_bytes)

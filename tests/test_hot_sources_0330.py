@@ -166,7 +166,7 @@ class StoredSourcePreferences(unittest.IsolatedAsyncioTestCase):
         data={'person_count':2,'tracker_1':'zone.example','tracker_2':'person.example',
               'endpoint':'https://example.org/api','speed_1':7.5}
         opts=flow.MeetUpOptionsFlow()
-        opts.hass=None;opts.config_entry=types.SimpleNamespace(data=data,options={})
+        opts.hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[]));opts.config_entry=types.SimpleNamespace(entry_id='self',data=data,options={})
         opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
         with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',return_value='settings'):
             await opts.async_step_init()

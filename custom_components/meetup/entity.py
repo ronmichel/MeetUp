@@ -1,5 +1,6 @@
 """Shared entity identity and lightweight update handling."""
 import logging
+from .logutil import DetailLogger
 from copy import deepcopy
 from homeassistant.core import callback
 from homeassistant.const import MATCH_ALL
@@ -9,6 +10,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, ATTRIBUTION, VERSION
 
 _LOGGER = logging.getLogger(__name__)
+_DETAIL=DetailLogger(__name__)
 
 
 def source_name(coordinator, index):
@@ -69,7 +71,7 @@ class MeetingEntity(CoordinatorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        _LOGGER.debug('ENTITY registered: %s', self.entity_id)
+        _DETAIL.debug('ENTITY registered: %s', self.entity_id)
 
     def coordinator_state(self):
         """Only the dynamic fields published by this particular entity."""
@@ -104,5 +106,5 @@ class MeetingEntity(CoordinatorEntity):
         # Own the values; a later mutation of coordinator data cannot mutate
         # the comparison baseline. Cache only after a successful write.
         self._last_coordinator_signature = deepcopy(signature)
-        _LOGGER.debug('ENTITY publish: entity=%s available=%s status=%s',
+        _DETAIL.debug('ENTITY publish: entity=%s available=%s status=%s',
                       self.entity_id, self.available, self.result_data.get('status'))

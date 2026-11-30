@@ -755,11 +755,16 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 if a is None or profile.allowed(state,a):
                     finish(i,t+(partial_cost(i,a,0. if a.forward else 1.,f if a.forward else 1-f) if a else 0)+connector(i,d),lengths[i][state]+(f*a.length if a else 0)+d,
                            start_offset[i][state],state,(a.edge,a.forward,0. if a.forward else 1.,f if a.forward else 1-f) if a else None,d,target=(j,fraction))
+        # finish() above is the only operation changing this source's horizon.
+        h_limit=horizon(i)
+        allowed=profile.allowed; make_state=profile.state
         for a in profile.adjacency.get(node,()):
-            if profile.allowed(state,a) and isfinite(weight(i,a)):
-                nd=t+weight(i,a)
-                if nd<=best+extra and nd+remaining(i,a.v)<=horizon(i):
-                    offer(i,profile.state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
+            if not allowed(state,a): continue
+            w=weight(i,a)
+            if not isfinite(w): continue
+            nd=t+w
+            if nd<=best+extra and nd+remaining(i,a.v)<=h_limit:
+                offer(i,make_state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
     def path(i,state,tail=None):
         out=[] if tail is None else [tail]
         while state is not None:

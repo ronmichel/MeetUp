@@ -64,6 +64,7 @@
       "invalid_speed": "Enter 1–12 km/h.",
       "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
+      "conflicting_traffic_reset_day": "MeetUp entries using the same TomTom API key must use the same monthly reset day.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
       "all_zone_sources": "At least one coordinate source must be a person or tracker."
     }
@@ -135,6 +136,7 @@
       "invalid_speed": "Enter 1–12 km/h.",
       "invalid_person_count": "Select 2–4 coordinate sources during setup. The count is fixed afterwards.",
       "invalid_traffic": "Invalid traffic settings.",
+      "conflicting_traffic_reset_day": "MeetUp entries using the same TomTom API key must use the same monthly reset day.",
       "invalid_pbf_path": "Enter a valid PBF file or index directory path without .. components.",
       "all_zone_sources": "At least one coordinate source must be a person or tracker."
     }

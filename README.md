@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.3.34 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.3.35 supports 2, 3 or 4 coordinate sources.
 A current version-1 MeetUp entry (v0.2.2 through v0.3.17) can be kept when upgrading. For a clean installation, follow the steps below. There is no migration code
 from older entry schemas; `person_count` must be explicitly configured. The
 current entry schema uses version 1 for new installations. Remove any previous version-2 entry (v0.2.0 or v0.2.1) before installing; no downgrade or migration is provided.
@@ -1558,3 +1558,18 @@ into a new search, no HTTP TTL is extended, and no geometry cache is written to
 disk. Use this derived-data reuse only under applicable provider terms that
 permit it. Debug `TRAFFIC geometry cache` reports hits, misses and estimated
 memory; the final `MODEL` log reports the published proof and bounds.
+
+
+### Debug logging
+
+For normal troubleshooting, enable only the integration logger:
+
+```yaml
+logger:
+  logs:
+    custom_components.meetup: debug
+```
+
+Normal debug output uses compact refresh, map, solver and traffic summaries. Identical fast refreshes are suppressed until a state change or a 60-second heartbeat. A refresh still running emits a WAIT line every 15 seconds with its current phase; slow phases report elapsed time. Overpass logs separate response-header, body and parsing time. PBF indexing reports phase progress at most every 30 seconds plus transitions.
+
+For a short targeted investigation, explicitly enable `custom_components.meetup.detail: debug` (or a specific module's `.detail` logger). This is opt-in even when the parent integration is set to debug. Detailed diagnostics may include coordinates, entity identifiers and tile indices; remove that setting again before sharing logs.

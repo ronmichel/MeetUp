@@ -64,6 +64,7 @@
       "invalid_speed": "1–12 km/h eingeben.",
       "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
+      "conflicting_traffic_reset_day": "MeetUp-Einträge mit demselben TomTom-API-Schlüssel müssen denselben monatlichen Rücksetztag verwenden.",
       "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben.",
       "all_zone_sources": "Mindestens eine Koordinatenquelle muss eine Person oder ein Tracker sein."
     }
@@ -135,6 +136,7 @@
       "invalid_speed": "1–12 km/h eingeben.",
       "invalid_person_count": "Wähle bei der Einrichtung 2–4 Koordinatenquellen. Die Anzahl bleibt danach fest.",
       "invalid_traffic": "Ungültige Verkehrseinstellungen.",
+      "conflicting_traffic_reset_day": "MeetUp-Einträge mit demselben TomTom-API-Schlüssel müssen denselben monatlichen Rücksetztag verwenden.",
       "invalid_pbf_path": "Gültigen PBF-Dateipfad bzw. Indexverzeichnispfad ohne .. angeben.",
       "all_zone_sources": "Mindestens eine Koordinatenquelle muss eine Person oder ein Tracker sein."
     }

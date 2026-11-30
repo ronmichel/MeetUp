@@ -96,7 +96,7 @@ def refresh_summary_due(previous,data,elapsed,now):
     signature=tuple(data.get(k) for k in (
         "status","model_status","calculation_mode","travel_seconds",
         "optimality_gap_seconds","search_pending","reason","traffic_status",
-        "traffic_reason","gps_age_status","position_quality"))
+        "traffic_reason","gps_age_status","position_quality","gps_missing_sources","gps_stale_sources"))
     if previous is None or elapsed>=1. or previous[0]!=signature or now-previous[1]>=SUMMARY_INTERVAL:
         return (signature,now)
     return None

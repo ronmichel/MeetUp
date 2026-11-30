@@ -64,7 +64,7 @@ class MixedEvidence(unittest.IsolatedAsyncioTestCase):
         args=dict(profiles=pp,points=[a,d],modes=['car','stationary'],speeds=[CAP,0],max_snap=5)
         initial,bb=solve_profiles(**args);m=Matcher(pp['car']);f=Feature((b,interpolate(b,c,.3)),'residential',None,None,False,True)
         client=FakeClient({('vector',t):(f,),('raster',t):RED})
-        with self.assertLogs('tile_test.traffic.lazy',level='DEBUG') as logs:
+        with self.assertLogs('tile_test.traffic.lazy.detail',level='DEBUG') as logs:
             r,_,meta,_=await route(client,HYBRID,Run.start(),m,self.execute,args,initial,bb,{0})
         self.assertTrue(meta['traffic_path_model_complete']);self.assertFalse(meta['traffic_model_complete'])
         self.assertEqual(meta['traffic_reason'],'optimality_unproven')

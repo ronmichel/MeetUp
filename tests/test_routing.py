@@ -43,7 +43,7 @@ class Tests(unittest.TestCase):
 
     def test_debug_stages(self):
         g=graph({1:(0,0),2:(0,.004)},[(1,2)])
-        with self.assertLogs(r.__name__,level='DEBUG') as captured:
+        with self.assertLogs(r.__name__+'.detail',level='DEBUG') as captured:
             out=r.solve(g,[(0,0),(0,.001),(0,.004)], speeds=(1.,)*len([(0,0),(0,.001),(0,.004)]))
         self.assertIsNotNone(out)
         for stage in ('SNAP begin','DIJKSTRA begin','DIJKSTRA complete','EDGE optimization begin','EDGE complete','SOLVE complete'):

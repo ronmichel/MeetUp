@@ -257,9 +257,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_generation_snapshot = None
 
     def log(self, message, *args):
+        if not _LOGGER.isEnabledFor(logging.DEBUG): return
+        tag=getattr(self,'entry_tag','meetup')
         context=RUN_CONTEXT.get()
-        run=context[1] if context is not None and context[0]==self.entry_tag else self.run_number
-        _LOGGER.debug('[%s run=%04d] ' + message, self.entry_tag, run, *args)
+        run=context[1] if context is not None and context[0]==tag else self.run_number
+        _LOGGER.debug('[%s run=%04d] ' + message,tag,run,*args)
 
     def detail(self, message, *args):
         if _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
@@ -2359,7 +2361,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _refresh_locked(self):
         self.run_number += 1
         start = time.monotonic()
-        token=RUN_CONTEXT.set((self.entry_tag,self.run_number))
+        token=RUN_CONTEXT.set((getattr(self,'entry_tag','meetup'),self.run_number))
         self._refresh_trace=RefreshTrace(self) if _LOGGER.isEnabledFor(logging.DEBUG) else None
         self.detail('BEGIN refresh')
         try:
@@ -2400,17 +2402,18 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 summary=refresh_summary_due(getattr(self,'_last_log_summary',None),data,elapsed,time.monotonic())
                 if summary is not None:
                     self._last_log_summary=summary
-                    self.log('END refresh elapsed=%.3fs status=%s mode=%s travel_s=%s gap_s=%s certified=%s traffic=%s traffic_reason=%s pending=%s gps=%s reason=%r',
+                    self.log('END refresh elapsed=%.3fs status=%s mode=%s travel_s=%s gap_s=%s certified=%s traffic=%s traffic_reason=%s pending=%s gps=%s gps_missing=%s gps_stale=%s reason=%r',
                              elapsed,data.get('status'),data.get('calculation_mode'),data.get('travel_seconds'),
                              data.get('optimality_gap_seconds'),data.get('within_tolerance'),data.get('traffic_status'),
-                             data.get('traffic_reason'),data.get('search_pending'),data.get('position_quality'),data.get('reason'))
+                             data.get('traffic_reason'),data.get('search_pending'),data.get('position_quality'),
+                             data.get('gps_missing_sources'),data.get('gps_stale_sources'),data.get('reason'))
             self.detail('RESULT data=%r', data)
             return data
         except asyncio.CancelledError:
             self.log('END refresh cancelled after %.3fs', time.monotonic()-start)
             raise
         except Exception:
-            _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs', self.entry_tag, self.run_number, time.monotonic()-start)
+            _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs',getattr(self,'entry_tag','meetup'),self.run_number,time.monotonic()-start)
             raise
         finally:
             if self._refresh_trace is not None: self._refresh_trace.close()

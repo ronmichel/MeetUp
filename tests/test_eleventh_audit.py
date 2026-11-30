@@ -176,10 +176,10 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(out['gps_ready_count'],2)
             self.assertEqual(out['gps_missing_sources'],[1])
             self.assertEqual(out['gps_stale_sources'],[])
-            self.assertTrue(any('GPS waiting:' in r.getMessage() for r in log.records))
+            self.assertTrue(any('status=waiting_for_gps' in r.getMessage() and 'gps_missing=[1]' in r.getMessage() for r in log.records))
             self.assertFalse(any(r.exc_info for r in log.records))
             c.hass.states[c.trackers[0]]=saved
-            with self.assertLogs(mod._DETAIL_LOGGER,level='DEBUG') as log:
+            with self.assertLogs(mod._DETAIL_LOGGER.logger,level='DEBUG') as log:
                 out=await c._refresh_locked()
             self.assertTrue(out['route_available'])
             self.assertEqual(sum(' accepted:' in r.getMessage() for r in log.records),len(c.trackers))

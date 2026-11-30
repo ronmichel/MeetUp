@@ -33,7 +33,7 @@ class JointLazyTests(unittest.IsolatedAsyncioTestCase):
     async def test_static_shortcut_avoids_all_alternative_tiles(self):
         args,a,b,c,_=detours();p=Matcher(args['profiles']['car']);r,bb=solve_profiles(**args)
         client=FakeClient({})
-        with self.assertLogs('tile_test.traffic.lazy',level='DEBUG') as logs:
+        with self.assertLogs('tile_test.traffic.lazy.detail',level='DEBUG') as logs:
             result,_,meta,_=await route(client,{},Run.start(),p,self.execute,args,r,bb,{0})
         self.assertEqual(client.calls,[('vector',a)])
         self.assertAlmostEqual(result['travel_seconds'],r['travel_seconds'])

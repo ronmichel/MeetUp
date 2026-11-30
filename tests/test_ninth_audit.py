@@ -211,7 +211,7 @@ class GPSTests(unittest.IsolatedAsyncioTestCase):
                 r=await orig(b); pts[2]=east(800); return r
             c.download_tile=download
             # Force work-budget deferral even on this small synthetic graph.
-            with patch.dict(type(c).uncertainty.__globals__, {'RETRY_SCENARIO_WORK': 0}):
+            with patch.dict(type(c).uncertainty.__wrapped__.__globals__, {'RETRY_SCENARIO_WORK': 0}):
                 r=await c._refresh_locked()
             self.assertEqual(r['status'],'optimal_model')
             self.assertEqual(r['uncertainty_status'],'deferred_gps_change')

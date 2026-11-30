@@ -346,6 +346,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._car_snap_history=None
         self._gps_traffic_sensitivity=None
         self._static_mixed_memo=None
+        self._traffic_witness=None
 
     def apply_source_settings(self):
         """Called under the maintenance lock, before taking a new snapshot."""
@@ -1259,6 +1260,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
         self._static_mixed_memo=None
+        self._traffic_witness=None
         self._graph_kind='car' if car_only else 'walking'
         self._mode_result_memo={}
         self._open_node_index = None
@@ -1342,6 +1344,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._merge_builder=None
         self._walking_search_memo={}
         self._static_mixed_memo=None
+        self._traffic_witness=None
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
         self.protect_active_tiles()
@@ -2832,6 +2835,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def run_mixed_solver(self, points, candidates=None):
         self._traffic_meta={};self._traffic_expiry=None
         self._gps_traffic_sensitivity=None
+        witness_key=None;client=None
+        current_run=getattr(self,'_traffic_run',None)
+        if current_run is not None: current_run.witness_items=()
         speeds=self.routing_speeds(points); modes=self.active_modes(); coverage=self.coverage()
         cached=getattr(self,'_profiles_cache',None)
         car_only=self.car_only_graph()
@@ -3003,8 +3009,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if static_ok and not current_ok: self._map_priority_result=current_selected
                         self.detail('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
+                    witness=getattr(self,'_traffic_witness',None)
+                    witness_key=(static_key,tuple(sorted(sources)),self.settings.get('traffic_strategy','hybrid'))
+                    prior_items=witness[4] if (static_reused and static_ready and clean and witness is not None
+                        and witness[0] is profiles['car'] and witness[1] is index
+                        and witness[2] is client and witness[3]==witness_key
+                        and previous.get('within_tolerance') and previous.get('traffic_model_complete')) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance')))
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance')),previous_witness=prior_items)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
@@ -3116,6 +3128,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 sealed=outside>=upper-self.tolerance_seconds()
                 selected.update(traffic_outside_lower_seconds=outside,traffic_geographic_sealed=sealed)
                 self.detail('TRAFFIC geographic lower=%.3f local gap=%.3f incumbent=%.3f sealed=%s',outside,local_gap,upper,sealed)
+        if sources:
+            run=getattr(self,'_traffic_run',None)
+            items=getattr(run,'witness_items',())
+            if (selected and selected.get('within_tolerance') and selected.get('traffic_model_complete')
+                    and selected.get('traffic_joint_model_within_tolerance') and clean and items and witness_key is not None):
+                self._traffic_witness=(profiles['car'],index,client,witness_key,items)
+            else:
+                self._traffic_witness=None
         return selected,checked
 
     def routing_speeds(self, points):

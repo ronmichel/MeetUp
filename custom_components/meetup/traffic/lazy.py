@@ -30,6 +30,8 @@ class Run:
     attempted_tiles: set=field(default_factory=set)
     # Frozen once the first network batch is authorized, not per graph generation.
     hybrid_primary_tiles: frozenset | None=None
+    traffic_started: bool=False
+    witness_items: tuple=()
 
     @classmethod
     def start(cls,clock=None): return cls(inf if clock is None else clock()+15.)
@@ -68,7 +70,70 @@ def needed(profile,matcher,result,sources,obs=None):
     return tiles,keys
 
 
-async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False):
+async def prefetch_witness(client,settings,run,items,allow_network):
+    """Refresh only former certified evidence, before the first model use.
+
+    Missing tiles take priority. Near-expiry replacements are optional and
+    keep the old *fresh at pin* version on failure. All requests use the
+    same account, quota, deadline and snapshot byte limits as lazy loading.
+    """
+    if not items or not allow_network() or client.disabled or run.remaining<=0.:
+        return 0,0.
+    now=client.clock()
+    window=min(30.,max(0.,float(settings.get('traffic_ttl',300))*.25))
+    cutoff=now+window
+    missing=[k for k in items if k not in run.snapshot]
+    # Only coalesce when something actually expired/disappeared. Do not
+    # continually renew still-fresh evidence on movement-only calculations.
+    if not missing: return 0,0.
+    early=[k for k in items if k in run.snapshot and run.snapshot[k].expires<=cutoff
+           and (run.snapshot[k].received is None or now-run.snapshot[k].received>=window)]
+    pending=list(dict.fromkeys(missing+early))
+    pending=[k for k in pending if k not in run.attempted_tiles]
+    pending=pending[:max(0,run.max_requests-run.requests)]
+    if not pending or run.iterations>=run.max_iterations: return 0,0.
+    run.iterations+=1
+    count=0;spent_total=0.
+    terminal={'auth_disabled','http_401','http_403','ledger_error','time_limit'}
+    nonrequests={'cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'}
+    for offset in range(0,len(pending),3):
+        if run.remaining<=0. or client.disabled or not allow_network(): break
+        group=pending[offset:offset+3]
+        batched=hasattr(client,'fetch_batch') and len(group)>1 and run.remaining>=6.
+        if batched:
+            rows=await client.fetch_batch(group,settings,remaining=run.remaining,
+                                          allow_network=allow_network,refresh_before=cutoff)
+        else:
+            rows=[]
+            for kind,tile in group:
+                if run.remaining<=0. or not allow_network(): break
+                metrics={};started=client.clock()
+                entry,status=await client.fetch(kind,tile,settings,deadline=started+run.remaining,
+                                                metrics=metrics,refresh_before=cutoff)
+                spent=metrics.get('network_seconds',max(0.,client.clock()-started))
+                rows.append((kind,tile,entry,status,spent))
+                # Account sequential time immediately for following requests.
+                run.remaining=max(0.,run.remaining-spent)
+                if status in terminal: break
+        stop=False
+        for kind,tile,entry,status,spent in rows:
+            key=(kind,tile);old=run.snapshot.get(key)
+            run.attempted_tiles.add(key)
+            if batched: run.remaining=max(0.,run.remaining-spent)
+            spent_total+=spent
+            if status not in nonrequests: run.requests+=1
+            if status in terminal: stop=True
+            if status=='time_limit': run.remaining=0.
+            if entry is None: continue
+            if old is not None and entry.expires<=old.expires: continue
+            size=sum(v.size_bytes for v in run.snapshot.values())-(old.size_bytes if old else 0)+entry.size_bytes
+            if size>run.max_snapshot_bytes: continue
+            run.snapshot[key]=entry;count+=1
+        if stop: break
+    return count,spent_total
+
+
+async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=()):
     """Return nominal snapshot and separate model-coverage diagnostics.
 
     No live-world certificate: geometric map matching, absent probe coverage,
@@ -116,6 +181,14 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     proof_deferred=0
     matching_s=nominal_s=proof_s=0.
     network_s=0.
+    prefetched=0
+    if not run.traffic_started:
+        run.traffic_started=True
+        if not cache_only and full_snap_coverage and strategy!='raster':
+            prefetched,network_s=await prefetch_witness(client,settings,run,
+                tuple(k for k in previous_witness if k[0]=='vector' and relevant(k[1])),allow_network)
+            if prefetched:
+                run_debug(_LOG,'TRAFFIC witness prefetch refreshed=%d network_budget_s=%.3f',prefetched,network_s)
     async def prove():
         nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
         started=time.monotonic()
@@ -379,6 +452,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     entries=list(vector_tiles.values())+list(raster_tiles.values())
     expiry=min((e.expires for e in entries),default=None)
     run.used_expiries=tuple(e.expires for e in entries)
+    run.witness_items=()
     expired=sum(t<=client.clock() for t in run.used_expiries)
     # Prefer the verified incumbent over an unverified optimistic shortcut.
     # Its graph bound is that of the lower search, not its restricted graph.
@@ -417,7 +491,12 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         else: local_lower=None
     else:
         path_counts={};complete=conditional=path_complete=False;local_lower=None;closure=False
-    if conditional and blocked!='osm_first': blocked=None
+    if conditional and blocked!='osm_first':
+        blocked=None
+        if not raster_tiles:
+            # All matched evidence can contribute to the lower proof, not
+            # just the chosen route. Route evidence is refreshed first.
+            run.witness_items=tuple(('vector',t) for t in sorted(vector_tiles,key=lambda t:(t not in used_tiles,t)))
     elif blocked is None: blocked='optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path'
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
@@ -518,8 +597,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             meta['traffic_raster_relative_unbounded_arcs']=sum(hi==inf for lo,hi in raster_intervals)
             _DETAIL.debug('TRAFFIC raster relative intervals (conditional OSM free-flow assumption) arcs=%d unbounded=%d',meta['traffic_raster_relative_interval_arcs'],meta['traffic_raster_relative_unbounded_arcs'])
         _DETAIL.debug('TRAFFIC path coverage metres=%s seconds=%s observed_vector_m=%.1f observed_vector_s=%.1f osm_gap_fallback_m=%.1f',meta['traffic_path_m_by_state'],meta['traffic_path_seconds_by_state'],observed_m,observed_s,fallback_m)
-    run_debug(_LOG,'TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s matching_s=%.3f nominal_s=%.3f proof_s=%.3f network_budget_s=%.3f deferred_proofs=%d',
-               status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional,matching_s,nominal_s,proof_s,network_s,proof_deferred)
+    run_debug(_LOG,'TRAFFIC done status=%s reason=%s vector=%d raster=%d requests=%d iterations=%d gap_s=%s complete=%s matching_s=%.3f nominal_s=%.3f proof_s=%.3f network_budget_s=%.3f deferred_proofs=%d prefetched=%d',
+               status,blocked,meta['traffic_vector_tiles_used'],meta['traffic_raster_tiles_used'],run.requests,run.iterations,local_gap,conditional,matching_s,nominal_s,proof_s,network_s,proof_deferred,prefetched)
     _DETAIL.debug('TRAFFIC individual_seconds static=%s current=%s closure_arcs=%d requests=%d iterations=%d budgets=%s',initial.get('individual_seconds') if initial else None,result.get('individual_seconds') if result else None,sum(o.estimate==inf for o in obs.values()),run.requests,run.iterations,client.used)
     # Keep the immutable nominal matching model for optional GPS sensitivity.
     # This is internal solver metadata, not an entity attribute or a cache file.

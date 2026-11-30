@@ -180,12 +180,18 @@ class SlotConfiguration:
                 notify=getattr(self.coordinator,'async_update_listeners',None)
                 if notify is not None:notify()
             if pending and all(trackers):
-                self.timer=self.hass.loop.call_later(self.DEBOUNCE_SECONDS,self.commit)
+                if self.reload_requested:
+                    # An already scheduled native reload can run at any
+                    # moment. Update its target now, not after another timer.
+                    self.commit()
+                else:
+                    self.timer=self.hass.loop.call_later(self.DEBOUNCE_SECONDS,self.commit)
             elif self.reload_requested:
                 # A previously complete transaction already requested a HA
                 # reload. Do not start it with a subsequently incomplete count.
                 self._set_committed(self.coordinator.person_count)
                 self.prepared_count=self.coordinator.person_count
+                sync_slot_registry(self.hass,self.entry,self.prepared_count)
         return pending
 
     def _set_committed(self,count):
@@ -202,6 +208,10 @@ class SlotConfiguration:
         # Revalidate at the actual commit boundary (sources can change
         # while the user is editing or the debounce timer is running).
         if validate_sources(proposed,count,excluded_trackers(self.hass)):
+            if self.reload_requested:
+                self._set_committed(self.coordinator.person_count)
+                self.prepared_count=self.coordinator.person_count
+                sync_slot_registry(self.hass,self.entry,self.prepared_count)
             return
         if count==self.coordinator.person_count and not self.reload_requested:return
         if self.reload_requested and self.prepared_count==count and preference(self.entry,'person_count')==count:return

@@ -45,8 +45,8 @@ class SourceSelect(MeetingEntity,SelectEntity):
 
     @property
     def options(self):
+        if not self.available:return [UNASSIGNED]
         selected=configured_trackers(desired_settings(self._entry))
-        if not self.available or self.i>=len(selected):return [UNASSIGNED]
         excluded=set(excluded_trackers(self.hass))|{t for i,t in enumerate(selected) if i!=self.i and t}
         candidates={s.entity_id for domain in DOMAINS for s in self.hass.states.async_all(domain)}
         own=selected[self.i]

@@ -9,3 +9,9 @@
 No migration or new dependencies.
 
 - Warm certified vector traffic refreshes can prioritize missing nominal-path tiles before the upper/lower proof; a final proof is mandatory even after download failure or budget exhaustion. Separate matching, nominal, proof and network-budget timing.
+
+- Prior certified vector evidence is prefetched before matching/solving, including near-expiry tiles within a conservative bounded window; failed renewals retain the original fresh-at-pin entry. Current-search versions remain frozen after model evaluation starts.
+- Append-only public-road union-find reuses previous components without mutating them; exact binary length totals preserve cold/incremental equivalence. Unresolved open public components receive map-frontier priority and detailed snap reasons.
+- Version/epoch/index-file-identity PBF coverage memo and bounded search-local decoded tile memo (12 records, 8 MiB decoded data), no on-disk schema changes.
+- Suppress redundant successful fast HA refresh logs, distinguish nested phase own time, show uncertainty status, and keep per-proof worker traces opt-in.
+- Fixed-target solver caches horizons and avoids unused node-state lists and duplicate heuristic evaluation.

@@ -11,7 +11,7 @@ from copy import deepcopy
 from collections import OrderedDict
 from threading import Event
 from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
-from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due
+from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due, install_quiet_refresh_filter
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
@@ -48,6 +48,7 @@ from .bounds import geometric_lower_seconds, gps_free_seconds
 from types import SimpleNamespace
 
 _LOGGER = logging.getLogger(__name__)
+install_quiet_refresh_filter(_LOGGER)
 _DETAIL_LOGGER = DetailLogger(__name__)
 BUDGET_WINDOW_SECONDS = 86400
 HTTP_TIMEOUT = 210
@@ -2445,11 +2446,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 summary=refresh_summary_due(getattr(self,'_last_log_summary',None),data,elapsed,time.monotonic())
                 if summary is not None:
                     self._last_log_summary=summary
-                    self.log('END refresh elapsed=%.3fs status=%s mode=%s travel_s=%s gap_s=%s certified=%s traffic=%s traffic_reason=%s pending=%s gps=%s gps_missing=%s gps_stale=%s reason=%r',
+                    self.log('END refresh elapsed=%.3fs status=%s mode=%s travel_s=%s gap_s=%s certified=%s traffic=%s traffic_reason=%s pending=%s gps=%s gps_missing=%s gps_stale=%s uncertainty=%s reason=%r',
                              elapsed,data.get('status'),data.get('calculation_mode'),data.get('travel_seconds'),
                              data.get('optimality_gap_seconds'),data.get('within_tolerance'),data.get('traffic_status'),
                              data.get('traffic_reason'),data.get('search_pending'),data.get('position_quality'),
-                             data.get('gps_missing_sources'),data.get('gps_stale_sources'),data.get('reason'))
+                             data.get('gps_missing_sources'),data.get('gps_stale_sources'),data.get('uncertainty_status'),data.get('reason'))
             self.detail('RESULT data=%r', data)
             return data
         except asyncio.CancelledError:

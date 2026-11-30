@@ -1573,3 +1573,6 @@ logger:
 Normal debug output uses compact refresh, map, solver and traffic summaries. Identical fast refreshes are suppressed until a state change or a 60-second heartbeat. A refresh still running emits a WAIT line every 15 seconds with its current phase; slow phases report elapsed time. Overpass logs separate response-header, body and parsing time. PBF indexing reports phase progress at most every 30 seconds plus transitions.
 
 For a short targeted investigation, explicitly enable `custom_components.meetup.detail: debug` (or a specific module's `.detail` logger). This is opt-in even when the parent integration is set to debug. Detailed diagnostics may include coordinates, entity identifiers and tile indices; remove that setting again before sharing logs.
+
+
+Certified vector traffic refreshes may request previously used missing tiles before solving, and coalesce nearby expirations within at most 30 seconds (25% of configured TTL). Early refreshes count toward the existing traffic budget, keep still-valid pinned data on failure, and never replace data after model evaluation begins. All updated bounds are recomputed. The compact debug log reports exclusive phase time, snap-component diagnostics and the uncertainty status; redundant fast successful Home Assistant coordinator lines are filtered.

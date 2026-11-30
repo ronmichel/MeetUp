@@ -576,10 +576,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]*(1.-1e-10)
             heuristics[i][node]=h
         return h
-    def horizon(i):
-        # Keep a little more than the certificate's two-metre safety margin.
-        # Any unsettled state's complete prefix+air bound is at least this.
-        return max(finals.get(i,(inf,))[0],fixed_proof_horizon)+(3./speeds[i] if astar else 0.)
+    # Only finish() can tighten a fixed-target horizon. Cache it per source
+    # rather than looking up finals and dividing for every popped state.
+    horizons=[inf]*n
+    def horizon(i): return horizons[i]
     common=set.intersection(*(set(profiles[modes[i]].stops) for i in mobile)) if anchor is None else set()
     shared = (set.intersection(*(set(profiles[modes[i]].meeting_segments) for i in mobile))
               if anchor is None else set())
@@ -630,7 +630,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     pending=[{} for _ in points]; settled=[{} for _ in points]; arrivals=[{} for _ in points]
     prev=[{} for _ in points]; lengths=[{} for _ in points]; start_offset=[{} for _ in points]
     heap=[]; target_choices={}; offsets=[0.]*n; best=inf; best_node=None; counts=defaultdict(int)
-    finals={}; start_choices={}; snap_edges=[set() for _ in points]; snap_positions=[[] for _ in points]; at_node=[defaultdict(list) for _ in points]
+    finals={}; start_choices={}; snap_edges=[set() for _ in points]; snap_positions=[[] for _ in points]; at_node=[defaultdict(list) for _ in points] if anchor is None else None
     def model_weight(i,a): return (car_times.get((a.edge,a.forward),a.base_time_s) if i in traffic_sources else a.base_time_s) if modes[i]=='car' else a.length/speeds[i]
     def weight(i,a):
         if allowed_arcs is not None and modes[i]=='car' and i in traffic_sources and (a.edge,a.forward) not in allowed_arcs:
@@ -713,14 +713,15 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # candidate is still independently checked and evaluated.
             found=sorted(found,key=lambda c:(c[2],distance(hint,interpolate(profile.graph.nodes[profile.graph.edges[c[0]].u],profile.graph.nodes[profile.graph.edges[c[0]].v],c[1])),c[0],c[1]))
         return found
-    def offer(i,state,t,metres,offset,link,root=None):
+    def offer(i,state,t,metres,offset,link,root=None,*,priority=None):
         if t < pending[i].get(state,inf):
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
             if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
-            heappush(heap,(t+remaining(i,state[0]),i,state,t))
+            heappush(heap,(t+remaining(i,state[0]) if priority is None else priority,i,state,t))
     def finish(i,t,metres,offset,state,tail,target_offset,root=None,target=None):
         if t < finals.get(i,(inf,))[0]:
             finals[i]=(t,metres,offset,state,tail,target_offset)
+            horizons[i]=max(t,fixed_proof_horizon)+(3./speeds[i] if astar else 0.)
             final_snaps[i]=(root if root is not None else roots[i].get(state),target)
     for i in mobile:
         profile=profiles[modes[i]]
@@ -789,7 +790,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if anchor is not None and priority>horizon(i):
             continue
         settled[i][state]=t; node=state[0]; profile=profiles[modes[i]]
-        at_node[i][node].append(state)
+        if at_node is not None: at_node[i][node].append(state)
         if node not in arrivals[i]:
             arrivals[i][node]=(t,state)
             if anchor is None and node in common:
@@ -810,8 +811,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             w=weight(i,a)
             if not isfinite(w): continue
             nd=t+w
-            if nd<=best+extra and nd+remaining(i,a.v)<=h_limit:
-                offer(i,make_state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)))
+            if nd<=best+extra:
+                next_priority=nd+remaining(i,a.v)
+                if next_priority<=h_limit:
+                    offer(i,make_state(a.v,a.way,a.u),nd,lengths[i][state]+a.length,start_offset[i][state],(state,(a.edge,a.forward,0. if a.forward else 1.,1. if a.forward else 0.)),priority=next_priority)
     def path(i,state,tail=None):
         out=[] if tail is None else [tail]
         while state is not None:

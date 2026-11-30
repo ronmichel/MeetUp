@@ -225,7 +225,9 @@ def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progre
     if failed_index is not None and failed_index >= len(candidates[0].clearance_m):
         raise ValueError("Invalid real tracker index")
     if failed_index is not None:
-        return sorted((c for c in candidates if c.clearance_m[failed_index] <= max_snap + SAFETY_M),
+        domains=(fixed_progress or {}).get('snap_m') or ()
+        radius=domains[failed_index] if failed_index<len(domains) else max_snap
+        return sorted((c for c in candidates if c.clearance_m[failed_index] <= radius + SAFETY_M),
                       key=lambda c: (c.clearance_m[failed_index], c.lower_cost, c.key or (0, 0)))
     # A partial fixed-target solve already knows which sources are connected.
     # Only missing routes can establish feasibility. Prioritize their snaps

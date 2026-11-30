@@ -32,7 +32,7 @@ from .const import DEFAULTS, DEFAULT_SPEED, DOMAIN, VERSION, MIB, configured_spe
 from .bounds import source_metadata, select_time_result
 from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_count, scenario_edge_limit, estimate_mixed, mixed_preflight
 from .routing import validate_points, bbox_area, distance, from_osm, solve, solve_zone, SnapError, preserve_way_prefix
-from .snap_recovery import recover_local_snap, walking_start_recovery
+from .snap_recovery import recover_local_snap, walking_start_recovery, car_stop_reachability
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
@@ -1855,11 +1855,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             network_pending=any(self._fixed_progress.get(k) for k in ('gps_snap_network_pending','walking_snap_network_pending'))
             graph_sealed = result is None and not network_pending and (self.boundary_details or {}).get('graph_no_route', False)
             priority_result=getattr(self,'_map_priority_result',None) or result
-            snap_radius=self.settings['max_snap']
-            snap_domains=self._fixed_progress.get('snap_m') or ()
-            if failed_index is not None and failed_index<len(snap_domains):
-                snap_radius=snap_domains[failed_index]
-            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, snap_radius, None if network_pending else failed_index,
+            ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, self.settings['max_snap'], None if network_pending else failed_index,
                                   fixed_progress=self._fixed_progress)
             # If there is an upper bound, never fetch a cell that cannot
             # improve it by the requested tolerance, except to certify snaps.
@@ -2995,6 +2991,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                  slot,diagnostic['projected'],diagnostic['public'],diagnostic['excluded'],diagnostic['outside_main'],
                                  diagnostic['nearest_public_m'],diagnostic['selected_m'],diagnostic['open_components'],diagnostic['frontier_cells'])
                 if stage==2:
+                    # A wider car/zone attachment cannot repair a missing
+                    # walking start. Keep the failed source's normal radius.
+                    if error is not None and modes[error.index]=='walking':break
                     # A strict GPS start that already snapped in the normal radius
                     # cannot be improved by expanding it just to repair the target.
                     counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
@@ -3014,7 +3013,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
                 domain=solve_kwargs['snap_radii']
                 reach=self._fixed_progress.pop('walking_car_reachability',None)
-                shared,possible,car_frontier=reach if reach is not None else (set(),set(),())
+                shared,possible,car_frontier=(await self.hass.async_add_executor_job(partial(car_stop_reachability,
+                    profiles['car'].graph,coverage,*reach,index.nodes,candidates,self.search_cancel_probe()))
+                    if reach is not None else (set(),set(),()))
                 plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
                     profiles['walking'].graph,coverage,points,slots,normal,candidates,
                     target=points[anchor] if anchor is not None else None,
@@ -3347,6 +3348,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 snap_log=self.log if exact is None or alternative else self.detail
                 snap_log('ZONE SNAP radius_m=%s alternative=%s candidates=%s found=%s error=%s',radius,alternative,self._fixed_progress.get('zone_target_candidates'),exact is not None,str(error) if error else None)
                 if exact is not None: break
+                if error is not None and error.index!=speeds.index(0):break
                 if (radius==normal and extended>normal and error is None and getattr(self,'_defer_wide_snap',False)):
                     self._fixed_progress['wide_snap_deferred']=True
                     graph_bounds={'skip_reason':'wide_snap_deferred'}

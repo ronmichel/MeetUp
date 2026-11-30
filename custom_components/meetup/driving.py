@@ -1008,10 +1008,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
     if (result is None and anchor is None and fixed_progress is not None
             and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
-        from .snap_recovery import car_stop_reachability
-        fixed_progress['walking_car_reachability']=car_stop_reachability(
-            profiles['car'].graph,coverage,common,[arrivals[i] for i in mobile if modes[i]=='car'],
-            index.nodes,candidates or (),cancel)
+        # Transfer ownership of the already settled maps only on a failed
+        # solve. Compute component recovery once, after any wider attempt.
+        fixed_progress['walking_car_reachability']=(common,[arrivals[i] for i in mobile if modes[i]=='car'])
     if anchor is not None and fixed_progress is not None:
         fixed_progress.update(unreachable=tuple(i for i in mobile if i not in finals),
                               snap_m=tuple(radii if optimize_car_snaps else offsets), anchor=anchor)

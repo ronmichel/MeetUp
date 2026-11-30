@@ -255,7 +255,7 @@ class TileDisk:
             result[key]=record
             after=identity(key)
             size=getattr(record,'decoded_bytes',None)
-            if after is not None and record.disk_identity==after and record.fingerprint is not None and size is not None and size<=8*1024*1024:
+            if after is not None and getattr(record,'disk_identity',None)==after and getattr(record,'fingerprint',None) is not None and size is not None and size<=8*1024*1024:
                 memo[key]=(after,record)
                 while len(memo)>12 or sum(v[1].decoded_bytes or 0 for v in memo.values())>8*1024*1024:
                     memo.popitem(last=False)

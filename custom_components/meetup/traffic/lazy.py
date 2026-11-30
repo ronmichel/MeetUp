@@ -367,6 +367,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         # An earlier graph generation may already have attempted these tiles.
         missing=[t for t in missing if any((k,t) not in attempted for k in (('raster',) if t in halo_fetch else ('vector',) if strategy=='vector' or t in raster_tiles else ('raster',) if strategy=='raster' else ('vector','raster')))]
         if not missing: break
+        if run.witness_error in ('auth_disabled','http_401','http_403','ledger_error'):
+            blocked=run.witness_error;break
         if cache_only or not allow_network(): blocked='cache_only';break
         gate_candidate=optimistic if optimistic is not None else query_result
         gate_bounds=({**optimistic_bounds,'traffic_optimistic_model':not relaxed or optimistic_bounds.get('optimistic_boundary',False),

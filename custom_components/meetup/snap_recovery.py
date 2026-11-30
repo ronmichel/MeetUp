@@ -34,7 +34,7 @@ class Components:
     reachability test. Keeping it separate avoids declaring one-way paths
     locally isolated simply because a forward search did not find a route.
     """
-    def __init__(self, graph, coverage, cancel=None):
+    def __init__(self, graph, coverage, cancel=None, *, markers=()):
         self.graph = graph
         self.coverage = coverage
         self.labels = {}
@@ -43,6 +43,8 @@ class Components:
         self.boxes = {}
         self.cancel=cancel
         self.open_nodes={}
+        self.markers=markers
+        self.marker_hits={}
 
     def inside(self, p):
         return strictly_covered(p,self.coverage.keys,self.boxes)
@@ -60,11 +62,14 @@ class Components:
         bidirectional = True
         pending = [root]
         outside=[]
+        hits=[False]*len(self.markers)
         iterations=0
         while pending:
             iterations+=1
             if iterations&255==0: check_cancelled(self.cancel)
             u = pending.pop()
+            for i,marker in enumerate(self.markers):
+                if not hits[i] and u in marker:hits[i]=True
             if not self.inside(graph.nodes[u]):
                 closed = False
                 outside.append(graph.nodes[u])
@@ -76,6 +81,7 @@ class Components:
                     self.labels[v] = label
                     pending.append(v)
         self.open_nodes[label]=tuple(outside)
+        self.marker_hits[label]=tuple(hits)
         self.closed[label] = closed
         self.bidirectional[label] = bidirectional
         return label
@@ -106,11 +112,12 @@ def car_stop_reachability(graph,coverage,common,arrivals,open_nodes,candidates,c
             continue
         if components is None:
             components=Components(graph,coverage,cancel)
-            # Only stops relevant to both road profiles are tested.
-            for node in common:
-                components.label_node(node)
+            # Traverse each OPEN car component at most once; never scan
+            # closed unrelated islands solely to prove they are closed.
+            for node,_ in open_nodes:
+                if node in graph.nodes:components.label_node(node)
             open_labels={label for label,closed in components.closed.items() if not closed}
-            potential={node for node in common if components.labels[node] in open_labels}
+            potential={node for node in common if components.labels.get(node) in open_labels}
         possible.intersection_update(reached.keys() | potential)
         frontier.update(components.frontier(open_labels,candidates))
         cells={c.key:c.key for c in candidates if c.key is not None}
@@ -131,7 +138,9 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
     """
     indices=tuple(indices)
     if not indices: return {},False,()
-    components=Components(graph,coverage,cancel)
+    shared_nodes=set(shared_nodes or ())
+    possible_shared_nodes=set(shared_nodes if possible_shared_nodes is None else possible_shared_nodes)
+    components=Components(graph,coverage,cancel,markers=(shared_nodes,possible_shared_nodes) if target is None else ())
     try:
         original={i:nearest(graph,points[i],max_distance=max_snap) for i in indices}
     except ValueError:
@@ -147,12 +156,11 @@ def walking_start_recovery(graph,coverage,points,indices,max_snap,candidates,*,t
         possible={components.label(c) for c in targets}
     else:
         possible=None
-    shared_nodes=set(shared_nodes or ())
-    possible_shared_nodes=set(shared_nodes if possible_shared_nodes is None else possible_shared_nodes)
-    # Label membership is populated lazily for candidate components.
+    # Mark reachable stops during component traversal, not by repeatedly
+    # scanning the whole shared-road network for each alternative snap.
     def serves(label,nodes=shared_nodes):
         if target is not None:return label in possible
-        return any(components.labels.get(node)==label for node in nodes)
+        return components.marker_hits[label][int(nodes is possible_shared_nodes)]
     distinct=len(set(labels.values()))>1
     open_labels={v for v in labels.values() if not components.closed[v]}
     # For a fixed destination, another pedestrian's component is irrelevant.

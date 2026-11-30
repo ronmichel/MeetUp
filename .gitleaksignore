@@ -6,3 +6,5 @@
 992b54fd5304fe4a76ecf0e57556513ec45b52e3:tests/test_audit_0323.py:generic-api-key:126
 # Verified false positive: clearing the internal GPS uncertainty memo, not a credential.
 728253d0197c93738ed9e797c743dee7cdefb2a4:custom_components/meetup/coordinator.py:generic-api-key:725
+# Verified false positive: test resets the internal uncertainty memo to None.
+b23aa3f3598093b4b4bb49cbf1c450dc086582a6:tests/test_short_mode_switch_0336.py:generic-api-key:106

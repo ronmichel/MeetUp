@@ -201,8 +201,8 @@
         "name": "Reisezeit {tracker}"
       },
       "individual_route": {
-          "name": "Routenlänge {tracker}"
-        },
+        "name": "Routenlänge {tracker}"
+      },
       "departure_time": {
         "name": "Aufbruchzeit {tracker}"
       },
@@ -222,25 +222,28 @@
     "device_tracker": {
       "location": {
         "name": "Treffpunkt"
+      },
+      "coordinate_source": {
+        "name": "{tracker}"
       }
     },
     "switch": {
-      "car_mode": {
-        "name": "Automodus {tracker}"
-      },
-      "stationary_mode": {
-        "name": "Stationär {tracker}"
-      },
       "traffic_mode": {
         "name": "Verkehrsinformationen verwenden {tracker}"
-      },
-      "mixed_routing_mode": {
-        "name": "Gemischtes Routing erlauben ({tracker})"
       }
     },
     "select": {
       "source": {
         "name": "Koordinatenquelle {slot}"
+      },
+      "travel_mode": {
+        "name": "Bewegungsmodus {tracker}",
+        "state": {
+          "stationary": "Stationär",
+          "walking": "Fußgänger",
+          "car": "Auto",
+          "taxi": "Taxi"
+        }
       }
     }
   },

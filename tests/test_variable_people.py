@@ -323,8 +323,10 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             entry=types.SimpleNamespace(runtime_data=c,entry_id='e',title='MeetUp')
             entities=[];await sensor.async_setup_entry(c.hass,entry,entities.extend)
             await tracker.async_setup_entry(c.hass,entry,entities.extend)
-            self.assertEqual(len(entities),5+5*n)
+            self.assertEqual(len(entities),5+6*n)
             self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
+            self.assertEqual([e.entity_id for e in entities if isinstance(e,tracker.CoordinateTracker)],
+                             [f'device_tracker.meetup_coordinate_source_{i+1}' for i in range(n)])
             for i in range(n):
                 for key,translation in ((f'person_{i+1}','individual_time'),(f'route_{i+1}','individual_route'),(f'departure_{i+1}','departure_time'),(f'departure_status_{i+1}','departure_status'),(f'departure_delay_{i+1}','departure_delay')):
                     entity=next(e for e in entities if e._attr_unique_id=='e_'+key)

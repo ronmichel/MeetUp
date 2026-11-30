@@ -105,10 +105,14 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
         exc.HomeAssistantError=type('HomeAssistantError',(Exception,),{})
         event=types.ModuleType('homeassistant.helpers.event')
         event.async_track_state_added_domain=event.async_track_state_removed_domain=lambda *args:lambda:None
+        restore=types.ModuleType('homeassistant.helpers.restore_state')
+        restore.RestoreEntity=type('RestoreEntity',(),{})
+        restore.ExtraStoredData=type('ExtraStoredData',(),{})
         core=types.ModuleType('homeassistant.core');core.callback=lambda f:f
         with patch.dict(sys.modules,{'tile_test.entity':entity,'tile_test.sensor':sensor,'tile_test.config_flow':flow,
                                      'homeassistant.components.select':select,'homeassistant.exceptions':exc,
-                                     'homeassistant.helpers.event':event,'homeassistant.core':core}):
+                                     'homeassistant.helpers.event':event,'homeassistant.core':core,
+                                      'homeassistant.helpers.restore_state':restore}):
             mod=importlib.import_module('tile_test.select')
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
@@ -124,11 +128,12 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
             hass=types.SimpleNamespace(states=states,config_entries=types.SimpleNamespace(async_update_entry=update))
             entities=[]
             await mod.async_setup_entry(hass,entry,entities.extend)
-            self.assertEqual(len(entities),3)
+            self.assertEqual(len(entities),6)
             for item in entities: item.hass=hass
             with patch.object(mod,'excluded_trackers',return_value=['device_tracker.meetup']),patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):
                 source=entities[0]
                 self.assertEqual(source._attr_unique_id,'test_source_1')
+                self.assertEqual(source.entity_id,'select.meetup_coordinate_source_1')
                 self.assertNotIn('person.a',source.options)
                 self.assertNotIn('device_tracker.meetup',source.options)
                 await source.async_select_option('zone.new')
@@ -140,6 +145,7 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
                 await source.async_select_option(mod.UNASSIGNED)
                 self.assertEqual(source.current_option,mod.UNASSIGNED)
                 self.assertEqual(source._attr_unique_id,'test_source_1')
+                self.assertFalse(entities[3].available)
 
 
 class DynamicNames(unittest.TestCase):

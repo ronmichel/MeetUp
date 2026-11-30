@@ -2691,6 +2691,30 @@ class MeetingCoordinator(DataUpdateCoordinator):
                      for i,(car, stationary) in enumerate(zip(getattr(self, 'car_modes', [False]*count),
                                                 getattr(self, 'stationary_modes', [False]*count))))
 
+    def travel_mode_preference(self,index):
+        if self.car_modes[index]:
+            return 'taxi' if getattr(self,'mixed_routing_modes',[False]*len(self.car_modes))[index] else 'car'
+        return 'stationary' if self.stationary_modes[index] else 'walking'
+
+    @callback
+    def set_travel_mode(self,index,mode,*,restore=False):
+        """Atomically map a UI selection to the existing routing flags."""
+        if mode not in ('stationary','walking','car','taxi'):
+            raise ValueError('Invalid travel mode')
+        if restore and index in self._explicit_modes:return
+        if not restore:
+            if self.requested_source_is_zone(index):return
+            self._explicit_modes.add(index)
+        if not hasattr(self,'mixed_routing_modes'):
+            self.mixed_routing_modes=[False]*len(self.car_modes)
+            self._mixed_routing_explicit=set()
+        before=(self.requested_modes(),self.requested_mixed_routing())
+        self.car_modes[index]=mode in ('car','taxi')
+        self.stationary_modes[index]=mode=='stationary'
+        self.mixed_routing_modes[index]=mode=='taxi'
+        if before!=(self.requested_modes(),self.requested_mixed_routing()):
+            self._mode_changed()
+
     def physical_modes(self):
         return getattr(self, '_mode_snapshot', None) or self.requested_modes()
 

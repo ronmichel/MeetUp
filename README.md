@@ -40,7 +40,7 @@ current entry schema uses version 1 for new installations. Remove any previous v
    configuration directory's `custom_components/` folder.
 3. Restart Home Assistant. Add the integration by searching for **MeetUp**.
 4. Choose a name and **2, 3 or 4 coordinate sources**, then configure routing settings.
-   No source needs to be selected during setup. The count is immutable for this entry.
+   No source needs to be selected during setup. The initial count is two; change it with the native count entity.
 5. Open the MeetUp device and assign each **Coordinate source** select entity to a
    distinct `person.*`, `device_tracker.*` or `zone.*`. The `__unassigned__` option
    clears a slot. MeetUp waits until all configured sources are available.
@@ -68,7 +68,7 @@ If the normal-domain route is infeasible, the mobile radius is increased by
 reported GPS accuracy, capped by `car_gps_recovery_m` (default 500 m,
 range 0–1000 m). The independent fixed-target radius can grow to
 `car_target_recovery_m` (default 500 m, range 0–3000 m); zero disables that
-extension and the normal radius is never reduced. Both are advanced settings.
+extension and the normal radius is never reduced. Both are integration-wide settings.
 Recovery also applies when traffic closures disconnect the normal model, with
 the same pinned traffic observations and quota. Unreachable normal snaps do
 not by themselves prove disconnection. Geographic certification covers the
@@ -242,7 +242,7 @@ remain valid, with distinct fixed targets reported as conflicts.
 Choose a Home Assistant `zone.*` alongside `person.*` or `device_tracker.*`.
 The configured centre is a fixed target, regardless of occupancy, radius,
 or time since the last zone update. As of 0.3.30 the native source selects change these assignments live.
-The options form shows walking speeds only for mobile or unassigned sources. Zone mode switches
+The walking speed number is available only for active mobile or unassigned sources. Zone mode controls
 are unavailable and cannot change the fixed mode; their IDs are retained
 for compatibility if a mobile source is selected later. Even sub-threshold
 zone-centre edits trigger a new calculation. If the centre changes again during

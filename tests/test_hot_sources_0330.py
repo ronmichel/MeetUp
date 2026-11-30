@@ -127,9 +127,12 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
                 c.request_source_settings(mod.entry_settings(e.data,e.options))
             hass=types.SimpleNamespace(states=states,config_entries=types.SimpleNamespace(async_update_entry=update))
             entities=[]
-            with patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i] if i<len(c.requested_trackers()) else str(i+1)):
                 await mod.async_setup_entry(hass,entry,entities.extend)
-            self.assertEqual(len(entities),6)
+            self.assertEqual(len(entities),8)
+            self.assertFalse(entities[3].available)
+            self.assertFalse(entities[7].available)
+            self.assertFalse(entities[3]._attr_entity_registry_enabled_default)
             for item in entities: item.hass=hass
             with patch.object(mod,'excluded_trackers',return_value=['device_tracker.meetup']),patch.object(mod,'source_name',side_effect=lambda c,i:c.requested_trackers()[i]):
                 source=entities[0]
@@ -146,10 +149,10 @@ class NativeSourceSelectTests(unittest.IsolatedAsyncioTestCase):
                 await source.async_select_option(mod.UNASSIGNED)
                 self.assertEqual(source.current_option,mod.UNASSIGNED)
                 self.assertEqual(source._attr_unique_id,'test_source_1')
-                self.assertFalse(entities[3].available)
+                self.assertFalse(entities[4].available)
                 # A mode selection must publish exactly one transition:
                 # no intermediate strict car route when selecting Taxi.
-                mode=entities[3]
+                mode=entities[4]
                 self.assertEqual(mode.entity_id,'select.meetup_travel_mode_1')
                 await source.async_select_option('device_tracker.new')
                 self.assertTrue(mode.available)
@@ -257,8 +260,8 @@ class StoredSourcePreferences(unittest.IsolatedAsyncioTestCase):
         opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
         with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',return_value='settings'):
             await opts.async_step_init()
-            result=await opts.async_step_settings({'endpoint':'https://example.org/api','speed_2':6.})
-        self.assertEqual(result['data']['speed_1'],7.5)
+            result=await opts.async_step_init({'endpoint':'https://example.org/api'})
+        self.assertNotIn('speed_1',result['data'])
         self.assertEqual(flow.entry_settings(data,result['data'])['speed_1'],7.5)
         self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':'zone.b'},2),{'base':'all_zone_sources'})
         self.assertEqual(flow.validate_sources({'tracker_1':'zone.a','tracker_2':''},2,allow_unassigned=True),{})

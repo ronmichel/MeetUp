@@ -277,27 +277,38 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(configured_speeds(data),(3.6,)+(5.,)*(n-1))
             self.assertEqual(flow.validate({**data,'tracker_2':data['tracker_1']}),{'base':'duplicate_trackers'})
             self.assertEqual(flow.validate({**data,f'speed_{n+1}':5}),{'base':'invalid_person_count'})
-            combined=entry_settings(data,{'person_count':5,'speed_1':7.,f'speed_{n+1}':9.,f'tracker_{n+1}':'person.extra'})
+            with self.assertRaises(ValueError):entry_settings(data,{'person_count':5})
+            combined=entry_settings(data,{'speed_1':7.,f'speed_{n+1}':9.,f'tracker_{n+1}':'person.extra'})
             self.assertEqual(combined['person_count'],n);self.assertEqual(len(configured_trackers(combined)),n)
             self.assertEqual(combined['speed_1'],7.);self.assertNotIn(f'speed_{n+1}',combined)
-            # Exercise both flow steps with schema generation isolated from HA selectors.
-            f=flow.MeetUpConfigFlow();f.hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[]))
-            f.async_show_form=lambda **kw:kw;f.async_create_entry=lambda **kw:kw
-            o=flow.MeetUpOptionsFlow();o.hass=f.hass;o.config_entry=types.SimpleNamespace(entry_id='self',data=data,options={})
-            o.async_show_form=lambda **kw:kw;o.async_create_entry=lambda **kw:kw
-            with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',side_effect=lambda v,c,*a,**kw:c),patch.object(flow,'source_schema',side_effect=lambda v,c,*a:c),patch.object(flow,'setup_schema',return_value='setup'):
-                first=await f.async_step_user();self.assertEqual(first['step_id'],'user')
-                invalid=await f.async_step_user({'name':'MeetUp','person_count':True});self.assertIn('person_count',invalid['errors'])
-                second=await f.async_step_user({'name':'MeetUp','person_count':str(n)});self.assertEqual(second['step_id'],'settings');self.assertEqual(second['data_schema'],n)
-                payload={k:v for k,v in data.items() if k!='person_count'}
-                sources={k:v for k,v in payload.items() if k.startswith('tracker_')}
-                settings_payload={k:v for k,v in payload.items() if k not in sources}
-                result=await f.async_step_settings(settings_payload);self.assertEqual(result['data']['person_count'],n)
-                self.assertEqual(configured_trackers(result['data']),['']*n)
-                self.assertEqual((await o.async_step_init())['data_schema'],n)
-                rejected=await o.async_step_settings({**settings_payload,'person_count':n+1});self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
-                rejected=await o.async_step_settings({**settings_payload,'speed_1':0});self.assertEqual(rejected['errors'],{'speed_1':'invalid_speed'})
-                accepted=await o.async_step_settings({**settings_payload,'speed_1':1,'max_area':1000});self.assertNotIn('person_count',accepted['data']);self.assertEqual(accepted['data']['speed_1'],1)
+            if n<4:
+                expanded=entry_settings(data,{'person_count':n+1,f'speed_{n+1}':9.,f'tracker_{n+1}':'person.extra'})
+                self.assertEqual(configured_trackers(expanded)[-1],'person.extra')
+                self.assertEqual(configured_speeds(expanded)[-1],9.)
+            # Both forms are single-page and never accept slot controls.
+            flow_obj=flow.MeetUpConfigFlow()
+            flow_obj.hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[]))
+            flow_obj.async_show_form=lambda **kw:kw;flow_obj.async_create_entry=lambda **kw:kw
+            opts=flow.MeetUpOptionsFlow();opts.hass=flow_obj.hass
+            opts.config_entry=types.SimpleNamespace(entry_id='self',data=data,options={'person_count':n,'speed_1':7.,'tracker_4':'person.retained','mode_4':'taxi'})
+            opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
+            with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',return_value='flat'):
+                self.assertEqual((await flow_obj.async_step_user())['step_id'],'user')
+                invalid=await flow_obj.async_step_user({'name':'MeetUp','person_count':True})
+                self.assertEqual(invalid['errors'],{'base':'invalid_person_count'})
+                result=await flow_obj.async_step_user({'name':'MeetUp','endpoint':'https://example.org/api'})
+                self.assertEqual(result['data']['person_count'],2)
+                self.assertEqual(configured_trackers(result['data']),['',''])
+                self.assertEqual(configured_speeds(result['data']),(5.,5.))
+                self.assertEqual((await opts.async_step_init())['step_id'],'init')
+                for fields in ({'person_count':4},{'speed_1':0},{'tracker_1':'person.new'}):
+                    rejected=await opts.async_step_init(fields)
+                    self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
+                accepted=await opts.async_step_init({'max_area':1000})
+                self.assertEqual(accepted['data']['person_count'],n)
+                self.assertEqual(accepted['data']['speed_1'],7.)
+                self.assertEqual(accepted['data']['tracker_4'],'person.retained')
+                self.assertEqual(accepted['data']['mode_4'],'taxi')
 
     def test_shared_traffic_reset_day_checked_against_effective_options(self):
         flow,_,_=load_ui()
@@ -323,10 +334,12 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             entry=types.SimpleNamespace(runtime_data=c,entry_id='e',title='MeetUp')
             entities=[];await sensor.async_setup_entry(c.hass,entry,entities.extend)
             await tracker.async_setup_entry(c.hass,entry,entities.extend)
-            self.assertEqual(len(entities),5+6*n)
+            self.assertEqual(len(entities),29)
             self.assertEqual(len({e._attr_unique_id for e in entities}),len(entities))
             self.assertEqual([e.entity_id for e in entities if isinstance(e,tracker.CoordinateTracker)],
-                             [f'device_tracker.meetup_coordinate_source_{i+1}' for i in range(n)])
+                             [f'device_tracker.meetup_coordinate_source_{i+1}' for i in range(4)])
+            self.assertTrue(all(not getattr(e,'_attr_entity_registry_enabled_default',True)
+                                for e in entities if getattr(e,'i',-1)>=n))
             for i in range(n):
                 for key,translation in ((f'person_{i+1}','individual_time'),(f'route_{i+1}','individual_route'),(f'departure_{i+1}','departure_time'),(f'departure_status_{i+1}','departure_status'),(f'departure_delay_{i+1}','departure_delay')):
                     entity=next(e for e in entities if e._attr_unique_id=='e_'+key)
@@ -351,7 +364,7 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
             entry.title='Another configuration title'
             new=[];await sensor.async_setup_entry(c.hass,entry,new.extend)
             self.assertEqual([(e.entity_id,e._attr_unique_id) for e in new if e._attr_translation_key in expected],before)
-            self.assertTrue(all(e._attr_translation_placeholders['tracker']==f'Changed {e.i+1}' for e in new if e._attr_translation_key in expected))
+            self.assertTrue(all(e._attr_translation_placeholders['tracker']==(f'Changed {e.i+1}' if e.i<n else str(e.i+1)) for e in new if e._attr_translation_key in expected))
             # The live name update changes registry original_name only,
             # not a custom registered ID or the persistent unique ID.
             entity=per_slot[0]
@@ -401,22 +414,15 @@ class ConfigAndEntitiesTests(unittest.IsolatedAsyncioTestCase):
              patch.object(flow.selector,'SelectSelector',create=True,side_effect=lambda x:x), \
              patch.object(flow.selector,'SelectSelectorConfig',create=True,side_effect=lambda **kw:kw), \
              patch.object(flow.selector,'SelectSelectorMode',create=True,new=types.SimpleNamespace(DROPDOWN='dropdown')):
-            self.assertEqual(set(flow.setup_schema({})),{'name','person_count'})
-            self.assertEqual(flow.setup_schema({})['person_count']['options'],['2','3','4'])
+            from tile_test.const import DEFAULTS
+            initial=flow.schema({},include_name=True)
+            self.assertEqual(set(initial),set(DEFAULTS))
+            self.assertNotIn('expert',initial)
+            self.assertEqual(initial['traffic_strategy']['translation_key'],'traffic_strategy')
             for n in (2,3,4):
-                fields=flow.schema(settings(n),n)
-                self.assertNotIn('person_count',fields);self.assertNotIn('name',fields)
-                self.assertEqual({k for k in fields if k.startswith('tracker_')},{f'tracker_{i}' for i in range(1,n+1)})
-                self.assertEqual({k for k in fields if k.startswith('speed_')},{f'speed_{i}' for i in range(1,n+1)})
-                zone_fields=flow.schema({**settings(n),'tracker_1':'zone.example'},n,include_sources=False)
-                self.assertNotIn('speed_1',zone_fields);self.assertNotIn('tracker_1',zone_fields)
-                self.assertIn('speed_2',zone_fields)
-                self.assertIn('zone',fields['tracker_1']['domain'])
-                self.assertIn('expert',fields)
-                self.assertEqual(fields['expert'][0]['traffic_strategy']['translation_key'],'traffic_strategy')
-                self.assertTrue(fields['expert'][1]['collapsed'])
-                self.assertFalse(flow.schema(settings(n),n,errors={'base':'invalid_traffic'})['expert'][1]['collapsed'])
-                self.assertFalse(flow.schema(settings(n),n,errors={'base':'conflicting_traffic_reset_day'},include_sources=False)['expert'][1]['collapsed'])
+                fields=flow.schema(settings(n))
+                self.assertEqual(set(fields),set(DEFAULTS)-{'name'})
+                self.assertFalse(any(k.startswith(('speed_','tracker_')) for k in fields))
 
     async def test_name_fallback_from_registry_then_entity_id(self):
         _,sensor,_=load_ui()

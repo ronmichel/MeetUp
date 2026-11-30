@@ -39,12 +39,14 @@ class ZoneConfiguration(unittest.IsolatedAsyncioTestCase):
         opts=flow.MeetUpOptionsFlow()
         opts.hass=types.SimpleNamespace(config_entries=types.SimpleNamespace(async_entries=lambda domain:[]));opts.config_entry=types.SimpleNamespace(entry_id='self',data=data,options={})
         opts.async_show_form=lambda **kw:kw;opts.async_create_entry=lambda **kw:kw
-        with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'source_schema',return_value='sources'),patch.object(flow,'schema',return_value='settings'):
-            self.assertEqual((await opts.async_step_init())['step_id'],'settings')
-            self.assertEqual((await opts.async_step_init({'tracker_1':'person.new','tracker_2':'person.example'}))['step_id'],'settings')
-            result=await opts.async_step_settings({'endpoint':'https://example.org/api','speed_1':5,'speed_2':6})
-            self.assertEqual(result['data']['tracker_1'],'person.new')
-            self.assertEqual(result['data']['speed_1'],5.)
+        with patch.object(flow,'excluded_trackers',return_value=[]),patch.object(flow,'schema',return_value='settings'):
+            self.assertEqual((await opts.async_step_init())['step_id'],'init')
+            rejected=await opts.async_step_init({'tracker_1':'person.new'})
+            self.assertEqual(rejected['errors'],{'base':'invalid_person_count'})
+            result=await opts.async_step_init({'endpoint':'https://example.org/api'})
+            self.assertEqual(flow.entry_settings(data,result['data'])['tracker_1'],'zone.example')
+            self.assertEqual(flow.entry_settings(data,result['data'])['speed_1'],5.)
+
 
 class ZoneGrouping(unittest.TestCase):
     def test_exact_zone_anchor_never_averaged(self):
@@ -185,14 +187,15 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as td:
             c=ZoneRuntime().make(td,[BASE,east(100),east(200)])
             # Name lookup is tested separately; isolate HA registry helpers.
-            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i]):
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i] if i<len(c.trackers) else str(i+1)):
                 entry=types.SimpleNamespace(entry_id='fixture',title='MeetUp',runtime_data=c)
                 entities=[]
                 await mod.async_setup_entry(None,entry,entities.extend)
-            self.assertEqual(len(entities),3)
+            self.assertEqual(len(entities),4)
+            self.assertFalse(entities[3]._attr_entity_registry_enabled_default)
             before=[(e.entity_id,e._attr_unique_id) for e in entities]
             self.assertEqual([e.entity_id for e in entities],
-                [f'switch.meetup_traffic_mode_{i}' for i in range(1,4)])
+                [f'switch.meetup_traffic_mode_{i}' for i in range(1,5)])
             for entity in entities:
                 self.assertFalse(entity.available)
                 await entity.async_turn_on()
@@ -200,7 +203,7 @@ class ZoneSwitchUI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.requested_modes()[0],'stationary')
             self.assertFalse(c.requested_traffic()[0])
             c.trackers[0]='person.replacement'
-            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i]):
+            with patch.object(mod,'source_name',side_effect=lambda c,i:c.trackers[i] if i<len(c.trackers) else str(i+1)):
                 recreated=[]
                 await mod.async_setup_entry(None,entry,recreated.extend)
             self.assertEqual([(e.entity_id,e._attr_unique_id) for e in recreated],before)

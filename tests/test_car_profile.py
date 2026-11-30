@@ -332,8 +332,10 @@ class NativeSwitchTests(unittest.IsolatedAsyncioTestCase):
             c._mode_listeners=set();c._explicit_modes=set();c._restored_modes={};c._mode_defaults=(False,False);c._mode_started=False; c._mode_generation=0
             entry=types.SimpleNamespace(entry_id='e',title='MeetUp',runtime_data=c)
             entities=[];await mod.async_setup_entry(None,entry,entities.extend)
-            self.assertEqual(len(entities),2)
-            self.assertEqual([e._attr_unique_id for e in entities],['e_traffic_mode_1','e_traffic_mode_2'])
+            self.assertEqual(len(entities),4)
+            self.assertEqual([e._attr_unique_id for e in entities],[f'e_traffic_mode_{i}' for i in range(1,5)])
+            self.assertTrue(all(not e._attr_entity_registry_enabled_default for e in entities[2:]))
+            entities=entities[:2]
             traffic,other=entities
             self.assertFalse(traffic.available);self.assertFalse(traffic.is_on)
             writes=[]

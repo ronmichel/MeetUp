@@ -33,6 +33,7 @@ class Run:
     traffic_started: bool=False
     witness_items: tuple=()
     witness_error: str | None=None
+    witness_errors: dict=field(default_factory=dict)
 
     @classmethod
     def start(cls,clock=None): return cls(inf if clock is None else clock()+15.)
@@ -139,8 +140,9 @@ async def prefetch_witness(client,settings,run,items,allow_network):
             if status in terminal: stop=True
             if status=='time_limit' and not optional_group: run.remaining=0.
             if entry is None:
-                if failure is None and (key in missing or status in terminal-{'time_limit'}):
-                    failure=status
+                if key in missing or status in terminal-{'time_limit'}:
+                    run.witness_errors.setdefault(key,status)
+                    if failure is None:failure=status
                 continue
             if old is not None and entry.expires<=old.expires: continue
             size=sum(v.size_bytes for v in run.snapshot.values())-(old.size_bytes if old else 0)+entry.size_bytes
@@ -199,6 +201,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     matching_s=nominal_s=proof_s=0.
     network_s=0.
     prefetched=0
+    needed_for_failure=set()
     if not run.traffic_started:
         run.traffic_started=True
         if not cache_only and full_snap_coverage and strategy!='raster':
@@ -302,6 +305,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         query_result=optimistic if incumbent is not None and optimistic is not None else result
         tiles,keys=await execute(needed,profile,matcher,query_result,sources,obs)
         used_tiles=tiles
+        needed_for_failure=set(tiles)
         available=set(vector_tiles)|set(raster_tiles)
         # Both interval modes batch mandatory unknowns and refine green
         # uncertainty one tile at a time. Hybrid gives primary tiles priority.
@@ -367,8 +371,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         # An earlier graph generation may already have attempted these tiles.
         missing=[t for t in missing if any((k,t) not in attempted for k in (('raster',) if t in halo_fetch else ('vector',) if strategy=='vector' or t in raster_tiles else ('raster',) if strategy=='raster' else ('vector','raster')))]
         if not missing: break
-        if run.witness_error in ('auth_disabled','http_401','http_403','ledger_error'):
-            blocked=run.witness_error;break
+        terminal_witness=next((status for status in run.witness_errors.values()
+                              if status in ('auth_disabled','http_401','http_403','ledger_error')),None)
+        if terminal_witness:
+            blocked=terminal_witness;break
         if cache_only or not allow_network(): blocked='cache_only';break
         gate_candidate=optimistic if optimistic is not None else query_result
         gate_bounds=({**optimistic_bounds,'traffic_optimistic_model':not relaxed or optimistic_bounds.get('optimistic_boundary',False),
@@ -516,7 +522,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # All matched evidence can contribute to the lower proof, not
             # just the chosen route. Route evidence is refreshed first.
             run.witness_items=tuple(('vector',t) for t in sorted(vector_tiles,key=lambda t:(t not in used_tiles,t)))
-    elif blocked is None: blocked=run.witness_error or ('optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path')
+    elif blocked is None:
+        # Previous witnesses are hints, not the current route. An unrelated
+        # tile's failed refresh must not masquerade as the current blocker.
+        failure=next((status for (kind,tile),status in run.witness_errors.items()
+                      if status in ('auth_disabled','http_401','http_403','ledger_error')
+                      or tile in (needed_for_failure|used_tiles)),None)
+        blocked=failure or ('optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path')
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'

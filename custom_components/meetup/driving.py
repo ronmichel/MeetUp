@@ -1007,7 +1007,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
     if (result is None and anchor is None and fixed_progress is not None
-            and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
+            and not traffic_sources and overlay is None and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
         # Transfer ownership of the already settled maps only on a failed
         # solve. Compute component recovery once, after any wider attempt.
         fixed_progress['walking_car_reachability']=(common,[arrivals[i] for i in mobile if modes[i]=='car'])

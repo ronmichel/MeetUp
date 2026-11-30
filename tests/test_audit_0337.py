@@ -73,6 +73,9 @@ class SnapAudit(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(result['zone_target_walk_seconds'][0],100.)
             self.assertEqual((result['latitude'],result['longitude']),zone)
             self.assertEqual(c.calls,[])
+            self.assertIn('walking_snap_recovered',c.tile_progress)
+            self.assertIn('gps_snap_network_pending',c.tile_progress)
+            self.assertIn('local_tile_reads',c.tile_progress)
 
     async def test_mixed_recovery_excludes_unreachable_car_stop_island(self):
         pts=[xy(-300),xy(0),xy(300),xy(-8,25),xy(8,25)]
@@ -121,6 +124,30 @@ class SnapAudit(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(selected['optimality_gap_seconds'],5.)
             self.assertAlmostEqual(selected['car_drive_seconds'][0]+selected['car_start_walk_seconds'][0]+selected['car_start_snap_correction_seconds'][0],selected['individual_seconds'][0],places=7)
             self.assertAlmostEqual(selected['optimal_travel_seconds'],exact['travel_seconds'],places=6)
+
+    async def test_poor_gps_does_not_overwrite_area_exhaustion(self):
+        from test_variable_people import CoordinatorTests
+        from unittest.mock import AsyncMock
+        pts=[xy(-300),xy(300)]
+        data=raw(pts,[((1,2),{})])
+        for accuracy,failed,pending,expected in ((60.,False,False,'search_area_exhausted'),
+                (None,False,False,'search_area_exhausted'),(60.,True,False,'snap_unresolved'),
+                (5.,False,True,'snap_unresolved')):
+            with self.subTest(accuracy=accuracy,failed=failed,pending=pending):
+                with tempfile.TemporaryDirectory() as td:
+                    c=CoordinatorTests().make(td,pts,[accuracy,5.],data)
+                    init_modes(c,2);c.trackers=['person.driver','zone.target']
+                    c.car_modes=[True,False];c.stationary_modes=[False,True]
+                    await c.activate({KEY:fixtures.record(KEY,data['elements'],when=time.time())})
+                    async def exhausted(*args,**kwargs):
+                        c.tile_progress={'search_exhausted':True,'search_pending':False,
+                                         'snap_failed_sources':[1] if failed else [],
+                                         'gps_snap_network_pending':pending}
+                        c.boundary_details={'graph_no_route':False}
+                        return None,False,'Search area limit reached'
+                    c.search_tiles=exhausted
+                    result=await c._calculate()
+                    self.assertEqual(result['status'],expected)
 
     async def test_missing_corridor_defers_expanded_zone_then_allows_it(self):
         a=xy(-200);zone=xy(250)
@@ -229,6 +256,18 @@ class CacheAudit(unittest.IsolatedAsyncioTestCase):
                 read.assert_not_called()
             disk.write(KEY,fixtures.record(KEY,when=time.time()+1))
             self.assertIsNot(disk.read_many_cached([KEY],memo)[KEY],first)
+
+    async def test_local_batch_reconsiders_after_unavailable_cell(self):
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td,limit=1000)
+            keys=[(KEY[0],KEY[1]+i) for i in range(3)]
+            for k in keys[1:]:
+                c.tile_disk.write(k,{**fixtures.record(k,when=time.time()),'source':'pbf','pbf_version':'v'})
+            c._pbf_version='v';c.pbf_provider=SimpleNamespace(coverage_mask=lambda boxes:[False]*len(boxes))
+            limit=TileCoverage(frozenset(keys[1:])).area+1e-6
+            records={}
+            self.assertEqual(await c.local_batch(records,keys,limit,8),2)
+            self.assertEqual(set(records),set(keys[1:]))
 
     async def test_local_batch_reads_only_cells_that_fit(self):
         with tempfile.TemporaryDirectory() as td:

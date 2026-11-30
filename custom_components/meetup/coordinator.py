@@ -1421,7 +1421,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._search_tile_memo=OrderedDict()
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
-                               local_search_cache_hits=0,local_search_pbf_tiles_generated=0)
+                               local_search_cache_hits=0,local_search_pbf_tiles_generated=0,local_tile_reads=0)
         try:
             return await self._search_tiles_impl(points,members=members)
         finally:
@@ -2060,11 +2060,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'search_evaluations':evaluations,
             **{k:round(v,3) if isinstance(v,float) else v for k,v in (getattr(self,'_search_perf',None) or {}).items()},
         }
-        self.tile_progress['walking_snap_network_pending']=bool(self._fixed_progress.get('walking_snap_network_pending'))
+        self.tile_progress.update(
+            walking_snap_network_pending=bool(self._fixed_progress.get('walking_snap_network_pending')),
+            gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
+            walking_snap_recovered=bool(result and (result.get('walking_snap_recovered') or result.get('snap_strategy')=='alternative_local')))
         if 'car' in self.active_modes():
             self.tile_progress.update(car_snap_search_stage=self._fixed_progress.get('recovery_stage'),
                 car_snap_search_radii_m=list(self._fixed_progress.get('snap_m',())),
-                gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
                 car_snap_search_candidate_counts=self._fixed_progress.get('snap_candidate_counts',[]),
                 car_snap_search_target_counts=self._fixed_progress.get('snap_target_candidate_counts',[]),
                 car_snap_search_reached_states=self._fixed_progress.get('reachable_states',[]))

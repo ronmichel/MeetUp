@@ -118,7 +118,7 @@ def car_stop_reachability(graph,coverage,common,arrivals,open_nodes,candidates,c
                 if node in graph.nodes:components.label_node(node)
             open_labels={label for label,closed in components.closed.items() if not closed}
             potential={node for node in common if components.labels.get(node) in open_labels}
-        possible.intersection_update(reached.keys() | potential)
+        possible={node for node in possible if node in reached or node in potential}
         frontier.update(components.frontier(open_labels,candidates))
         cells={c.key:c.key for c in candidates if c.key is not None}
         frontier.update(k for node in outside for k in OpenNodeIndex.rank_targets(graph.nodes[node],cells))

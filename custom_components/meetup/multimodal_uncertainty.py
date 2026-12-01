@@ -1,0 +1,138 @@
+"""Deterministic layered GPS sensitivity on a frozen graph and cost model."""
+from dataclasses import replace
+from math import ceil,isfinite
+from .cancellation import check_cancelled,SearchSuperseded
+from .driving import choices
+from .multimodal import Attachment
+from .multimodal_recovery import recover
+from .routing import distance
+from .search import SAFETY_M
+from .uncertainty import empty_estimate,scenarios,scenario_count,SCENARIO_WORK_BUDGET
+
+
+def exact_targets(profiles,modes,point):
+    """Only real terminal positions, not an artificial connector shortcut."""
+    # Every source must use the same physical node or segment identity.
+    # A nearby parallel but topologically unrelated path cannot be used as
+    # a free zero-length connector to a previous meeting point.
+    rows=[]
+    for mode in modes:
+        profile=profiles['car' if mode=='car' else 'walking']
+        found=choices(profile,point,.01,all_snaps=True,target=mode=='car')
+        by_key={}
+        for j,f,d in found:
+            if d>.001:continue
+            e=profile.graph.edges[j]
+            if f<=1e-8 or f>=1.-1e-8:
+                node=e.u if f<=1e-8 else e.v
+                if node not in profile.stops:continue
+                key=('node',node)
+            else:
+                segment=tuple(sorted((e.u,e.v)))
+                if j not in profile.meeting_segments.get(segment,()):continue
+                key=('segment',*segment)
+            by_key.setdefault(key,[]).append(Attachment(j,f,0.))
+        rows.append(by_key)
+    common=set.intersection(*(set(row) for row in rows)) if rows else set()
+    if not common:return tuple(() for _ in rows)
+    # A single common identity is required across ALL sources. Real
+    # junctions take precedence; distinct coincident segments are not
+    # merged into a fictitious inter-profile meeting domain.
+    key=min(common)
+    return tuple(tuple(row[key]) for row in rows)
+
+
+def estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
+             normal_radii,expanded_radii,*,target_point=None,traffic_sources=(),overlay=None,
+             allowed_arcs=None,stop_ranges=None,clean=True,candidates=(),cancel=None):
+    """Sample GPS offsets with the same staged snap and layered routing.
+
+    A fixed anchor is included as the last coordinate. For a moving
+    meeting, independently evaluate both the reoptimized rendezvous and
+    the currently selected exact network point. Do not mix provider cost
+    uncertainty with GPS uncertainty. A failed scenario leaves time
+    uncertainty unknown, rather than reporting an underestimated range.
+    """
+    check_cancelled(cancel)
+    points=tuple(map(tuple,points));modes=tuple(modes);accuracy=tuple(accuracy)
+    fixed=target_point is not None
+    all_points=points+(() if not fixed else (tuple(target_point),))
+    base=empty_estimate(accuracy,fixed=fixed)
+    base['uncertainty_method']='gps_layered_pinned_scenarios' if overlay is not None else 'gps_layered_static_scenarios'
+    if len(accuracy)!=len(all_points):raise ValueError('Scenario dimension mismatch')
+    if any(a is None for a in accuracy):base['uncertainty_status']='missing_gps_accuracy';return base
+    if any(not isfinite(a) or a<0 or a>=100000 for a in accuracy):
+        base['uncertainty_status']='gps_accuracy_too_large';return base
+    if fixed:base['meeting_accuracy_m']=ceil(accuracy[-1])
+    edges=len(profiles['walking'].graph.edges)*2+len(profiles['car'].graph.edges)
+    work=edges*len(points)*scenario_count(len(all_points))*(1 if fixed else 2)
+    if work>SCENARIO_WORK_BUDGET:
+        base['uncertainty_status']='graph_too_large';return base
+    cases=list(scenarios(all_points,accuracy))
+    base['uncertainty_scenarios_planned']=len(cases)
+    # No new OSM/traffic fetching while sampling. Each actual selected
+    # recovery radius must fit the current complete map, not just its start.
+    if not clean:
+        base['uncertainty_status']='incomplete_scenarios';return base
+    invalid=set()
+    for q in cases:
+        for i,p in enumerate(q):
+            key=(i,tuple(p))
+            if key not in invalid and (not coverage.contains(p) or coverage.clearance(p)<=normal_radii[i]+SAFETY_M):
+                invalid.add(key)
+    if invalid:
+        base.update(uncertainty_status='incomplete_scenarios',
+                    uncertainty_failed_scenarios=sum(any((i,tuple(p)) in invalid for i,p in enumerate(q)) for q in cases))
+        return base
+    targets=None if fixed else exact_targets(profiles,modes,selected_point)
+    def sample(q):
+        check_cancelled(cancel)
+        target=q[-1] if fixed else None
+        mobile=q[:-1] if fixed else q
+        r=recover(profiles,coverage,mobile,modes,walking_mps,normal_radii,expanded_radii,
+                  target_point=target,traffic_sources=traffic_sources,candidates=candidates,clean=clean,
+                  overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
+        if not r.feasible or r.pending or any(not coverage.contains(p) or coverage.clearance(p)<=radius+SAFETY_M
+                                                for p,radius in zip(q,r.radii)):
+            return None
+        if fixed:return r.result.travel_seconds,r.result.travel_seconds,r.result.point,r.stage>1
+        if not all(targets):return None
+        # The same recovered GPS starts are used for both optimal and
+        # selected-point costs; no independently optimized resnap.
+        local=replace(r.problem,target_point=tuple(selected_point),target_attachments=targets)
+        at_selected=local.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
+                                stop_ranges=stop_ranges,cancel=cancel)
+        if not at_selected.routes:return None
+        return at_selected.travel_seconds,r.result.travel_seconds,r.result.point,r.stage>1
+    try:center=sample(all_points)
+    except SearchSuperseded:raise
+    except ValueError:center=None
+    if center is None:
+        base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1);return base
+    center_selected,center_opt,center_point,_=center
+    spatial=0. if fixed else distance(selected_point,center_point)
+    temporal=optimal_temporal=0.;lo=hi=selected_seconds
+    seen={all_points:center}
+    for q in cases:
+        check_cancelled(cancel)
+        key=tuple(map(tuple,q))
+        if key not in seen:
+            try:seen[key]=sample(key)
+            except SearchSuperseded:raise
+            except ValueError:seen[key]=None
+        result=seen[key]
+        if result is None:
+            base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=1)
+            return base
+        cost,opt,p,recovered=result
+        delta=cost-center_selected
+        temporal=max(temporal,abs(delta));optimal_temporal=max(optimal_temporal,abs(opt-center_opt))
+        if not fixed:spatial=max(spatial,distance(selected_point,p))
+        adjusted=max(0.,selected_seconds+delta)
+        lo=min(lo,adjusted);hi=max(hi,adjusted)
+        base['uncertainty_scenarios']+=1
+        base['uncertainty_recovered_scenarios']+=int(recovered)
+    base.update(uncertainty_status='estimated',meeting_accuracy_m=base['meeting_accuracy_m'] if fixed else ceil(spatial),
+                time_uncertainty_seconds=ceil(temporal),optimal_time_uncertainty_seconds=ceil(optimal_temporal),
+                sampled_earliest_seconds=round(lo,2),sampled_latest_seconds=round(hi,2))
+    return base

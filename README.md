@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.4.3 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.0 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -51,6 +51,12 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## Multimodal Taxi routing (0.5.0 — field-test release)
+
+Taxi now optimizes a pedestrian-network access leg, a directed car leg and a pedestrian-network egress leg jointly, and may choose a walking-only itinerary. Longer walks can be preferable when they save more driving time. The existing walking-only and strict Car-only solvers are retained. The layered model uses finite legal transfer candidates and continuous terminal optimization where supported, with staged GPS recovery, frozen traffic observations, adaptive coverage and GPS sensitivity. Unverified traffic estimates remain provisional or hidden; local traffic optimality does not imply a globally certified optimum under map rematching. No public transit routing is included yet. This release is intended for controlled Home Assistant field testing. See [development notes](docs/multimodal-development.md) and [release notes](RELEASE_NOTES_0.5.0.md).
+
+The following older snap-recovery section describes the pre-0.5.0 Taxi model and remains relevant to legacy strict Car behavior where applicable.
 
 ## Time-optimized car snap recovery (0.3.32)
 

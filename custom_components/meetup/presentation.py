@@ -190,6 +190,8 @@ def hide_static_traffic_result(out):
     if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode') == 'co_located' or not out.get('route_available'):
         return
     states = out.get('traffic_path_states') or {}
+    if out.get('multimodal_no_car_traffic') and out.get('traffic_path_model_complete'):
+        return
     if out.get('traffic_status') in ('vector_model','green_interval_model') or (out.get('traffic_status') == 'partial' and (out.get('traffic_path_model_complete') or any(states.get(k,0)>0 for k in ('vector','vector_fallback','partial_vector','raster_green','raster_estimate')))):
         return
     out['traffic_result_hidden'] = True
@@ -261,7 +263,7 @@ def classify_published_model(out):
         out.update(status=classification,model_status=classification,
                    lower_bound_seconds=lower,upper_bound_seconds=upper,optimality_gap_seconds=gap,
                    traffic_model_gap_seconds=gap,boundary_checked=True,
-                   bound_scope='traffic_snapshot_joint_model')
+                   bound_scope='traffic_snapshot_layered_model' if out.get('multimodal_model') else 'traffic_snapshot_joint_model')
         if not out.get('map_cache_expired'):
             out['reason']='Traffic snapshot model certified; live travel times may differ'
     elif visible:

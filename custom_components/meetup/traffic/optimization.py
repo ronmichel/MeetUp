@@ -12,7 +12,7 @@ import logging,time
 from ..logutil import DetailLogger
 _LOG=DetailLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices, touches_departure
 from ..routing import SnapError, radius_snaps
 
 
@@ -34,6 +34,14 @@ def known_open(obs, profile, edge, fraction=None):
         if end<1.: open_ranges.append((end,1.,1.))
         if open_ranges and (fraction is None or open_at(open_ranges,fraction)): return True
     return False
+
+
+def known_departure_open(obs,arc,fraction):
+    """For recovery, a direction must be open immediately after the snap.
+    An open incoming-only arc at a blocked junction is insufficient."""
+    o=obs.get((arc.edge,arc.forward))
+    return bool(o is not None and o.state in ('vector','vector_fallback','unmonitored')
+                and known_arc(o) and not any(touches_departure(lo,hi,fraction,arc.forward) for lo,hi in o.closed))
 
 
 def known_snaps(result, profile, obs, sources, *, require_nearest=True):

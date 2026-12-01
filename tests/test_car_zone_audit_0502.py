@@ -172,3 +172,18 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
         self.assertEqual(len(bounds['traffic_blocked_start_departures']),2)
+
+    def test_recovery_rejects_open_incoming_only_position_at_closed_junction(self):
+        from tile_test.driving import open_gps_recovery_choice,position_allowed
+        from tile_test.traffic.optimization import known_open,known_departure_open
+        from tile_test.traffic.matching import Observation
+        a=BASE;b=east(a,100);c=north(b,100);d=north(a,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{}),((4,1),{})]))
+        car=pp['car']
+        times={(1,True):math.inf};pieces={(1,True):((0.,1.,math.inf),)}
+        obs={k:Observation(a.base_time_s,math.inf if k in times else a.base_time_s,math.inf if k in times else a.base_time_s,
+                'vector',closed=((0.,1.),) if k in times else ()) for k,a in car.arc_by_key.items()}
+        candidate=open_gps_recovery_choice(car,b,150.,position_allowed(car,times,pieces),
+            lambda j,f:known_open(obs,car,j,f),lambda a,f:known_departure_open(obs,a,f))
+        self.assertIsNotNone(candidate)
+        self.assertGreater(candidate[2],.01)

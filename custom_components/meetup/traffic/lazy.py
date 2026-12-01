@@ -9,7 +9,7 @@ from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, pos
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
-from .optimization import bounds_and_incumbent, stop_support, witness, known_arc, known_open
+from .optimization import bounds_and_incumbent, stop_support, witness, known_arc, known_open, known_departure_open
 
 from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
@@ -309,7 +309,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                             if radius>d:
                                 pf=position_allowed(profile,costs,pieces)
                                 alternate=await execute(open_gps_recovery_choice,profile,solve_kwargs['points'][i],radius,pf,
-                                                        lambda e,t:known_open(obs,profile,e,t))
+                                                        lambda e,t:known_open(obs,profile,e,t),lambda a,t:known_departure_open(obs,a,t))
                                 if alternate is not None:
                                     radii[i]=max(radii[i],radius)
                                     candidate_args={**solve_kwargs,'snap_radii':tuple(radii),'strict_start_overrides':{i:alternate}}

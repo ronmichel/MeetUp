@@ -420,14 +420,15 @@ def touches_departure(lo,hi,f,forward):
     return lo<=f<hi if forward else lo<f<=hi
 
 
-def open_gps_recovery_choice(profile,p,radius,position_filter,verified):
+def open_gps_recovery_choice(profile,p,radius,position_filter,verified,verified_departure):
     """Nearest confirmed-open public main-network projection, only as a
     caller-authorized uncertainty hypothesis. Never used by normal snapping."""
     components,main=profile.gps_components
     for j,f,d in radius_snaps(profile.graph,p,radius,physical_connector=False,
                              extra_fractions=getattr(position_filter,'boundaries',None)):
         if (profile.gps_edges is None or j in profile.gps_edges) and components.get(profile.graph.edges[j].u)==main and position_filter(j,f) and verified(j,f):
-            return j,f,d
+            if any(verified_departure(a,t) for a,t in departure_positions(profile,j,f)):
+                return j,f,d
     return None
 
 

@@ -674,15 +674,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
         compact=(car and len(keys)>max(48,12*len(seeds)) and getattr(self,'_traffic_compaction_marker',None)!=marker
                  and (prior.get('traffic_map_deferred') or (prior.get('search_exhausted') and prior.get('traffic_reason') in
                      ('traffic_no_route','optimality_unproven','unobserved_or_ambiguous_path'))))
-        if compact:self._traffic_compaction_marker=marker
         short=span<=max(1000.,4*float(self.settings['max_snap']))
-        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact):
+        short_marker=(tuple(self.physical_modes()),tuple(sorted(seeds)))
+        oversized_short=short and len(keys)>max(16,4*len(seeds)) and getattr(self,'_short_compaction_marker',None)!=short_marker
+        if not short:self._short_compaction_marker=None
+        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact or oversized_short):
             covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
             if all(covered):
+                self._short_compaction_marker=short_marker
+                if compact:self._traffic_compaction_marker=marker
                 self._local_window_anchor=tuple(points)
                 self._local_window_peak_span=span
                 self.log('TILE LOCAL WINDOW old=%d retained=%d reason=short_trip permanent_cache_unchanged=True',len(keys),len(seeds))
                 return seeds
+        if compact:self._traffic_compaction_marker=marker
         if not compact and not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
             return set(keys)
         # Mere translation of the starts is not evidence that a car route

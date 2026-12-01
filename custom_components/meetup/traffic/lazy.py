@@ -165,11 +165,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
     _DETAIL.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
-    graph_points=profile.graph.nodes.values()
-    # Bounds of the actual graph (including OSM ways overhanging map tiles).
-    if graph_points:
-        south=min(p[0] for p in graph_points);north=max(p[0] for p in graph_points)
-        west=min(p[1] for p in graph_points);east=max(p[1] for p in graph_points)
+    # Bounds of the actual graph, including ways overhanging map tiles.
+    box=await execute(lambda:profile.graph.bbox)
+    if box is not None:
+        south,west,north,east=box
         margin=max(.0005,4*360/((1<<matcher.zoom)*256),35/(111195*max(.01,cos(radians(max(abs(south),abs(north))))))) if green_intervals else .0005
         def relevant(tile):
             if tile[0]!=matcher.zoom or not (0<=tile[1]<(1<<tile[0]) and 0<=tile[2]<(1<<tile[0])): return False

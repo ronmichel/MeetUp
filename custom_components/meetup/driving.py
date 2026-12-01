@@ -14,7 +14,7 @@ from math import inf, isfinite
 from types import MappingProxyType
 import re
 
-from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate
+from .routing import Graph, Edge, ALLOW, distance, nearest, radius_snaps, SnapError, interpolate, connector_permitted
 from .search import SAFETY_M
 from .cancellation import check_cancelled
 from .route_geometry import route_features
@@ -410,6 +410,21 @@ def strict_gps_choices(profile,p,radius,diagnostics=None):
 def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,extra_fractions=None,hint=None):
     """Finite model: safe projections, all endpoints, closure boundaries and
     an optional previously used attachment that is still accessible today."""
+    # Cache only the geometry/obstacle domain, never live eligibility.
+    # A new Profile owns a new cache. Bound the total candidate footprint.
+    memo=profile.__dict__.setdefault('_attachment_geometry',{})
+    key=(tuple(p),radius,target)
+    cached=memo.pop(key,None)
+    if cached is None:
+        raw=radius_snaps(profile.graph,p,radius,physical_connector=False)
+        base=choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge)
+        edges=tuple(sorted({j for j,_,_ in raw if not target or profile.target_edges is None or j in profile.target_edges}))
+        cached=(tuple(base),edges)
+    if len(cached[0])+len(cached[1])<=16384:
+        memo[key]=cached
+        while len(memo)>32 or sum(len(a)+len(b) for a,b in memo.values())>32768:
+            memo.pop(next(iter(memo)))
+    base,edges=cached
     prior=defaultdict(set)
     if hint is not None and distance(p,hint)<=radius+.05:
         for j,f,_ in radius_snaps(profile.graph,hint,.05):
@@ -417,8 +432,17 @@ def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,
     def fractions(j):
         return prior[j]|set(extra_fractions(j) if extra_fractions is not None else
                             position_filter.boundaries(j) if hasattr(position_filter,'boundaries') else ())
-    return choices(profile,p,radius,True,target=target,endpoint_edges=profile.by_edge,
-                   position_filter=position_filter,extra_fractions=fractions)
+    found={(j,f):d for j,f,d in base}
+    if prior or extra_fractions is not None or hasattr(position_filter,'boundaries'):
+        for j in edges:
+            e=profile.graph.edges[j]
+            for f in fractions(j):
+                if (j,f) in found:continue
+                q=interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],f)
+                d=distance(p,q)
+                if d<=radius and connector_permitted(profile.graph,p,j,f,d):found[j,f]=d
+    return sorted(((j,f,d) for (j,f),d in found.items() if position_filter is None or position_filter(j,f)),
+                  key=lambda v:(v[2],profile.graph.arc(v[0])[3],v[0],v[1]))
 
 
 def target_attachment_choices(profile,p,radius,*,position_filter=None,extra_fractions=None,hint=None,zone_walking_graph=None,zone_approach_cache=None,cancel=None):

@@ -527,7 +527,47 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False, zone_walking_graph=None, zone_approach_cache=None):
+def static_target_potential(profile, target, radius, speed, index=None, *, cancel=None, max_nodes=100_000):
+    """Truncated static reverse distances, relaxed over turn restrictions.
+
+    Every possible finite-domain target edge contributes BOTH endpoints with
+    a conservative air-distance terminal cost. With an open-node index,
+    exits to unseen map cells are additional terminal seeds. This makes the
+    potential admissible even for the first-attachment geographic proof.
+    A truncated Dijkstra gives a common lower bound for all unsettled nodes.
+    """
+    memo=profile.__dict__.setdefault('_fixed_potential_memo',{})
+    key=(tuple(target),radius,speed,id(index),max_nodes)
+    cached=memo.get(key)
+    if cached is not None and cached[0] is index:return cached[1]
+    seeds=set()
+    for j,_,_ in radius_snaps(profile.graph,target,radius,physical_connector=False):
+        if profile.target_edges is not None and j not in profile.target_edges:continue
+        e=profile.graph.edges[j];seeds.update((e.u,e.v))
+    nodes=set(seeds)
+    if index is not None:nodes.update(u for u,_ in index.nodes if u in profile.graph.nodes)
+    pending={u:distance(profile.graph.nodes[u],target)/speed*(1.-1e-10) for u in nodes}
+    from heapq import heapify
+    queue=[(d,u) for u,d in pending.items()];heapify(queue)
+    settled={};floor=0.
+    while queue:
+        if len(settled)&255==0:check_cancelled(cancel)
+        d,u=heappop(queue)
+        if u in settled or d!=pending[u]:continue
+        if len(settled)>=max_nodes:
+            floor=d;break
+        settled[u]=d;floor=d
+        for a in profile.incoming.get(u,()):
+            v=a.u;nd=d+a.base_time_s*(1.-1e-10)
+            if v not in settled and nd<pending.get(v,inf):
+                pending[v]=nd;heappush(queue,(nd,v))
+    value=(settled,floor,frozenset(seeds))
+    memo[key]=(index,value)
+    while len(memo)>3:memo.pop(next(iter(memo)))
+    return value
+
+
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False, zone_walking_graph=None, zone_approach_cache=None, reverse_potential=True, reverse_potential_index=None, reverse_disconnect_check=True):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -581,11 +621,26 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     if not isfinite(fixed_proof_horizon) or fixed_proof_horizon<0: raise ValueError('Invalid proof horizon')
     # Consistent geodesic lower bound on remaining time, including the final connector.
     heuristics=[{} for _ in points]
+    potentials={}
+    car=profiles.get('car')
+    monotone=bool(car is not None and all(t>=car.base_times[k]*(1.-1e-12) for k,t in car_times.items())
+                  and all(rate>=car.base_times[k]*(1.-1e-12) for k,rows in car_pieces.items() for _,_,rate in rows))
+    potential_index=index if reverse_potential_index is None else reverse_potential_index
     def remaining(i,node):
         if not astar: return 0.
         h=heuristics[i].get(node)
         if h is None:
             h=distance(profiles[modes[i]].graph.nodes[node],points[anchor])/speeds[i]*(1.-1e-10)
+            if (reverse_potential and monotone and modes[i]=='car' and len(car.graph.edges)>=1000
+                    and (car_times or fixed_proof_horizon>0. or car.__dict__.get('_fixed_potential_memo'))):
+                if i not in potentials:
+                    labels,floor,seeds=static_target_potential(car,points[anchor],radii[anchor],speeds[i],potential_index,cancel=cancel)
+                    # Explicit caller-supplied attachments must also lie in
+                    # the relaxed target domain. Otherwise use the air bound.
+                    potentials[i]=(labels,floor) if set(target_choices.get(i,()))<=seeds else None
+                if potentials[i] is not None:
+                    labels,floor=potentials[i]
+                    h=max(h,labels.get(node,floor))
             heuristics[i][node]=h
         return h
     # Only finish() can tighten a fixed-target horizon. Cache it per source
@@ -802,6 +857,31 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     f=1-s if a.forward else s
                     offer(i,profile.state(a.v,a.way,a.u),start_connector(i,d)+cost,start_metres(i,d)+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)),root=(j,s))
+    # A tiny relaxed reverse reachability check cheaply rejects a target
+    # isolated by confirmed/nominal closures. A cap is inconclusive, never
+    # a no-route proof. Direct same-segment arrivals have already been tried.
+    if reverse_disconnect_check and anchor is not None and (closed_edges or allowed_arcs is not None):
+        for i in mobile:
+            if modes[i]!='car' or i not in traffic_sources or i in finals:continue
+            roots_here={state[0] for state in pending[i]}
+            seen=set(target_choices.get(i,()))
+            queue=list(seen);pos_check=0
+            connected=bool(seen&roots_here)
+            while roots_here and not connected and pos_check<len(queue) and len(seen)<=500:
+                if pos_check&63==0:check_cancelled(cancel)
+                node=queue[pos_check];pos_check+=1
+                for a in profiles['car'].incoming.get(node,()):
+                    if a.u not in seen and isfinite(weight(i,a)):
+                        if a.u in roots_here:connected=True;break
+                        seen.add(a.u);queue.append(a.u)
+            if not roots_here or (not connected and pos_check==len(queue) and len(seen)<=500):
+                if fixed_progress is not None:
+                    fixed_progress.update(unreachable=(i,),snap_m=radii,anchor=anchor,
+                        snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts,
+                        reachable_states=[0]*n)
+                return None,{'skip_reason':'traffic_local_component_disconnected',
+                    'traffic_reverse_checked_nodes':len(seen),'traffic_reverse_disconnected':True,
+                    'snap_domain_m':radii}
     iterations=0
     while heap:
         iterations+=1

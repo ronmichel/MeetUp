@@ -110,7 +110,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 upper_pieces[k]=tuple((lo,hi,base/.75 if any(l<=(lo+hi)/2<=h for l,h in o.raster_fill)
                     else next(rate for l,h,rate in v if l<=(lo+hi)/2<=h)) for lo,hi in zip(cuts,cuts[1:]))
             upper_started=time.monotonic()
-            upper_args={**base_args,'index':None}
+            upper_args={**base_args,'index':None,'reverse_potential_index':args.get('index')}
             if optimized:
                 radii=args.get('snap_radii') or (args['max_snap'],)*len(args['points'])
                 anchor=args['modes'].index('stationary') if 'stationary' in args['modes'] else None

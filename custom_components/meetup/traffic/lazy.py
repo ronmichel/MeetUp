@@ -547,6 +547,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_reverse_disconnected=bool(bounds.get('traffic_reverse_disconnected')),
+              traffic_reverse_checked_nodes=bounds.get('traffic_reverse_checked_nodes'),
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,
               traffic_vector_tiles_matched=len(vector_tiles),traffic_raster_tiles_matched=len(raster_tiles),
               traffic_vector_tiles_used=len(used_tiles&set(vector_tiles)),traffic_raster_tiles_used=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and (obs[j,f].state.startswith('raster') or obs[j,f].raster_halo) for t in matcher.edge_tiles(j)&set(raster_tiles)}),

@@ -1887,7 +1887,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 repair_reason = reason
                 self.detail('TILE REPAIR deferred key=%r reason=%s',key,reason)
             if (result and result.get('traffic_map_deferred')) or (result is None and getattr(self,'_traffic_meta',{}).get('traffic_map_deferred')):
-                reason='Traffic matching limits local optimality; geographic alternatives not excluded' if result else 'No route in current traffic model; geographic alternatives not excluded'
+                reason=('Traffic matching limits local optimality; geographic alternatives not excluded' if result else
+                        'No drivable route from current GPS projection due to modeled traffic closures' if getattr(self,'_traffic_meta',{}).get('traffic_start_blocked_confirmed') else
+                        'No route in current traffic model; geographic alternatives not excluded')
                 break
             if result and (result['within_tolerance'] or result.get('traffic_geographic_sealed')):
                 # Refresh a usable old tile only after boundary search has
@@ -3276,12 +3278,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and len(witness)>5 and len(witness[5])==len(points)
                         and all(distance(a,b)<=1000. for a,b in zip(witness[5],points))) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if (exact is None and (self._traffic_meta.get('traffic_reason')=='traffic_no_route' or
                             (self._traffic_meta.get('traffic_closure_arcs',0)>0 and self._traffic_meta.get('traffic_reason')!='osm_first'))
-                            and not recovery and expanded!=radii):
+                            and not recovery and expanded!=radii
+                            and (not self._traffic_meta.get('traffic_start_blocked_confirmed') or
+                                 (zone_target and self._traffic_meta.get('traffic_blocked_start_target_m',inf)<=expanded[modes.index('stationary')]))):
                         # Confirmed closures can also disconnect the normal
                         # attachment domain. Re-use the same pinned Run and
                         # remaining quota; never silently ignore a closure.
@@ -3321,11 +3325,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     lower_result=bounds.get('traffic_lower_result')
                     lower_bounds=bounds.get('traffic_lower_bounds',{})
                     if exact is None:
-                        bounds={'skip_reason':'traffic_no_route'}
+                        blocked=bool(self._traffic_meta.get('traffic_start_blocked_confirmed'))
+                        bounds={'skip_reason':'traffic_strict_start_blocked' if blocked else 'traffic_no_route'}
                         # No finite traffic upper witness exists. Do not claim
                         # global impossibility or grow the map without a bound
                         # after the static attachment/corridor is already proven.
-                        if (normal_static_ready and clean and full_snap_coverage
+                        if ((normal_static_ready or blocked) and clean and full_snap_coverage
                                 and self._traffic_meta.get('traffic_reason')=='traffic_no_route'):
                             self._traffic_meta['traffic_map_deferred']=True
                     elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy') not in ('nearest','time_optimized')) and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
@@ -3995,6 +4000,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if result is not None:
                     # Model uses heuristic matching and asynchronous observations;
                     # never present map-model certification as live certainty.
+                    if data.get('traffic_gps_recovery_assumed'):
+                        data['within_tolerance']=False
+                        data['traffic_joint_model_within_tolerance']=False
+                        data['traffic_model_complete']=False
+                        data['reason']='Alternative GPS projection; actual vehicle position uncertain'
                     data['traffic_map_model_within_tolerance']=data.get('within_tolerance',False)
                     data['traffic_model_within_tolerance']=bool(data.get('traffic_joint_model_within_tolerance') and not self.map_conflicting())
                     data['status']='provisional'
@@ -4006,11 +4016,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
                     joint=data.get('traffic_joint_lower_seconds')
                     local=data.get('traffic_local_lower_seconds')
-                    chosen=max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
+                    chosen=None if data.get('traffic_gps_recovery_assumed') else max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
                     data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
                     data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
-                    data['reason']=reason or 'Traffic estimates; live optimality not certified'
+                    data['reason']='Alternative GPS projection; actual vehicle position uncertain' if data.get('traffic_gps_recovery_assumed') else reason or 'Traffic estimates; live optimality not certified'
                     data['held_previous_point']=False
             if result is not None:
                 if 'traffic_green_nominal_individual_seconds' in result:

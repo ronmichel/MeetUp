@@ -407,6 +407,17 @@ def strict_gps_choices(profile,p,radius,diagnostics=None):
     return ([selected] if selected is not None else []),competing
 
 
+def open_gps_recovery_choice(profile,p,radius,position_filter,verified):
+    """Nearest confirmed-open public main-network projection, only as a
+    caller-authorized uncertainty hypothesis. Never used by normal snapping."""
+    components,main=profile.gps_components
+    for j,f,d in radius_snaps(profile.graph,p,radius,physical_connector=False,
+                             extra_fractions=getattr(position_filter,'boundaries',None)):
+        if (profile.gps_edges is None or j in profile.gps_edges) and components.get(profile.graph.edges[j].u)==main and position_filter(j,f) and verified(j,f):
+            return j,f,d
+    return None
+
+
 def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,extra_fractions=None,hint=None):
     """Finite model: safe projections, all endpoints, closure boundaries and
     an optional previously used attachment that is still accessible today."""
@@ -442,7 +453,7 @@ def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,
                 d=distance(p,q)
                 if d<=radius and connector_permitted(profile.graph,p,j,f,d):found[j,f]=d
     return sorted(((j,f,d) for (j,f),d in found.items() if position_filter is None or position_filter(j,f)),
-                  key=lambda v:(v[2],profile.graph.arc(v[0])[3],v[0],v[1]))
+                  key=lambda v:(v[2],profile.graph.arc(v[0])[4],v[0],v[1]))
 
 
 def target_attachment_choices(profile,p,radius,*,position_filter=None,extra_fractions=None,hint=None,zone_walking_graph=None,zone_approach_cache=None,cancel=None):
@@ -591,7 +602,7 @@ def static_target_potential(profile, target, radius, speed, index=None, *, cance
     return value
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False, zone_walking_graph=None, zone_approach_cache=None, reverse_potential=True, reverse_potential_index=None, reverse_disconnect_check=True):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False, zone_walking_graph=None, zone_approach_cache=None, reverse_potential=True, reverse_potential_index=None, reverse_disconnect_check=True, strict_start_overrides=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -606,6 +617,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     # No provider/HTTP calls are made here. Enforce the global speed cap
     # so even supplied costs cannot invalidate geographic lower bounds.
     snap_options=snap_options or {}
+    strict_start_overrides=strict_start_overrides or {}
     snap_hints=snap_hints or {}
     radii=tuple(snap_radii) if snap_radii is not None else (max_snap,)*n
     foot=tuple(connector_speeds) if connector_speeds is not None else tuple(CONNECTOR_KMH/3.6 if m=='car' else v for m,v in zip(modes,speeds))
@@ -764,6 +776,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if not target and strict_gps(i):
             diagnostic={}
             found,competing=strict_gps_choices(profile,points[i],radii[i],diagnostic)
+            if i in strict_start_overrides:
+                found=[strict_start_overrides[i]]
+                diagnostic['traffic_gps_recovery']=True
+                diagnostic['selected_m']=found[0][2]
             gps_diagnostics[i+1]=diagnostic
             # An open competing component can still join the public network
             # when the OSM coverage grows. Never certify the snap meanwhile.
@@ -847,6 +863,34 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         candidate_counts[i]=len(start)
         offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
         if anchor is not None:
+            # An interior strict projection with no open adjacent car piece
+            # cannot move even to another point on the same road. Check the
+            # actual walking egress first, without enumerating target snaps.
+            trapped=bool(strict_gps(i) and position_filter is not None and
+                         len(start)==1 and 1e-9<start[0][1]<1.-1e-9 and
+                         not position_filter(start[0][0],start[0][1]))
+            if trapped:
+                j,s,d=start[0]
+                walk=inf
+                if optimize_zone_target and zone_walking_graph is not None:
+                    from .zone_approach import get_approach
+                    approach=get_approach(profile,zone_walking_graph,points[anchor],radii[anchor],zone_approach_cache,cancel=cancel)
+                    zone_approaches[i]=approach
+                    walk=approach.immediate_cost(j,s)
+                if isfinite(walk):
+                    finish(i,connector(i,walk),walk,d,None,(j,profile.by_edge[j][0].forward,s,s),walk,
+                           root=(j,s),target=(j,s))
+                    target_choices[i]=defaultdict(list)
+                    continue
+                if fixed_progress is not None:
+                    fixed_progress.update(unreachable=(i,),snap_m=radii,anchor=anchor,
+                        snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts,reachable_states=[0]*n)
+                e=profile.graph.edges[j]
+                q=interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],s)
+                return None,{'skip_reason':'traffic_strict_start_blocked',
+                    'traffic_blocked_start':(i,j,s,d),
+                    'traffic_blocked_start_target_m':distance(q,points[anchor]),
+                    'snap_domain_m':radii}
             try: target=attachment_options(i,True,position_filter,endpoint_edges)
             except ValueError: target=[]
             # Strict Car may already be stopped at the exact GPS projection,
@@ -1108,6 +1152,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             result['route_geometry']=routes
     if result is not None and optimize_car_snaps:
         result['zone_target_mixed']=bool(optimize_zone_target and anchor is not None)
+        if strict_start_overrides:
+            result['traffic_gps_recovery_sources']=[i+1 for i in sorted(strict_start_overrides)]
+            result['traffic_gps_recovery_assumed']=True
         result['snap_strategy']='time_optimized'
         result['snap_domain_m']=list(radii)
         result['gps_free_snap_m']=list(free_radii)
@@ -1195,7 +1242,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     zone_complete=not zone_approaches or all(a.complete(coverage,max(fixed_proof_horizon,result['individual_seconds'][i] if result is not None else inf)*foot[i]) for i,a in zone_approaches.items())
     if not zone_complete and not gps_network_pending:
         bounds={'skip_reason':'zone_walking_domain_incomplete'}
-    if zone_complete and not gps_network_pending and index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (optimize_car_snaps or not alternative or result is None))):
+    if strict_start_overrides:
+        bounds={'skip_reason':'traffic_gps_recovery_hypothesis'}
+    if not strict_start_overrides and zone_complete and not gps_network_pending and index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (optimize_car_snaps or not alternative or result is None))):
         clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
         if all(d>o+SAFETY_M for d,o in zip(clearance,(radii if optimize_car_snaps or alternative or snap_options or optimistic_boundary else offsets))):
             scores={c.key:[inf]*n for c in candidates if c.key is not None}

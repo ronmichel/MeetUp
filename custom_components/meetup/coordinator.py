@@ -1009,6 +1009,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @logged_phase("tile_request")
     async def download_tile(self,b):
+        if getattr(self,'_zone_arrival_interrupt',False):
+            raise SearchSuperseded('Destination zone reached')
         self._cached_tile_return=None
         completed=self.reap_http_task()
         key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
@@ -1030,6 +1032,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
                 prefer_old=local_stamp is None or local_stamp<old_stamp
             if not prefer_old:
+                if getattr(self,'_zone_arrival_interrupt',False):
+                    raise SearchSuperseded('Destination zone reached')
                 record=await self.hass.async_add_executor_job(provider.tile,b,self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
                 if record is not None:
                     version=getattr(self,'_pbf_version',None)
@@ -1060,6 +1064,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not getattr(self,'bookkeeping_loaded',True):
             try: await self.load_bookkeeping()
             except (OSError,ValueError,TypeError) as exc: raise FetchDeferred('Cannot read persistent Overpass budget') from exc
+        if getattr(self,'_zone_arrival_interrupt',False):
+            raise SearchSuperseded('Destination zone reached')
         if hasattr(self,'_http_task'):
             if self._http_task is not None:
                 raise FetchDeferred('Waiting for Overpass tile download')

@@ -188,7 +188,9 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
             c.trackers=['person.a','zone.example']
             c.settings.update(person_count=2,tracker_1=c.trackers[0],tracker_2=c.trackers[1])
             c.traffic_modes=[False,False]
+            c._traffic_explicit=set()
             c.mixed_routing_modes=[False,False]
+            c._mixed_routing_explicit=set()
             c.hass.states={c.trackers[0]:state(east(40)),c.trackers[1]:state(BASE,zone=True,radius=100)}
             c.set_travel_mode(0,'car')
             c.set_traffic(0,True)

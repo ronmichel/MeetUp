@@ -5,7 +5,7 @@ from math import inf,cos,radians
 from collections import defaultdict
 import logging,time
 from functools import partial
-from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, position_allowed, touches_departure
+from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, position_allowed, blocks_departure_to_endpoint
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
@@ -277,7 +277,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         i,j,f,d=blocked_start
                         departures=bounds.get('traffic_blocked_start_departures',())
                         blocked_confirmed=bool(departures) and all((o:=obs.get((edge,forward))) is not None and known_arc(o)
-                            and o.state in ('vector','vector_fallback') and any(touches_departure(lo,hi,t,forward) for lo,hi in o.closed)
+                            and o.state in ('vector','vector_fallback') and any(blocks_departure_to_endpoint(lo,hi,t,forward) for lo,hi in o.closed)
                             for edge,forward,t in departures)
                         # Before hypothesizing a different vehicle location,
                         # try the existing projection as a walking terminal
@@ -287,7 +287,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                             anchor=solve_kwargs['modes'].index('stationary')
                             rr=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(solve_kwargs['points']))
                             coverage=solve_kwargs.get('coverage')
-                            if rr[anchor]<zone_recovery_radius and blocked_target_m<=zone_recovery_radius and (
+                            if rr[anchor]<zone_recovery_radius and bounds.get('traffic_blocked_start_egress_lower_m',blocked_target_m)<=zone_recovery_radius and (
                                     coverage is None or coverage.clearance(solve_kwargs['points'][anchor])>zone_recovery_radius+2.):
                                 rr[anchor]=zone_recovery_radius
                                 candidate_args={**solve_kwargs,'snap_radii':tuple(rr)}
@@ -297,7 +297,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                                     candidate=None
                                 if candidate is not None:
                                     active_kwargs=candidate_args;result,bounds=candidate,cb
-                        if result is None and blocked_confirmed and full_snap_coverage and gps_accuracy is not None and solve_kwargs.get('optimize_zone_target'):
+                        if result is None and blocked_confirmed and full_snap_coverage and gps_accuracy is not None:
                             acc=gps_accuracy[i]
                             radii=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(gps_accuracy))
                             # Never move a reported vehicle further than its

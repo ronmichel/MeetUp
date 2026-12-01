@@ -420,6 +420,11 @@ def touches_departure(lo,hi,f,forward):
     return lo<=f<hi if forward else lo<f<=hi
 
 
+def blocks_departure_to_endpoint(lo,hi,f,forward):
+    """Positive overlap with the entire directed departure, not just its root."""
+    return max(lo,f if forward else 0.)<min(hi,1. if forward else f)
+
+
 def open_gps_recovery_choice(profile,p,radius,position_filter,verified,verified_departure):
     """Nearest confirmed-open public main-network projection, only as a
     caller-authorized uncertainty hypothesis. Never used by normal snapping."""
@@ -849,6 +854,27 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             pending[i][state]=t; lengths[i][state]=metres; start_offset[i][state]=offset; prev[i][state]=link
             if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
             heappush(heap,(t+remaining(i,state[0]) if priority is None else priority,i,state,t))
+    blocked_mobile={}
+    def blocked_meta(i,start,departures):
+        j,s,d=start
+        e=profiles[modes[i]].graph.edges[j]
+        q=interpolate(profiles[modes[i]].graph.nodes[e.u],profiles[modes[i]].graph.nodes[e.v],s)
+        target_m=distance(q,points[anchor]) if anchor is not None else None
+        # A partial departure can still reach a legal stopping point before
+        # a closure. The entire incident segment length is a conservative
+        # bound on how much nearer it can bring the car to the zone.
+        reach=max((abs((1. if a.forward else 0.)-f)*a.length for a,f in departures),default=0.)
+        return {'skip_reason':'traffic_strict_start_blocked','traffic_blocked_start':(i,j,s,d),
+                'traffic_blocked_start_departures':tuple((a.edge,a.forward,f) for a,f in departures),
+                'traffic_blocked_start_target_m':target_m,
+                'traffic_blocked_start_egress_lower_m':max(0.,target_m-reach) if target_m is not None else None,
+                'snap_domain_m':radii}
+    def report_block(i,meta):
+        if fixed_progress is not None:
+            fixed_progress.update(unreachable=(i,),snap_m=radii,anchor=anchor,
+                snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts,
+                reachable_states=[0]*n)
+        return None,meta
     def finish(i,t,metres,offset,state,tail,target_offset,root=None,target=None):
         if t < finals.get(i,(inf,))[0]:
             finals[i]=(t,metres,offset,state,tail,target_offset)
@@ -876,14 +902,27 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             raise SnapError(i,'No accessible road with unobstructed mapped connector within configured snap radius for '+modes[i])
         candidate_counts[i]=len(start)
         offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
+        departures=departure_positions(profile,start[0][0],start[0][1]) if strict_gps(i) and position_filter is not None and len(start)==1 else ()
+        no_endpoint=bool(departures and all(not isfinite(partial_cost(i,a,f,1. if a.forward else 0.)) for a,f in departures))
+        if anchor is None and no_endpoint:
+            # No complete car departure is possible, but another participant
+            # may still meet this car on a legal open prefix or its root node.
+            # Restrict the meeting domain before exploring the other sources.
+            j,f,_=start[0];e=profile.graph.edges[j]
+            nodes={e.u} if f<=1e-9 else {e.v} if f>=1.-1e-9 else set()
+            common.intersection_update(nodes)
+            segments={tuple(sorted((e.u,e.v)))}
+            segments.update(tuple(sorted((a.u,a.v))) for a,_ in departures)
+            shared.intersection_update(segments)
+            # Fully closed segments cannot be used as stopping positions.
+            if not common and not shared:return report_block(i,blocked_meta(i,start[0],departures))
+            blocked_mobile[i]=blocked_meta(i,start[0],departures)
         if anchor is not None:
             # A strict projection with no open departing car piece
             # cannot move even to another point on the same road. Check the
             # actual walking egress first, without enumerating target snaps.
-            departures=departure_positions(profile,start[0][0],start[0][1]) if strict_gps(i) and position_filter is not None and len(start)==1 else ()
             trapped=bool(departures and all(not any(isfinite(rate) and touches_departure(lo,hi,f,a.forward)
-                for lo,hi,rate in car_pieces.get((a.edge,a.forward),((0.,1.,car_times.get((a.edge,a.forward),a.base_time_s)),)))
-                for a,f in departures))
+                for lo,hi,rate in pieces(i,a)) for a,f in departures))
             if trapped:
                 j,s,d=start[0]
                 walk=inf
@@ -897,16 +936,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                            root=(j,s),target=(j,s))
                     target_choices[i]=defaultdict(list)
                     continue
-                if fixed_progress is not None:
-                    fixed_progress.update(unreachable=(i,),snap_m=radii,anchor=anchor,
-                        snap_candidate_counts=candidate_counts,snap_target_candidate_counts=target_counts,reachable_states=[0]*n)
-                e=profile.graph.edges[j]
-                q=interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],s)
-                return None,{'skip_reason':'traffic_strict_start_blocked',
-                    'traffic_blocked_start':(i,j,s,d),
-                    'traffic_blocked_start_departures':tuple((a.edge,a.forward,f) for a,f in departures),
-                    'traffic_blocked_start_target_m':distance(q,points[anchor]),
-                    'snap_domain_m':radii}
+                return report_block(i,blocked_meta(i,start[0],departures))
             try: target=attachment_options(i,True,position_filter,endpoint_edges)
             except ValueError: target=[]
             # Strict Car may already be stopped at the exact GPS projection,
@@ -922,6 +952,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         finish(i,connector(i,walk),walk,d,None,(j,arc.forward,s,s),walk,
                                root=(j,s),target=(j,s))
             if not target and i not in finals:
+                if no_endpoint:return report_block(i,blocked_meta(i,start[0],departures))
                 raise SnapError(anchor,'No accessible target road with unobstructed mapped connector within configured snap radius for '+modes[i])
             target_counts[i]=len(target)
             if target: offsets[anchor]=max(offsets[anchor],target[0][2])
@@ -955,6 +986,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     f=1-s if a.forward else s
                     offer(i,profile.state(a.v,a.way,a.u),start_connector(i,d)+cost,start_metres(i,d)+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)),root=(j,s))
+        if anchor is not None and no_endpoint and i not in finals:
+            return report_block(i,blocked_meta(i,start[0],departures))
     # A tiny relaxed reverse reachability check cheaply rejects a target
     # isolated by confirmed/nominal closures. A cap is inconclusive, never
     # a no-route proof. Direct same-segment arrivals have already been tried.
@@ -1243,6 +1276,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             car_target_snap=[None]*n,car_target_walk_seconds=[0.]*n,
                             car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
+    if result is None and blocked_mobile:
+        i=next(iter(blocked_mobile))
+        return report_block(i,blocked_mobile[i])
     if (result is None and anchor is None and fixed_progress is not None
             and collect_static_recovery and 'walking' in modes and 'car' in modes and coverage is not None and index is not None):
         # Transfer ownership of the already settled maps only on a failed

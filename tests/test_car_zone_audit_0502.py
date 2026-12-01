@@ -211,3 +211,30 @@ class FixedZoneAudit(unittest.TestCase):
         approach=ZoneApproach(pp['car'],pp['walking'].graph,c,100)
         self.assertTrue(approach.recovered)
         self.assertTrue(approach.complete(TileCoverage(frozenset({point_tile(a)}))))
+
+    def test_downstream_closure_reports_block_after_direct_egress_attempt(self):
+        a=BASE;b=east(a,400);start=interpolate(a,b,.3)
+        pp=profiles(raw([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+        car=pp['car'];base=car.base_times[0,True]
+        kw=dict(car_times={(0,True):math.inf},car_pieces={(0,True):((0.,.6,base),(.6,1.,math.inf))})
+        result,bounds=solve(pp,start,b,radius=30,**kw)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertAlmostEqual(bounds['traffic_blocked_start'][2],.3,places=5)
+        # Wider zone attachment domain admits the same drive-to-boundary
+        # route, rather than forcing an unnecessary alternative GPS snap.
+        result,_=solve(pp,start,b,radius=200,**kw)
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result['car_drive_seconds'][0],distance(a,b)*.3/10.,places=5)
+        self.assertAlmostEqual(result['car_target_walk_seconds'][0],distance(a,b)*.4/FOOT,places=5)
+
+    def test_fully_closed_mobile_start_reports_block_without_other_graph_search(self):
+        a=BASE;b=east(a,100);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((2,3,4),{})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key if k[0]==0}
+        start=interpolate(a,b,.5)
+        r,bb=solve_profiles(pp,[start,d],['car','walking'],[CAP,FOOT],100,
+            optimize_car_snaps=True,car_start_walk=(False,False),car_times=times,traffic_sources={0})
+        self.assertIsNone(r)
+        self.assertEqual(bb['skip_reason'],'traffic_strict_start_blocked')
+        self.assertIsNone(bb['traffic_blocked_start_target_m'])

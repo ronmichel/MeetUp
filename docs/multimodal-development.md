@@ -127,3 +127,10 @@ and full refresh/publication. A recovered alternative remains provisional
 until snap-policy stability is established. Exact previous network meeting
 points can be held only within the current static global error budget. Cached
 layered problem contexts are cleared on graph activation.
+
+Geographic integration follow-up: the strict Car component check now waits only
+on open competing LOCAL snap components (the original public-road semantics).
+The static solver exports all-layer prefix labels for the original open-node
+index. First-new-arc lower bounds strengthen geometric escape bounds, while
+possible new interior transfers still relax them. The proof remains conditional
+on a clean additive OSM snapshot and a complete sealed attachment domain.

@@ -285,6 +285,7 @@ class GeographicProof:
     snap_covered: bool
     frontier_pending: bool
     reason: str
+    frontier: tuple = ()
 
 
 def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap_radii,
@@ -301,6 +302,7 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     from .search import SAFETY_M,strictly_covered
     check_cancelled(cancel)
     sources=problem.sources
+    speed_caps=tuple(speed_caps)
     points=problem.origins+(() if problem.target_point is None else (problem.target_point,))
     speeds=tuple(speed_caps)+(() if problem.target_point is None else (0.,))
     radii=tuple(snap_radii)
@@ -317,26 +319,24 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     sealed=clean and all(d>r+SAFETY_M for d,r in zip(clearance,radii))
     boxes={}
     car=profiles.get('car')
-    pending=False
-    if car is not None:
-        # A competing public component may connect to the main network as
-        # new ways arrive. A larger newly discovered main component is also
-        # possible: do not certify strict snaps while the current main
-        # component has an open node (or any competing snap exists).
-        components,main=car.gps_components if any(s.mode=='car' for s in sources) else ({},None)
-        if main is not None:
-            wanted={main}
-            for c in problem.competing_components:wanted.update(c)
+    pending=False;frontier=set()
+    if car is not None and any(s.mode=='car' for s in sources):
+        # A competing LOCAL snap component can gain length or join the
+        # main component as the clean snapshot expands. A closed smaller
+        # competitor cannot grow; an unrelated new remote component without
+        # a snap in the sealed radius cannot improve a feasible local route.
+        wanted=set().union(*problem.competing_components)
+        if wanted:
+            from .graph_bounds import OpenNodeIndex
+            components,_=car.gps_components
+            cells={c.key:c.key for c in candidates if c.key is not None}
             for n,(node,component) in enumerate(components.items()):
                 if n&255==0:check_cancelled(cancel)
                 if component in wanted and not strictly_covered(car.graph.nodes[node],coverage.keys,boxes):
-                    pending=True;break
-        # Strict main-network ranking also depends on undiscovered remote
-        # components. Without a sealed full graph this remains conditional;
-        # use only the global geometric bound for strict Car mixed problems.
-        if any(s.mode=='car' for s in sources):sealed=False
+                    pending=True
+                    frontier.update(OpenNodeIndex.rank_targets(car.graph.nodes[node],cells))
     if not sealed or pending:
-        return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed')
+        return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed',tuple(sorted(frontier)))
     safety=SAFETY_M/min(speed_caps)
     if problem.target_point is None:
         escape=max(0.,min((c.lower_cost for c in candidates),default=inf)-max(free_seconds,default=0.)-safety)
@@ -346,6 +346,13 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
             return GeographicProof(min(upper_seconds,air),0.,True,False,'missing_fixed_frontier')
         outside=[max(0.,min((c.source_lower_seconds[i] for c in candidates),default=inf)-free_seconds[i]-safety)
                  for i in range(len(sources))]
+    # Prefix labels from the static search strengthen first-new-arc
+    # attachment bounds. The index must describe the full original open
+    # node set; if no labels were requested, use geometry only.
+    if static.boundary:
+        node_bounds=first_attachment_lower(static,problem.origins,speed_caps,
+                    free_start_m=free,fixed_target=problem.target_point,sealed=True)
+        outside=[max(b,max(0.,v-safety)) for b,v in zip(outside,node_bounds)]
     # A full way may extend outside the loaded cells. Unknown parallel
     # incidence on an old segment can permit a new interior transfer or
     # meeting point without visiting an old open node first. Use a purely

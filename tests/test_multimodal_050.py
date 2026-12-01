@@ -630,3 +630,24 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['departure_statuses'][0],'stationary')
             self.assertIn(result['uncertainty_status'],('estimated','incomplete_scenarios','graph_too_large'))
             self.assertNotEqual(result['uncertainty_status'],'error')
+
+
+    async def test_taxi_and_strict_car_share_certifiable_local_segment(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q=xy(-300),xy(300)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1])
+            c.gps_accuracy=[5.,5.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
+            result,checked=await c.run_solver([p,q])
+            self.assertTrue(checked)
+            self.assertTrue(result['within_tolerance'])
+            self.assertAlmostEqual(result['travel_seconds'],30.,delta=.1)
+            self.assertEqual(result['car_start_snap_correction_seconds'][1],0.)

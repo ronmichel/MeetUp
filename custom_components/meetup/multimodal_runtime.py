@@ -186,7 +186,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     else:
         outcome=await c.hass.async_add_executor_job(partial(recover,*args,target_point=inp.target,
                     traffic_sources=inp.traffic,candidates=ordered_candidates,clean=clean,
-                    defer_wide=key[-1],cancel=cancel))
+                    defer_wide=key[-1],open_nodes=index.nodes,cancel=cancel))
         check_cancelled(cancel)
         c._layered_static_memo=(profiles,key,outcome) if outcome.feasible else None
     radii=list(inp.normal)
@@ -201,6 +201,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         return None,False
     problem=outcome.problem
     static=outcome.result
+    static_with_labels=static
     def proof(r,upper=inf):
         return geographic_proof(profiles,problem,r,coverage,ordered_candidates,
                     inp.mobile_values(inp.caps),outcome.radii,
@@ -258,7 +259,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     c._traffic_meta=meta
     data=await c.hass.async_add_executor_job(partial(pack,profiles,inp,outcome,selected,overlay,cancel=cancel))
     check_cancelled(cancel)
-    bound=await c.hass.async_add_executor_job(proof,static,selected.travel_seconds)
+    # Reuse the static proof if traffic has not introduced a different
+    # transfer domain. A newly cut graph needs its own conservative proof.
+    bound=(static_proof if static is static_with_labels else
+           await c.hass.async_add_executor_job(proof,static,selected.travel_seconds))
     # A local optimistic provider model is stronger than static, but may
     # change after OSM rematching. Only use it jointly once outside escape
     # is independently bounded, and keep the result explicitly conditional.
@@ -320,6 +324,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                             graph_checked=False,graph_no_route=False)
     if bound.frontier_pending:
         c._fixed_progress['gps_snap_network_pending']=True
+        frontier=tuple(sorted(set(outcome.frontier)|set(bound.frontier)))
+        c._fixed_progress['gps_snap_frontier_keys']=frontier
+        data['gps_snap_frontier_keys']=frontier
         data['gps_snap_network_pending']=True
     # Do not keep full scenario/solver states in HA data; only a bounded
     # model context owned by this coordinator and exact graph identity.

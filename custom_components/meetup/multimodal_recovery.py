@@ -34,7 +34,7 @@ class RecoveryOutcome:
 def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
             *,target_point=None,traffic_sources=(),candidates=(),clean=True,
             defer_wide=False,overlay=None,allowed_arcs=None,stop_ranges=None,
-            cancel=None):
+            open_nodes=(),cancel=None):
     """Normal -> local alternatives -> expanded GPS/target domain.
 
     Recovery is conditional on the loaded map. A previously valid strict
@@ -62,7 +62,8 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
                                     alternative_walk=alternatives,strict_starts=strict,cancel=cancel)
         except SnapError as exc:
             return RecoveryOutcome(None,None,radii,stage,(),False,(),exc.index,str(exc))
-        r=p.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
+        r=p.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,
+                  open_nodes=open_nodes,cancel=cancel)
         return RecoveryOutcome(p,r,radii,stage,tuple(sorted(alternatives)),False,())
     first=attempt(normal,(),1)
     if first.feasible:return first

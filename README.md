@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.3 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.4 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1699,3 +1699,7 @@ The geographic centre of a selected zone is the destination. Its Home Assistant 
 ### v0.5.3: Closure egress and blocked-start audit
 
 The existing strict Car GPS projection can be the final stopping point with zero car travel and a mapped pedestrian leg to the exact zone centre, even when the road is closed to vehicles. If this is impossible, an explicitly uncertain, confirmed-open public-road GPS recovery is limited by the reported GPS accuracy, configured recovery limit and available map coverage. Tiny endpoint-only closure overhangs remain ambiguous rather than hard-closing adjacent roads. Graph bounding boxes and obstacle-filtered attachment geometry are cached by graph generation; oversized short-trip active windows are compacted once per seed/mode configuration without deleting persistent tiles. No migration or cache deletion is required.
+
+### v0.5.4: Car audit follow-up
+
+Zone egress completeness now uses two-sided boundary distances, minimum driving time, and sealed pedestrian components. Local walking graphs are reused by tile content. Tiny endpoint closure slivers are discarded only when the same feature supplies a genuine closure on a connected adjacent edge; isolated slivers remain ambiguous. Optional fixed-Car GPS sensitivity is work- and time-bounded, using the existing open-node index. Blocked starts are detected after preserving legal partial drives, including for mobile meetings. Graph-dependent memos are released on graph replacement and cache reset; prefetch tolerates 3 km of movement and unrelated closures. No migration or cache deletion required.

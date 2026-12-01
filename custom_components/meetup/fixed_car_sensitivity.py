@@ -10,7 +10,6 @@ from time import monotonic
 from .cancellation import check_cancelled
 from .driving import strict_gps_choices,position_allowed,target_attachment_choices
 from .routing import distance
-from .search import strictly_covered
 
 
 def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=None,
@@ -75,9 +74,10 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
             for a in profile.by_edge[j]:
                 c=partial(a,f,1. if a.forward else 0.)
                 if isfinite(c):roots.setdefault(profile.state(a.v,a.way,a.u),[]).append((i,c))
-    work=0
+    work=0;iterations=0
     while queue:
-        if len(done)&63==0:
+        iterations+=1
+        if iterations&63==0:
             check_cancelled(cancel)
             if clock()>=deadline:return {},work,'time_limit'
         priority,d,state=heappop(queue)
@@ -94,6 +94,7 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
                 work+=1
                 if work>work_limit:return {},work,'work_limit'
                 if profile.allowed(predecessor,a):offer(predecessor,d+w)
+    if clock()>=deadline:return {},work,'time_limit'
     if any(not isfinite(v) for v in best):return {},work,'incomplete_scenarios'
     return dict(zip(starts,best)),work,'estimated'
 
@@ -150,12 +151,14 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
         targets=target_attachment_choices(car,target,radii[anchor],
             position_filter=position_filter,zone_walking_graph=zone_walking_graph,
             zone_approach_cache=zone_approach_cache,cancel=cancel)
+        if clock()>=deadline:return None,work,'time_limit'
         starts=tuple(dict.fromkeys(s for i in sources for s in starts_by_source[i].values() if s is not None))
         immediate={}
         if zone_walking_graph is not None:
             from .zone_approach import get_approach
             approach=get_approach(car,zone_walking_graph,target,radii[anchor],zone_approach_cache,cancel=cancel)
             immediate={s:approach.immediate_cost(s[0],s[1])/foot for s in starts}
+        if clock()>=deadline:return None,work,'time_limit'
         result,spent,status=reverse_costs(car,starts,targets,foot,cap,
             overlay=overlay,cancel=cancel,work_limit=max(0,work_limit-work),immediate=immediate,deadline=deadline,clock=clock)
         work+=spent

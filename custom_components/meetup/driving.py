@@ -855,6 +855,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             if optimized(i): roots[i][state]=root if root is not None else roots[i].get(link[0]) if link is not None else None
             heappush(heap,(t+remaining(i,state[0]) if priority is None else priority,i,state,t))
     blocked_mobile={}
+    blocked_fixed={}
     def blocked_meta(i,start,departures):
         j,s,d=start
         e=profiles[modes[i]].graph.edges[j]
@@ -987,13 +988,17 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     offer(i,profile.state(a.v,a.way,a.u),start_connector(i,d)+cost,start_metres(i,d)+f*a.length,d,
                           (None,(j,a.forward,s,1. if a.forward else 0.)),root=(j,s))
         if anchor is not None and no_endpoint and i not in finals:
-            return report_block(i,blocked_meta(i,start[0],departures))
+            meta=blocked_meta(i,start[0],departures)
+            if not pending[i]:return report_block(i,meta)
+            # At a junction the start node itself can reach a legal partial
+            # target on a different incident edge. Let the root settle.
+            blocked_fixed[i]=meta
     # A tiny relaxed reverse reachability check cheaply rejects a target
     # isolated by confirmed/nominal closures. A cap is inconclusive, never
     # a no-route proof. Direct same-segment arrivals have already been tried.
     if reverse_disconnect_check and anchor is not None and (closed_edges or allowed_arcs is not None):
         for i in mobile:
-            if modes[i]!='car' or i not in traffic_sources or i in finals:continue
+            if modes[i]!='car' or i not in traffic_sources or i in finals or i in blocked_fixed:continue
             roots_here={state[0] for state in pending[i]}
             seen=set(target_choices.get(i,()))
             queue=list(seen);pos_check=0
@@ -1276,6 +1281,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             car_target_snap=[None]*n,car_target_walk_seconds=[0.]*n,
                             car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
+    if result is None and blocked_fixed:
+        i=next((k for k in blocked_fixed if k not in finals),None)
+        if i is not None:return report_block(i,blocked_fixed[i])
     if result is None and blocked_mobile:
         i=next(iter(blocked_mobile))
         return report_block(i,blocked_mobile[i])

@@ -3053,6 +3053,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         zone_target='stationary' in modes and self.source_is_zone(members[modes.index('stationary')][0])
         zone_walking_graph=None
         zone_approach_cache=None
+        if not zone_target:
+            self._zone_walk_graph_memo=None
+            self._zone_local_walk_memo=None
         if zone_target:
             # Do not burden every car graph activation with a pedestrian
             # profile. Only a selected zone needs the auxiliary walking graph.

@@ -238,3 +238,34 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertIsNone(r)
         self.assertEqual(bb['skip_reason'],'traffic_strict_start_blocked')
         self.assertIsNone(bb['traffic_blocked_start_target_m'])
+
+    def test_downstream_closure_at_junction_keeps_partial_target_on_other_edge(self):
+        a=BASE;b=east(a,100);c=north(b,200)
+        pp=profiles(raw([a,b,c],[((1,2),{'oneway':'yes','maxspeed':'36'}),((2,3),{'oneway':'yes','maxspeed':'36'})]))
+        car=pp['car'];base=car.base_times[1,True]
+        result,_=solve(pp,b,c,radius=100,car_times={(1,True):math.inf},
+                       car_pieces={(1,True):((0.,.75,base),(.75,1.,math.inf))})
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result['car_drive_seconds'][0],distance(b,c)*.75/10.,places=5)
+        self.assertAlmostEqual(result['car_target_walk_seconds'][0],distance(b,c)*.25/FOOT,places=5)
+
+    def test_reverse_sensitivity_deadline_returns_no_partial_estimate(self):
+        a=BASE;b=east(a,100)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        car=pp['car']
+        costs,work,status=reverse_costs(car,[(0,.2,0.)],[(0,.8,0.)],FOOT,CAP,
+                                         deadline=1.,clock=lambda:2.)
+        self.assertEqual(status,'time_limit')
+        self.assertEqual(costs,{})
+        self.assertEqual(work,0)
+
+    def test_fixed_batch_budget_expiry_keeps_nominal_route(self):
+        from tile_test.fixed_car_sensitivity import fixed_car_batch
+        a=BASE;b=east(a,100)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        result,_=solve(pp,a,b)
+        batch,work,status=fixed_car_batch(pp,None,[a,b],[5.,0.],result,['car','stationary'],
+                  [CAP,0.],(100.,100.),(FOOT,0.),[[east(a,5),b]],time_budget=0.)
+        self.assertIsNone(batch)
+        self.assertEqual(status,'time_limit')
+        self.assertGreater(result['travel_seconds'],0.)

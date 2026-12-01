@@ -675,7 +675,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                  and (prior.get('traffic_map_deferred') or (prior.get('search_exhausted') and prior.get('traffic_reason') in
                      ('traffic_no_route','optimality_unproven','unobserved_or_ambiguous_path'))))
         short=span<=max(1000.,4*float(self.settings['max_snap']))
-        short_marker=(tuple(self.physical_modes()),tuple(sorted(seeds)))
+        short_marker=(tuple(self.physical_modes()),tuple(self.physical_traffic()),tuple(sorted(seeds)))
         oversized_short=short and len(keys)>max(16,4*len(seeds)) and getattr(self,'_short_compaction_marker',None)!=short_marker
         if not short:self._short_compaction_marker=None
         if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact or oversized_short):

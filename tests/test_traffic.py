@@ -265,6 +265,25 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(meta['traffic_model_complete'])
                 self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
 
+    async def test_wide_terminal_egress_precedes_alternative_gps_hypothesis(self):
+        a=BASE;b=east(a,300);start=interpolate(a,b,.5);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        args=dict(profiles=pp,points=[start,zone],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,car_start_walk=(False,False),connector_speeds=(5/3.6,0.),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)
+        initial,bounds=solve_profiles(**args)
+        features=(Feature((a,b),'residential',0.,0.,True,True),Feature((b,a),'residential',0.,0.,True,True))
+        client=FakeClient({})
+        for tile in {xyz(a),xyz(b)}:client.cache['vector',tile]=Tile(features,time.monotonic()+120)
+        r,bb,meta,_=await route(client,{},Run.start(),Matcher(pp['car']),self.execute,args,initial,bounds,{0},
+                full_snap_coverage=True,gps_accuracy=(100.,0.),zone_recovery_radius=500.)
+        self.assertIsNotNone(r)
+        self.assertTrue(meta['traffic_zone_egress_radius_recovered'])
+        self.assertFalse(r.get('traffic_gps_recovery_assumed',False))
+        self.assertEqual(r['car_drive_seconds'][0],0.)
+        self.assertAlmostEqual(r['travel_seconds'],distance(start,zone)/(5/3.6),places=5)
+        self.assertEqual(r['snap_domain_m'],[100,500.])
+
     async def test_unmonitored_cached_no_extra_fetch_and_no_requests_in_retry(self):
         a,b=BASE,east(BASE,200);p=profiles(raw([a,b],[((1,2),{})]));args=dict(profiles=p,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)
         r,bounds=solve_profiles(**args);m=Matcher(p['car']);client=FakeClient({})

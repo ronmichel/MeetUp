@@ -5,7 +5,7 @@ from math import inf,cos,radians
 from collections import defaultdict
 import logging,time
 from functools import partial
-from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, position_allowed
+from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, position_allowed, touches_departure
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
@@ -275,9 +275,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                     blocked_target_m=bounds.get('traffic_blocked_start_target_m')
                     if result is None and blocked_start is not None:
                         i,j,f,d=blocked_start
-                        blocked_confirmed=all((o:=obs.get((a.edge,a.forward))) is not None and known_arc(o)
-                            and o.state in ('vector','vector_fallback') and any(lo<f<hi for lo,hi in o.closed)
-                            for a in profile.by_edge[j])
+                        departures=bounds.get('traffic_blocked_start_departures',())
+                        blocked_confirmed=bool(departures) and all((o:=obs.get((edge,forward))) is not None and known_arc(o)
+                            and o.state in ('vector','vector_fallback') and any(touches_departure(lo,hi,t,forward) for lo,hi in o.closed)
+                            for edge,forward,t in departures)
                         # Before hypothesizing a different vehicle location,
                         # try the existing projection as a walking terminal
                         # in the configured extended zone domain. The blocked

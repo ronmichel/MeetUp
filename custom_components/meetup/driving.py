@@ -407,6 +407,19 @@ def strict_gps_choices(profile,p,radius,diagnostics=None):
     return ([selected] if selected is not None else []),competing
 
 
+def departure_positions(profile,j,f):
+    """Directed positive-length departure possibilities at an exact snap."""
+    e=profile.graph.edges[j]
+    if f<=1e-9 or f>=1.-1e-9:
+        node=e.u if f<=1e-9 else e.v
+        return tuple((a,0. if a.forward else 1.) for a in profile.adjacency.get(node,()))
+    return tuple((a,f) for a in profile.by_edge[j])
+
+
+def touches_departure(lo,hi,f,forward):
+    return lo<=f<hi if forward else lo<f<=hi
+
+
 def open_gps_recovery_choice(profile,p,radius,position_filter,verified):
     """Nearest confirmed-open public main-network projection, only as a
     caller-authorized uncertainty hypothesis. Never used by normal snapping."""
@@ -863,12 +876,13 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         candidate_counts[i]=len(start)
         offsets[i]=start[0][2]; start_choices[i]=start; snap_edges[i].update(j for j,_,_ in start); snap_positions[i].extend((j,f) for j,f,_ in start)
         if anchor is not None:
-            # An interior strict projection with no open adjacent car piece
+            # A strict projection with no open departing car piece
             # cannot move even to another point on the same road. Check the
             # actual walking egress first, without enumerating target snaps.
-            trapped=bool(strict_gps(i) and position_filter is not None and
-                         len(start)==1 and 1e-9<start[0][1]<1.-1e-9 and
-                         not position_filter(start[0][0],start[0][1]))
+            departures=departure_positions(profile,start[0][0],start[0][1]) if strict_gps(i) and position_filter is not None and len(start)==1 else ()
+            trapped=bool(departures and all(not any(isfinite(rate) and touches_departure(lo,hi,f,a.forward)
+                for lo,hi,rate in car_pieces.get((a.edge,a.forward),((0.,1.,car_times.get((a.edge,a.forward),a.base_time_s)),)))
+                for a,f in departures))
             if trapped:
                 j,s,d=start[0]
                 walk=inf
@@ -889,6 +903,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 q=interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],s)
                 return None,{'skip_reason':'traffic_strict_start_blocked',
                     'traffic_blocked_start':(i,j,s,d),
+                    'traffic_blocked_start_departures':tuple((a.edge,a.forward,f) for a,f in departures),
                     'traffic_blocked_start_target_m':distance(q,points[anchor]),
                     'snap_domain_m':radii}
             try: target=attachment_options(i,True,position_filter,endpoint_edges)

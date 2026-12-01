@@ -154,3 +154,21 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertEqual(car_attachment_choices(car,point,100,target=True),plain)
         self.assertEqual(len(car._attachment_geometry),1)
         self.assertEqual(car.graph.bbox,(a[0],a[1],b[0],b[1]))
+
+    def test_closed_incident_edge_does_not_block_open_departure_at_node(self):
+        a=BASE;b=east(a,100);c=north(b,100)
+        pp=profiles(raw([a,b,c],[((1,2),{'foot':'no'}),((2,3),{'maxspeed':'36'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key if k[0]==0}
+        r,_=solve(pp,b,c,radius=10,car_times=times)
+        self.assertIsNotNone(r)
+        self.assertAlmostEqual(r['travel_seconds'],distance(b,c)/10.,places=5)
+        self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
+
+    def test_all_departures_from_node_closed_reports_exact_block(self):
+        a=BASE;b=east(a,100);c=north(a,100)
+        pp=profiles(raw([a,b,c],[((1,2),{'foot':'no'}),((1,3),{'foot':'no'})]))
+        times={k:math.inf for k in pp['car'].arc_by_key}
+        result,bounds=solve(pp,a,b,radius=10,car_times=times)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertEqual(len(bounds['traffic_blocked_start_departures']),2)

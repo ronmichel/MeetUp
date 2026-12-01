@@ -1316,6 +1316,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_key=None
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
+        self._layered_static_memo=None
+        self._layered_uncertainty_context=None
         self._static_mixed_memo=None
         self._traffic_witness=None
         self._graph_kind='car' if car_only else 'walking'

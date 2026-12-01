@@ -216,6 +216,9 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
                 continue
             if not terminal:reason='unobserved_or_ambiguous_path'
             break
-    expiries=tuple(v.expires for v in (*vector.values(),*raster.values()))
+    used=needed(upper if upper.routes else nominal,problem.sources,matcher)
+    # All matched evidence can affect the optimistic alternatives, so retain
+    # its TTL unless the optimum uses no traffic-dependent road at all.
+    expiries=tuple(v.expires for v in (*vector.values(),*raster.values())) if used else ()
     run.used_expiries=expiries
     return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries)

@@ -274,10 +274,37 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     sealed=bound.snap_covered and not data['snap_recovery_uncertain'] and not bound.frontier_pending
     within=bool(sealed and verified and gap<=tolerance+1e-8)
     checked=within and gap<=1e-8
-    data.update(optimal_travel_seconds=selected.travel_seconds,optimal_distance_m=data['distance_m'],
-                optimal_latitude=data['latitude'],optimal_longitude=data['longitude'],
+    optimal_seconds=selected.travel_seconds
+    optimal_point=selected.point
+    optimal_distance=data['distance_m']
+    held=False
+    previous=c.last_result or {}
+    # Reuse a previous exact meeting only if the global error budget can
+    # still certify it. Never hold a nominal or unverified traffic point.
+    if (within and not inp.traffic and inp.anchor is None and tolerance>0
+            and previous.get('multimodal_model') and not c.mode_changed_since(previous)
+            and previous.get('latitude') is not None and previous.get('longitude') is not None):
+        old_point=(previous['latitude'],previous['longitude'])
+        if old_point!=selected.point:
+            def at_previous():
+                from dataclasses import replace
+                from .multimodal_uncertainty import exact_targets
+                targets=exact_targets(profiles,inp.mobile_values(inp.modes),old_point)
+                if not all(targets):return None
+                fixed=replace(problem,target_point=old_point,target_attachments=targets)
+                result=fixed.solve(profiles,cancel=cancel)
+                return result if result.routes else None
+            preferred=await c.hass.async_add_executor_job(at_previous)
+            if preferred is not None and preferred.travel_seconds-lower<=tolerance+1e-8:
+                preferred_data=await c.hass.async_add_executor_job(partial(pack,profiles,inp,outcome,preferred,cancel=cancel))
+                if not preferred_data['snap_recovery_uncertain']:
+                    selected=preferred;data=preferred_data;held=True
+                    gap=max(0.,selected.travel_seconds-lower)
+                    checked=gap<=1e-8
+    data.update(optimal_travel_seconds=optimal_seconds,optimal_distance_m=optimal_distance,
+                optimal_latitude=optimal_point[0],optimal_longitude=optimal_point[1],
                 lower_bound_seconds=lower,optimality_gap_seconds=gap,within_tolerance=within,
-                held_previous_point=False,car_unsupported_restrictions=profiles['car'].unsupported,
+                held_previous_point=held,car_unsupported_restrictions=profiles['car'].unsupported,
                 car_model='osm_traffic_estimate' if inp.traffic and (verified or overlay is not None) else 'osm_static_estimate')
     if inp.traffic:
         data.update(meta,multimodal_no_car_traffic=no_car_traffic,

@@ -588,3 +588,45 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result['lower_bound_seconds']<=result['travel_seconds'])
             c.set_travel_mode(0,'car')
             self.assertTrue(c.car_only_graph())
+
+
+    async def test_real_layered_recovery_is_provisional_and_keeps_actual_gps(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        pts=[xy(-300),xy(0),xy(300),xy(-8,25),xy(8,25)]
+        data=raw(pts,[((1,2,3),{}),((4,5),{'highway':'footway'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.driver','person.walker']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1])
+            c.gps_accuracy=[80.,5.]
+            c.set_travel_mode(0,'taxi')
+            await c.activate({KEY:record(KEY,data['elements'])})
+            origin=xy(-300,-120)
+            result,checked=await c.run_solver([origin,xy(0,25)])
+            self.assertIsNotNone(result)
+            self.assertFalse(checked)
+            self.assertTrue(result['walking_snap_recovered'])
+            self.assertTrue(result['snap_recovery_uncertain'])
+            self.assertEqual(result['snap_recovery_stage'],5)
+            self.assertAlmostEqual(result['snap_m'][0],120.,places=2)
+            self.assertEqual(result['route_geometry'][0][0]['geometry']['coordinates'][0],[origin[1],origin[0]])
+
+    async def test_full_coordinator_refresh_publishes_layered_geometry_and_uncertainty(self):
+        import tempfile
+        from test_zone_sources import ZoneRuntime
+        from test_proximity import east
+        with tempfile.TemporaryDirectory() as td:
+            c=ZoneRuntime().make(td,[east(100),east(300),east(400)])
+            c.set_travel_mode(1,'taxi')
+            result=await c._async_update_data()
+            self.assertTrue(result['route_available'])
+            self.assertEqual(result['multimodal_model'],'walk_access_drive_walk_egress')
+            self.assertEqual(result['individual_seconds'][0],0.)
+            self.assertEqual(len(result['route_geometry']),3)
+            self.assertEqual(result['departure_statuses'][0],'stationary')
+            self.assertIn(result['uncertainty_status'],('estimated','incomplete_scenarios','graph_too_large'))
+            self.assertNotEqual(result['uncertainty_status'],'error')

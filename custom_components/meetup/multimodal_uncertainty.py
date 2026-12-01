@@ -12,12 +12,34 @@ from .uncertainty import empty_estimate,scenarios,scenario_count,SCENARIO_WORK_B
 
 def exact_targets(profiles,modes,point):
     """Only real terminal positions, not an artificial connector shortcut."""
-    result=[]
+    # Every source must use the same physical node or segment identity.
+    # A nearby parallel but topologically unrelated path cannot be used as
+    # a free zero-length connector to a previous meeting point.
+    rows=[]
     for mode in modes:
         profile=profiles['car' if mode=='car' else 'walking']
         found=choices(profile,point,.01,all_snaps=True,target=mode=='car')
-        result.append(tuple(Attachment(j,f,0.) for j,f,d in found if d<=.001))
-    return tuple(result)
+        by_key={}
+        for j,f,d in found:
+            if d>.001:continue
+            e=profile.graph.edges[j]
+            if f<=1e-8 or f>=1.-1e-8:
+                node=e.u if f<=1e-8 else e.v
+                if node not in profile.stops:continue
+                key=('node',node)
+            else:
+                segment=tuple(sorted((e.u,e.v)))
+                if j not in profile.meeting_segments.get(segment,()):continue
+                key=('segment',*segment)
+            by_key.setdefault(key,[]).append(Attachment(j,f,0.))
+        rows.append(by_key)
+    common=set.intersection(*(set(row) for row in rows)) if rows else set()
+    if not common:return tuple(() for _ in rows)
+    # A single common identity is required across ALL sources. Real
+    # junctions take precedence; distinct coincident segments are not
+    # merged into a fictitious inter-profile meeting domain.
+    key=min(common)
+    return tuple(tuple(row[key]) for row in rows)
 
 
 def estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,

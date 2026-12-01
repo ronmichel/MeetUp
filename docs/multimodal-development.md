@@ -120,3 +120,10 @@ pinned traffic refinement, snap recovery and frozen sensitivity are wired into t
 maintenance-locked coordinator. A conservative publication gate hides unverified
 traffic estimates; no-car taxi itineraries need no traffic observation. Version
 and release remain unchanged until end-to-end validation and proof review.
+
+Integration audit: historical tests that mock solve_profiles are retained on the
+legacy dispatch, with new real layered runtime tests covering expanded recovery
+and full refresh/publication. A recovered alternative remains provisional
+until snap-policy stability is established. Exact previous network meeting
+points can be held only within the current static global error budget. Cached
+layered problem contexts are cleared on graph activation.

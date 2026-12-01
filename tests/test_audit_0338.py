@@ -31,7 +31,9 @@ class RecoveryAudit(unittest.IsolatedAsyncioTestCase):
                 c.settings['optimization_tolerance']=0
                 await c.activate({KEY:fixtures.record(KEY,data['elements'],when=time.time())})
                 points=[pts[0],xy(0,25)]+([pts[2]] if zone else [])
-                with patch('tile_test.coordinator.solve_profiles',wraps=solve_profiles) as solve:
+                # Historical regression exercises the legacy connector model.
+                with patch.object(c,'layered_taxi',return_value=False), \
+                     patch('tile_test.coordinator.solve_profiles',wraps=solve_profiles) as solve:
                     result,checked=await c.run_solver(points)
                 self.assertTrue(checked)
                 self.assertTrue(result['walking_snap_recovered'])
@@ -52,7 +54,8 @@ class RecoveryAudit(unittest.IsolatedAsyncioTestCase):
             c.gps_accuracy=[80.,5.]
             c.settings['optimization_tolerance']=0
             await c.activate({KEY:fixtures.record(KEY,data['elements'],when=time.time())})
-            result,checked=await c.run_solver([xy(-300,-120),xy(0,25)])
+            with patch.object(c,'layered_taxi',return_value=False):
+                result,checked=await c.run_solver([xy(-300,-120),xy(0,25)])
             self.assertTrue(checked)
             self.assertTrue(result['walking_snap_recovered'])
             self.assertEqual(result['snap_recovery_stage'],5)
@@ -106,7 +109,8 @@ class RecoveryAudit(unittest.IsolatedAsyncioTestCase):
                     result['preferred']={k:result[k] for k in ('latitude','longitude','travel_seconds','individual_seconds','distance_m','individual_m')}
                     result['preferred']['snap_m']=[held,0.]
                     return result,bounds
-                with patch('tile_test.coordinator.solve_profiles',side_effect=solve):
+                with patch.object(c,'layered_taxi',return_value=False), \
+                     patch('tile_test.coordinator.solve_profiles',side_effect=solve):
                     result,checked=await c.run_solver(pts)
                 self.assertTrue(checked)
                 self.assertTrue(result['held_previous_point'])

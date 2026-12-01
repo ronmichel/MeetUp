@@ -81,7 +81,8 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     if not items or not allow_network() or client.disabled or run.remaining<=0.:
         return 0,0.
     now=client.clock()
-    window=min(30.,max(0.,float(settings.get('traffic_ttl',300))*.25))
+    ttl=min(float(settings.get('traffic_ttl',300)),float(getattr(client,'lifetimes',{}).get('vector',settings.get('traffic_ttl',300))))
+    window=min(20.,max(0.,ttl*.35))
     cutoff=now+window
     missing=[k for k in items if k not in run.snapshot]
     # Only coalesce when something actually expired/disappeared. Do not
@@ -272,7 +273,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # with a known previous route, request missing nominal-path
             # tiles first. Never skip the final proof for the pinned data.
             defer=False
-            if (prefer_missing_nominal and vector_tiles and not raster_tiles and obs and result is not None
+            if (vector_tiles and not raster_tiles and obs and result is not None
                     and not any(o.estimate==inf for o in obs.values()) and not cache_only
                     and allow_network() and not client.disabled and run.requests<run.max_requests
                     and run.iterations<run.max_iterations and run.remaining>0.):
@@ -534,6 +535,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                       if status in ('auth_disabled','http_401','http_403','ledger_error')
                       or tile in (needed_for_failure|used_tiles)),None)
         blocked=failure or ('optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path')
+    if result and not run.witness_items:
+        # Partial routes are useful refresh hints, not certificates. Retain
+        # only vector evidence on the actual chosen path.
+        run.witness_items=tuple(('vector',t) for t in sorted(used_tiles&set(vector_tiles)))
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'

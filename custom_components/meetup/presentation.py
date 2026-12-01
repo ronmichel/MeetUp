@@ -150,7 +150,7 @@ def presentation_status(data):
     if status == 'provisional':
         if data.get('tile_conflicts') or data.get('tile_missing_refs') or data.get('tile_car_conflicts') or data.get('tile_car_missing_refs') or reason.startswith('OSM tile versions conflict'):
             return 'osm_data_conflict'
-        if reason.startswith('Search area limit'):
+        if reason.startswith('Search area limit') and not (data.get('route_available') and traffic in ('optimality_unproven','unobserved_or_ambiguous_path')):
             return 'search_area_exhausted'
         if data.get('map_cache_expired') or reason.startswith('Map cache expired'): return 'osm_cache_expired'
         if data.get('snap_failed_sources') or reason.startswith('Nearest snap disconnected'): return 'snap_unresolved'
@@ -243,6 +243,8 @@ def classify_published_model(out):
             out['estimate']=False
         return
     visible=bool(out.get('route_available'))
+    if out.get('traffic_bound_scope')=='frozen_matched_model':
+        out['bound_scope']='traffic_snapshot_conditional_model'
     lower=out.get('traffic_joint_lower_seconds');upper=out.get('traffic_incumbent_seconds')
     tolerance=out.get('optimization_tolerance_seconds')
     valid_bounds=all(type(v) in (int,float) and isfinite(v) and v>=0 for v in (lower,upper,tolerance))

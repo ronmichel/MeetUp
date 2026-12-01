@@ -305,6 +305,8 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     fixed=0 in speeds
     base=empty_estimate(accuracy,fixed=fixed)
     base['uncertainty_method']='gps_mixed_static_scenarios'
+    if selected.get('traffic_gps_recovery_assumed'):
+        base['uncertainty_status']='alternative_snap';return base
     if any(a is None for a in accuracy):
         base['uncertainty_status']='missing_gps_accuracy';return base
     if any(a>=100000 for a in accuracy):

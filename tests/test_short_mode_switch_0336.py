@@ -134,3 +134,16 @@ class ShortSwitch(unittest.IsolatedAsyncioTestCase):
             c.pbf_provider.coverage_mask=lambda boxes:[False]*len(boxes)
             keys={(KEY[0],KEY[1]+j) for j in range(-12,13)}
             self.assertEqual(await c.local_working_set(keys,[xy(0),xy(24)],mode_changed=True),keys)
+
+    async def test_short_trip_trims_large_window_without_mode_change_or_contraction(self):
+        with tempfile.TemporaryDirectory() as td:
+            c,_=fixtures.CoordinatorTests().make(td)
+            configure(c)
+            pts=[xy(0),xy(10)]
+            c._local_window_anchor=tuple(pts)
+            c._local_window_peak_span=10.
+            keys={(KEY[0],KEY[1]+j) for j in range(-20,21)}
+            self.assertEqual(await c.local_working_set(keys,pts),{KEY})
+            # A large legitimate detour can still be found. Do not discard
+            # that footprint again on each refresh in the same seed cell.
+            self.assertEqual(await c.local_working_set(keys,pts),keys)

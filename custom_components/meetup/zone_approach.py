@@ -97,6 +97,18 @@ class ZoneApproach:
     def cost(self,j,f):
         return self._best(j,f)[0]
 
+    def immediate_cost(self,j,f):
+        """Already at this road position: no vehicle traversal is required.
+
+        The finite target domain and legal pedestrian connectivity still
+        apply. A car-only closure does not invalidate an existing position.
+        """
+        if j not in self.road_edges:return inf
+        e=self.car.graph.edges[j]
+        p=interpolate(self.car.graph.nodes[e.u],self.car.graph.nodes[e.v],f)
+        if distance(p,self.point)>self.radius:return inf
+        return self.cost(j,f)
+
     def choices(self,position_filter=None,extra_fractions=None,*,cancel=None):
         found={(j,f) for j,f,_ in self.road_choices}
         # Traffic may introduce a closure boundary on a shared road. Include

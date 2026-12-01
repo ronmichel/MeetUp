@@ -454,6 +454,7 @@ class Matcher:
                 check_cancelled(cancel)
                 trace=f.closed and _LOG.isEnabledFor(logging.DEBUG) and closure_log_count<100
                 accepted=set();rejected=set();max_error=0.
+                closure_hits=defaultdict(list)
                 features+=1
                 for j,forward,lo,hi,error,competing in self.feature_geometry(f,cancel,protected):
                     key=(j,forward);arc=self.profile.arc_by_key[key]
@@ -466,9 +467,31 @@ class Matcher:
                     if fac is None or (not isfinite(fac) and fac!=inf):
                         ambiguous[key]=inf
                         continue
-                    intervals[key].append((lo,hi,fac))
-                    if trace:
-                        accepted.add(key);max_error=max(max_error,error)
+                    if f.closed and fac==inf:
+                        closure_hits[key].append((lo,hi,error))
+                    else:
+                        intervals[key].append((lo,hi,fac))
+                        if trace:
+                            accepted.add(key);max_error=max(max_error,error)
+                # Combine contiguous contributions from the entire feature
+                # before rejecting tiny endpoint overhangs. Keep genuine
+                # interior intervals and short fully covered OSM segments.
+                for key,rows in closure_hits.items():
+                    merged=[]
+                    for lo,hi,error in sorted(rows):
+                        if merged and lo<=merged[-1][1]+1e-9:
+                            a,b,err=merged[-1];merged[-1]=(a,max(b,hi),max(err,error))
+                        else:merged.append((lo,hi,error))
+                    length=self.profile.graph.edges[key[0]].length
+                    for lo,hi,error in merged:
+                        if (lo<=1e-9 or hi>=1.-1e-9) and (hi-lo)*length<min(3.,.5*length):
+                            # Ambiguous evidence: do not hard-close the
+                            # adjacent road, nor certify it as known open.
+                            ambiguous[key]=inf
+                            if trace:rejected.add(key)
+                            continue
+                        intervals[key].append((lo,hi,inf))
+                        if trace:accepted.add(key);max_error=max(max_error,error)
                 if trace:
                     closure_log_count+=1
                     ref=sha256(str(f.openlr).encode()).hexdigest()[:10] if f.openlr else None

@@ -12,7 +12,7 @@ import logging,time
 from ..logutil import DetailLogger
 _LOG=DetailLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices, touches_departure
 from ..routing import SnapError, radius_snaps
 
 
@@ -36,11 +36,24 @@ def known_open(obs, profile, edge, fraction=None):
     return False
 
 
+def known_departure_open(obs,arc,fraction):
+    """For recovery, a direction must be open immediately after the snap.
+    An open incoming-only arc at a blocked junction is insufficient."""
+    o=obs.get((arc.edge,arc.forward))
+    return bool(o is not None and o.state in ('vector','vector_fallback','unmonitored')
+                and known_arc(o) and not any(touches_departure(lo,hi,fraction,arc.forward) for lo,hi in o.closed))
+
+
 def known_snaps(result, profile, obs, sources, *, require_nearest=True):
     if result is None or (require_nearest and result.get('snap_strategy')!='nearest'): return False
     positions=result.get('traffic_snap_positions')
     if positions is not None:
-        return all(known_open(obs,profile,j,f) for i in sources for j,f in positions[i])
+        zero=result.get('car_zero_drive_zone_egress',())
+        # No car arc is traversed by an immediate terminal walking leg.
+        # Its existing GPS projection need not be open to new vehicles.
+        return all(known_open(obs,profile,j,f) for i in sources
+                   if not (i<len(zero) and zero[i] and not any(a!=b for _,_,a,b in result['route_paths'][i]))
+                   for j,f in positions[i])
     return all(known_open(obs,profile,j) for i in sources for j in result['traffic_snap_edges'][i])
 
 
@@ -126,8 +139,16 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                             else:
                                 options=car_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
-                            options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
-                        upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
+                            if i in (args.get('strict_start_overrides') or {}):
+                                options=[args['strict_start_overrides'][i]]
+                            else: options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
+                        if not target and not mixed and anchor is not None and args.get('optimize_zone_target') and args.get('zone_walking_graph') is not None:
+                            # Keep the actual strict GPS root for zero-drive
+                            # egress. Positive traversals still need known arcs
+                            # and the final witness must validate their snaps.
+                            upper_args['snap_options'][i,target]=options
+                        else:
+                            upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
             candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
                                        verified_stop_filter=lambda j,f:known_open(obs,profile,j,f))
@@ -180,7 +201,8 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             radius=(args.get('snap_radii') or (args['max_snap'],)*len(args['points']))[anchor if target else i]
             if optimized:
                 if not target and not (args.get('car_start_walk') or (True,)*len(args['points']))[i]:
-                    snap_options[i,target],_=strict_gps_choices(profile,p,radius)
+                    if i in (args.get('strict_start_overrides') or {}):snap_options[i,target]=[args['strict_start_overrides'][i]]
+                    else:snap_options[i,target],_=strict_gps_choices(profile,p,radius)
                     continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.

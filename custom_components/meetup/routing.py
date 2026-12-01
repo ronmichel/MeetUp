@@ -31,6 +31,20 @@ class Graph:
     edges: list
 
     @cached_property
+    def bbox(self):
+        """One pass over an immutable graph generation; no per-route scan."""
+        it=iter(self.nodes.values())
+        first=next(it,None)
+        if first is None:return None
+        south= north=first[0];west=east=first[1]
+        for lat,lon in it:
+            if lat<south:south=lat
+            if lat>north:north=lat
+            if lon<west:west=lon
+            if lon>east:east=lon
+        return south,west,north,east
+
+    @cached_property
     def next_virtual_id(self):
         """Allocate split nodes below all existing barrier-terminal IDs."""
         return min(0, min(self.nodes, default=0)) - 1

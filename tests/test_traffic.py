@@ -127,6 +127,28 @@ class PiecewiseTests(unittest.TestCase):
         middle=lambda x,y:((x[0]+y[0])/2,(x[1]+y[1])/2)
         obs,_,_,_=m.observations({xyz(a):Tile((Feature((middle(a,c),middle(b,d)),'residential',0.,0.,True,True),),time.monotonic()+100)},{})
         self.assertEqual(obs[0,True].state,'ambiguous');self.assertEqual(obs[1,True].state,'ambiguous');self.assertTrue(math.isfinite(obs[0,True].estimate))
+    def test_closure_endpoint_sliver_is_ambiguous_not_hard_block(self):
+        a,b,c=BASE,east(BASE,100),east(BASE,200)
+        car=profiles(raw([a,b,c],[((1,2),{}),((2,3),{})]))['car']
+        for overhang in (.05,4.):
+            end=east(b,overhang)
+            # Multiple short segments must be combined before thresholding.
+            feature=Feature((a,b,east(b,overhang/2),end),'residential',0.,0.,True,False)
+            obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
+            self.assertEqual(obs[0,True].estimate,math.inf)
+            if overhang<3.:
+                self.assertEqual(obs[1,True].state,'ambiguous')
+                self.assertTrue(math.isfinite(obs[1,True].estimate))
+                self.assertEqual(obs[1,True].hi,math.inf)
+            else:self.assertEqual(obs[1,True].estimate,math.inf)
+
+    def test_real_short_interior_closure_is_not_filtered(self):
+        a,b=BASE,east(BASE,100)
+        car=profiles(raw([a,b],[((1,2),{})]))['car']
+        feature=Feature((east(a,40),east(a,41)),'residential',0.,0.,True,False)
+        obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
+        self.assertEqual(obs[0,True].estimate,math.inf)
+
     def test_raster_fallback_estimate_not_certified(self):
         a,b=BASE,east(BASE,200);p=profiles(raw([a,b],[((1,2),{'oneway':'yes'})]))['car'];m=Matcher(p)
         obs,_,_,_=m.observations({}, {xyz(a):Tile(bytes((251,45,9,255))*512*512,time.monotonic()+100)})
@@ -211,6 +233,57 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
         r,_,meta,_=await route(client,{},Run.start(),m,self.execute,args,initial,bounds,{0})
         self.assertIsNotNone(r);self.assertGreater(r['travel_seconds'],initial['travel_seconds']);self.assertGreaterEqual(len(client.calls),2)
         self.assertIn(('vector',(13,x,y+1)),client.calls);self.assertFalse(meta['traffic_verified']);self.assertTrue(all(j!=0 for j,_,_,_ in r['route_paths'][0]))
+    async def test_confirmed_blocked_start_recovery_is_bounded_and_not_certified(self):
+        from test_car_snap_recovery_0332 import north
+        a=BASE;b=east(a,100);c=north(a,25);d=north(b,25);start=interpolate(a,b,.5);zone=d
+        pp=profiles(raw([a,b,c,d],[((1,2),{'foot':'no','maxspeed':'36'}),((1,3,4,2),{'maxspeed':'36'})]))
+        args=dict(profiles=pp,points=[start,zone],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,car_start_walk=(False,False),connector_speeds=(5/3.6,0.),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)
+        initial,bounds=solve_profiles(**args)
+        self.assertIsNotNone(initial)
+        # TomTom direction is determined by the feature orientation;
+        # two_way describes the underlying road, not both observations.
+        features=(Feature((a,b),'residential',0.,0.,True,True),
+                  Feature((b,a),'residential',0.,0.,True,True))
+        for accuracy in (5.,60.):
+            client=FakeClient({('vector',xyz(a)):features,('vector',xyz(b)):features})
+            # Pin the closure before evaluating to isolate the recovery.
+            client.cache['vector',xyz(a)]=Tile(features,time.monotonic()+120)
+            client.cache['vector',xyz(b)]=Tile(features,time.monotonic()+120)
+            r,bb,meta,_=await route(client,{},Run.start(),Matcher(pp['car']),self.execute,args,initial,bounds,{0},
+                full_snap_coverage=True,gps_accuracy=(accuracy,0.))
+            self.assertTrue(meta['traffic_start_blocked_confirmed'])
+            if accuracy<25.:
+                self.assertIsNone(r)
+                self.assertEqual(meta['traffic_reason'],'traffic_no_route')
+            else:
+                self.assertIsNotNone(r)
+                self.assertTrue(r['traffic_gps_recovery_assumed'])
+                self.assertEqual(r['traffic_gps_recovery_sources'],[1])
+                self.assertLessEqual(r['snap_m'][0],accuracy+1e-6)
+                self.assertFalse(meta['traffic_model_complete'])
+                self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
+
+    async def test_wide_terminal_egress_precedes_alternative_gps_hypothesis(self):
+        a=BASE;b=east(a,300);start=interpolate(a,b,.5);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        args=dict(profiles=pp,points=[start,zone],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,car_start_walk=(False,False),connector_speeds=(5/3.6,0.),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)
+        initial,bounds=solve_profiles(**args)
+        features=(Feature((a,b),'residential',0.,0.,True,True),Feature((b,a),'residential',0.,0.,True,True))
+        client=FakeClient({})
+        for tile in {xyz(a),xyz(b)}:client.cache['vector',tile]=Tile(features,time.monotonic()+120)
+        r,bb,meta,_=await route(client,{},Run.start(),Matcher(pp['car']),self.execute,args,initial,bounds,{0},
+                full_snap_coverage=True,gps_accuracy=(100.,0.),zone_recovery_radius=500.)
+        self.assertIsNotNone(r)
+        self.assertTrue(meta['traffic_zone_egress_radius_recovered'])
+        self.assertFalse(r.get('traffic_gps_recovery_assumed',False))
+        self.assertEqual(r['car_drive_seconds'][0],0.)
+        self.assertAlmostEqual(r['travel_seconds'],distance(start,zone)/(5/3.6),places=5)
+        self.assertEqual(r['snap_domain_m'],[100,500.])
+
     async def test_unmonitored_cached_no_extra_fetch_and_no_requests_in_retry(self):
         a,b=BASE,east(BASE,200);p=profiles(raw([a,b],[((1,2),{})]));args=dict(profiles=p,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)
         r,bounds=solve_profiles(**args);m=Matcher(p['car']);client=FakeClient({})

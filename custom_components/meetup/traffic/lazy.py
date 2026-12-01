@@ -5,11 +5,11 @@ from math import inf,cos,radians
 from collections import defaultdict
 import logging,time
 from functools import partial
-from ..driving import solve_profiles, CostOverlay
+from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, position_allowed, touches_departure
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
-from .optimization import bounds_and_incumbent, stop_support, witness, known_arc
+from .optimization import bounds_and_incumbent, stop_support, witness, known_arc, known_open, known_departure_open
 
 from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
@@ -151,7 +151,7 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     return count,spent_total
 
 
-async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=()):
+async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=(),gps_accuracy=None,zone_recovery_radius=None):
     """Return nominal snapshot and separate model-coverage diagnostics.
 
     No live-world certificate: geometric map matching, absent probe coverage,
@@ -165,11 +165,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     strategy=settings.get('traffic_strategy','hybrid');green_intervals=strategy in ('hybrid','raster_first');blocked=None
     _DETAIL.debug('TRAFFIC strategy=%s optimized_car_snaps=%s',strategy,bool(solve_kwargs.get('optimize_car_snaps')))
     obs={};pieces={};counts={};features=0;used_tiles=set();expiry=None
-    graph_points=profile.graph.nodes.values()
-    # Bounds of the actual graph (including OSM ways overhanging map tiles).
-    if graph_points:
-        south=min(p[0] for p in graph_points);north=max(p[0] for p in graph_points)
-        west=min(p[1] for p in graph_points);east=max(p[1] for p in graph_points)
+    # Bounds of the actual graph, including ways overhanging map tiles.
+    box=await execute(lambda:profile.graph.bbox)
+    if box is not None:
+        south,west,north,east=box
         margin=max(.0005,4*360/((1<<matcher.zoom)*256),35/(111195*max(.01,cos(radians(max(abs(south),abs(north))))))) if green_intervals else .0005
         def relevant(tile):
             if tile[0]!=matcher.zoom or not (0<=tile[1]<(1<<tile[0]) and 0<=tile[2]<(1<<tile[0])): return False
@@ -179,6 +178,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         def relevant(tile): return False
     vector_tiles={};raster_tiles={}; last_signature=None; overlay_memo={}
     previous_overlay=None
+    active_kwargs=solve_kwargs
+    blocked_start=None;blocked_confirmed=False;blocked_target_m=None
     attempted=run.attempted_tiles; snap_changed=False; lower=None
     incumbent=optimistic=None; optimistic_bounds={}; relaxed=True; local_gap=None
     tolerance=settings.get('optimization_tolerance',10)
@@ -211,10 +212,18 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     async def prove():
         nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
         started=time.monotonic()
+        if blocked_confirmed and result is None:
+            # The exact start has no finite car departure and no admissible
+            # terminal foot leg in the tested domain. Both frozen bounds
+            # retain this confirmed closure; avoid redundant target solves.
+            incumbent=optimistic=None;optimistic_bounds={'skip_reason':'traffic_strict_start_blocked'}
+            relaxed=True;local_gap=None;proof_pending=False
+            return
         if obs:
-            incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds,
-                (initial,initial_bounds,tolerance) if not raster_tiles else None)
-            if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+            incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,active_kwargs,profile,obs,costs,pieces,sources,result,bounds,
+                (initial,initial_bounds,tolerance) if not raster_tiles and active_kwargs is solve_kwargs else None)
+            if active_kwargs is not solve_kwargs: relaxed=True
+            if (active_kwargs is solve_kwargs and incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
                     and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
                     and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                     and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
@@ -252,11 +261,65 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 # its progress, but revalidate both bounds below.
                 _DETAIL.debug('TRAFFIC reuse unchanged nominal cost model')
             elif costs:
+                active_kwargs=solve_kwargs
+                blocked_start=None;blocked_confirmed=False;blocked_target_m=None
                 try:
                     if solve_kwargs.get('fixed_progress') is not None: solve_kwargs['fixed_progress'].clear()
                     overlay=await execute(CostOverlay,profile,costs,pieces)
                     previous_overlay=overlay
                     result,bounds=await execute(partial(solve_profiles,**solve_kwargs,overlay=overlay,traffic_sources=sources))
+                    # Only a fully observed blocked strict start can motivate
+                    # an alternate GPS hypothesis. Prefer the actual start's
+                    # pedestrian egress (already attempted in solve_profiles).
+                    blocked_start=bounds.get('traffic_blocked_start')
+                    blocked_target_m=bounds.get('traffic_blocked_start_target_m')
+                    if result is None and blocked_start is not None:
+                        i,j,f,d=blocked_start
+                        departures=bounds.get('traffic_blocked_start_departures',())
+                        blocked_confirmed=bool(departures) and all((o:=obs.get((edge,forward))) is not None and known_arc(o)
+                            and o.state in ('vector','vector_fallback') and any(touches_departure(lo,hi,t,forward) for lo,hi in o.closed)
+                            for edge,forward,t in departures)
+                        # Before hypothesizing a different vehicle location,
+                        # try the existing projection as a walking terminal
+                        # in the configured extended zone domain. The blocked
+                        # solver branch does not enumerate other target snaps.
+                        if blocked_confirmed and solve_kwargs.get('optimize_zone_target') and zone_recovery_radius is not None:
+                            anchor=solve_kwargs['modes'].index('stationary')
+                            rr=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(solve_kwargs['points']))
+                            coverage=solve_kwargs.get('coverage')
+                            if rr[anchor]<zone_recovery_radius and blocked_target_m<=zone_recovery_radius and (
+                                    coverage is None or coverage.clearance(solve_kwargs['points'][anchor])>zone_recovery_radius+2.):
+                                rr[anchor]=zone_recovery_radius
+                                candidate_args={**solve_kwargs,'snap_radii':tuple(rr)}
+                                try:
+                                    candidate,cb=await execute(partial(solve_profiles,**candidate_args,overlay=overlay,traffic_sources=sources))
+                                except SnapError:
+                                    candidate=None
+                                if candidate is not None:
+                                    active_kwargs=candidate_args;result,bounds=candidate,cb
+                        if result is None and blocked_confirmed and full_snap_coverage and gps_accuracy is not None and solve_kwargs.get('optimize_zone_target'):
+                            acc=gps_accuracy[i]
+                            radii=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(gps_accuracy))
+                            # Never move a reported vehicle further than its
+                            # reported uncertainty. Normal snap remains fixed.
+                            radius=min(float(settings.get('car_gps_recovery_m',500)),float(acc or 0.))
+                            coverage=solve_kwargs.get('coverage')
+                            if coverage is not None:
+                                radius=min(radius,max(0.,coverage.clearance(solve_kwargs['points'][i])-2.))
+                            if radius>d:
+                                pf=position_allowed(profile,costs,pieces)
+                                alternate=await execute(open_gps_recovery_choice,profile,solve_kwargs['points'][i],radius,pf,
+                                                        lambda e,t:known_open(obs,profile,e,t),lambda a,t:known_departure_open(obs,a,t))
+                                if alternate is not None:
+                                    radii[i]=max(radii[i],radius)
+                                    candidate_args={**solve_kwargs,'snap_radii':tuple(radii),'strict_start_overrides':{i:alternate}}
+                                    try:
+                                        candidate,cb=await execute(partial(solve_profiles,**candidate_args,overlay=overlay,traffic_sources=sources))
+                                    except SnapError:
+                                        candidate=None
+                                    if candidate is not None:
+                                        active_kwargs=candidate_args;result,bounds=candidate,cb
+                                        _DETAIL.debug('TRAFFIC GPS recovery source=%d original_m=%.1f alternative_m=%.1f accuracy_m=%.1f (conditional hypothesis)',i+1,d,alternate[2],acc)
                     if result is None and full_snap_coverage and not solve_kwargs.get('optimize_car_snaps'):
                         # Legacy nearest-snap model only. The optimized car
                         # model already compares its legal attachments; this
@@ -266,6 +329,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}
             else:
                 previous_overlay=None
+                active_kwargs=solve_kwargs;blocked_start=None;blocked_confirmed=False;blocked_target_m=None
                 result,bounds=initial,initial_bounds;restore_progress()
             nominal_elapsed=time.monotonic()-solve_started
             proof_started=time.monotonic()
@@ -547,6 +611,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_start_blocked_sources=[blocked_start[0]+1] if blocked_start is not None else [],
+              traffic_start_blocked_confirmed=blocked_confirmed,
+              traffic_blocked_start_target_m=blocked_target_m,
+              traffic_zone_egress_radius_recovered=bool(result and active_kwargs is not solve_kwargs and not active_kwargs.get('strict_start_overrides')),
               traffic_reverse_disconnected=bool(bounds.get('traffic_reverse_disconnected')),
               traffic_reverse_checked_nodes=bounds.get('traffic_reverse_checked_nodes'),
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,

@@ -79,3 +79,111 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertAlmostEqual(r['travel_seconds'],(distance(a,c)+distance(c,d)+distance(d,b))/FOOT,places=5)
         self.assertEqual(r['zone_target_walk_seconds'][0],0.)
         self.assertEqual((r['latitude'],r['longitude']),b)
+
+    def test_partial_closure_drive_to_open_boundary_then_walk(self):
+        a=BASE;b=east(a,400);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        car=pp['car'];base=car.arc_by_key[0,True].base_time_s
+        pieces={(0,True):((0.,.75,base),(.75,1.,math.inf)),
+                (0,False):((0.,.75,base),(.75,1.,math.inf))}
+        r,_=solve(pp,a,zone,radius=150,car_times={k:math.inf for k in pieces},car_pieces=pieces,capture_route=True)
+        self.assertIsNotNone(r)
+        self.assertAlmostEqual(r['car_drive_seconds'][0],distance(a,b)*.75/10.,places=5)
+        self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(a,b)*.25/FOOT,places=5)
+        self.assertFalse(r['car_zero_drive_zone_egress'][0])
+        self.assertTrue(all(max(x,y)<=.75+1e-9 for _,_,x,y in r['route_paths'][0]))
+        self.assertEqual((r['latitude'],r['longitude']),zone)
+
+    def test_already_on_closed_road_can_walk_without_driving_or_resnapping(self):
+        from tile_test.traffic.optimization import bounds_and_incumbent,witness
+        from tile_test.traffic.matching import Observation
+        a=BASE;b=east(a,100);start=interpolate(a,b,.5);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key}
+        pieces={k:((0.,1.,math.inf),) for k in times}
+        args=dict(profiles=pp,points=[start,zone],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,connector_speeds=(FOOT,0.),car_start_walk=(False,False),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph,capture_route=True)
+        r,bounds=solve_profiles(**args,car_times=times,car_pieces=pieces,traffic_sources={0})
+        self.assertIsNotNone(r)
+        self.assertTrue(r['car_zero_drive_zone_egress'][0])
+        self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(start,zone)/FOOT,places=5)
+        self.assertEqual(r['car_drive_seconds'][0],0.)
+        self.assertEqual(r['car_start_snap'][0],r['car_target_snap'][0])
+        self.assertFalse(any(x!=y for _,_,x,y in r['route_paths'][0]))
+        self.assertTrue(any(f['properties']['mode']=='foot' for f in r['route_geometry'][0]))
+        obs={k:Observation(a.base_time_s,math.inf,math.inf,'vector',closed=((0.,1.),)) for k,a in car.arc_by_key.items()}
+        self.assertTrue(witness(r,args,car,obs,{0},require_nearest=False))
+        hi,lo,_,relaxed=bounds_and_incumbent(args,car,obs,times,pieces,{0},r,bounds)
+        self.assertIsNotNone(hi);self.assertIsNotNone(lo)
+        self.assertAlmostEqual(hi['travel_seconds'],lo['travel_seconds'],places=6)
+        self.assertFalse(relaxed)
+        # GPS sensitivity must permit the same zero-drive candidate.
+        from tile_test.fixed_car_sensitivity import fixed_car_batch
+        from types import SimpleNamespace
+        snap=interpolate(a,b,.6)
+        batch,_,status=fixed_car_batch(pp,SimpleNamespace(),[start,zone],[5.,0.],r,['car','stationary'],
+                 [CAP,0.],(100.,100.),(FOOT,0.),[[snap,zone]],
+                 traffic_overlay=CostOverlay(car,times,pieces),traffic_sources={0},zone_walking_graph=pp['walking'].graph)
+        self.assertEqual(status,'estimated')
+        self.assertAlmostEqual(batch[0],r['travel_seconds'],places=6)
+        self.assertAlmostEqual(batch[1][0],distance(snap,zone)/FOOT,places=5)
+
+    def test_closed_car_road_not_walkable_does_not_invent_egress(self):
+        from tile_test.routing import SnapError
+        a=BASE;b=east(a,100);start=interpolate(a,b,.5)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36','foot':'no'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key}
+        result,bounds=solve(pp,start,b,car_times=times)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertEqual(bounds['traffic_blocked_start'][0],0)
+
+    def test_attachment_geometry_cache_reapplies_overlay_filters(self):
+        from tile_test.driving import car_attachment_choices,position_allowed,choices
+        a=BASE;b=east(a,100);point=north(interpolate(a,b,.5),10)
+        car=profiles(raw([a,b],[((1,2),{})]))['car']
+        plain=car_attachment_choices(car,point,100,target=True)
+        self.assertEqual(plain,choices(car,point,100,True,target=True,endpoint_edges=car.by_edge))
+        times={k:math.inf for k in car.arc_by_key};pieces={k:((0.,.3,car.base_times[k]),(.3,1.,math.inf)) for k in times}
+        allowed=position_allowed(car,times,pieces)
+        actual=car_attachment_choices(car,point,100,target=True,position_filter=allowed)
+        expected=choices(car,point,100,True,target=True,endpoint_edges=car.by_edge,position_filter=allowed)
+        self.assertEqual(actual,expected)
+        self.assertTrue(any(abs(f-.3)<1e-9 for _,f,_ in actual))
+        self.assertEqual(car_attachment_choices(car,point,100,target=True),plain)
+        self.assertEqual(len(car._attachment_geometry),1)
+        self.assertEqual(car.graph.bbox,(a[0],a[1],b[0],b[1]))
+
+    def test_closed_incident_edge_does_not_block_open_departure_at_node(self):
+        a=BASE;b=east(a,100);c=north(b,100)
+        pp=profiles(raw([a,b,c],[((1,2),{'foot':'no'}),((2,3),{'maxspeed':'36'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key if k[0]==0}
+        r,_=solve(pp,b,c,radius=10,car_times=times)
+        self.assertIsNotNone(r)
+        self.assertAlmostEqual(r['travel_seconds'],distance(b,c)/10.,places=5)
+        self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
+
+    def test_all_departures_from_node_closed_reports_exact_block(self):
+        a=BASE;b=east(a,100);c=north(a,100)
+        pp=profiles(raw([a,b,c],[((1,2),{'foot':'no'}),((1,3),{'foot':'no'})]))
+        times={k:math.inf for k in pp['car'].arc_by_key}
+        result,bounds=solve(pp,a,b,radius=10,car_times=times)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertEqual(len(bounds['traffic_blocked_start_departures']),2)
+
+    def test_recovery_rejects_open_incoming_only_position_at_closed_junction(self):
+        from tile_test.driving import open_gps_recovery_choice,position_allowed
+        from tile_test.traffic.optimization import known_open,known_departure_open
+        from tile_test.traffic.matching import Observation
+        a=BASE;b=east(a,100);c=north(b,100);d=north(a,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'oneway':'yes'}),((2,3),{'oneway':'yes'}),((3,4),{}),((4,1),{})]))
+        car=pp['car']
+        times={(1,True):math.inf};pieces={(1,True):((0.,1.,math.inf),)}
+        obs={k:Observation(a.base_time_s,math.inf if k in times else a.base_time_s,math.inf if k in times else a.base_time_s,
+                'vector',closed=((0.,1.),) if k in times else ()) for k,a in car.arc_by_key.items()}
+        candidate=open_gps_recovery_choice(car,b,150.,position_allowed(car,times,pieces),
+            lambda j,f:known_open(obs,car,j,f),lambda a,f:known_departure_open(obs,a,f))
+        self.assertIsNotNone(candidate)
+        self.assertGreater(candidate[2],.01)

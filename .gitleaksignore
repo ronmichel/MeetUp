@@ -10,3 +10,5 @@
 b23aa3f3598093b4b4bb49cbf1c450dc086582a6:tests/test_short_mode_switch_0336.py:generic-api-key:106
 # Same verified memo reset in the v0.3.44 squash merge on main.
 be5a0d1ed93308583c0dee8ab81a3ccd5cd93a13:tests/test_short_mode_switch_0336.py:generic-api-key:106
+# Verified false positive: chain assignment clearing the GPS uncertainty cache in the zone-arrival fix.
+4dc96c95248d7c30fc21b6083184e7612f644d6e:custom_components/meetup/coordinator.py:generic-api-key:465

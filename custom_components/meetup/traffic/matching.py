@@ -239,7 +239,7 @@ class Matcher:
         self.geometry_cache=OrderedDict()
         self.geometry_cache_bytes=0
         self.geometry_cache_limit=int(geometry_cache_mib)*1024*1024
-        self.geometry_cache_entries=65536
+        self.geometry_cache_entries=min(262144,max(65536,self.geometry_cache_limit//256))
         self.geometry_hits=0;self.geometry_misses=0;self.geometry_evictions=0
         self.geometry_transferred=0
         self.base_times=profile.base_times

@@ -669,21 +669,27 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # region. A seed-only window is a hint: the ordinary snap/route
         # certificate may demand more cells. Never trim on every GPS tick.
         seeds={point_tile(p) for p in points}
+        prior=self.last_result or {}
+        marker=(tuple(self.physical_modes()),tuple(sorted(seeds)))
+        compact=(car and len(keys)>max(48,12*len(seeds)) and getattr(self,'_traffic_compaction_marker',None)!=marker
+                 and (prior.get('traffic_map_deferred') or (prior.get('search_exhausted') and prior.get('traffic_reason') in
+                     ('traffic_no_route','optimality_unproven','unobserved_or_ambiguous_path'))))
+        if compact:self._traffic_compaction_marker=marker
         short=span<=max(1000.,4*float(self.settings['max_snap']))
-        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted):
+        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact):
             covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
             if all(covered):
                 self._local_window_anchor=tuple(points)
                 self._local_window_peak_span=span
                 self.log('TILE LOCAL WINDOW old=%d retained=%d reason=short_trip permanent_cache_unchanged=True',len(keys),len(seeds))
                 return seeds
-        if not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
+        if not compact and not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
             return set(keys)
         # Mere translation of the starts is not evidence that a car route
         # needs fewer tiles. Only a substantial contraction of trip scale
         # justifies a live trim (half the peak span, at least 3 km shorter).
         # Cold starts, distant teleports and hard area caps remain separate.
-        if not mode_changed and old is not None and car and not contracted:
+        if not compact and not mode_changed and old is not None and car and not contracted:
             return set(keys)
         self._local_window_anchor=tuple(points)
         corridor=set(self.local_corridor(points))|seeds
@@ -3198,6 +3204,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     static_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
                     static_selected=select_time_result(static_exact,points,static_detail,self.tolerance_seconds(),speeds)
                 static_ready=static_selected is None or (clean and static_selected['within_tolerance'])
+                normal_static_ready=static_selected is not None and static_ready
                 if not static_ready and not self._traffic_run.snapshot:
                     # A cold cache cannot improve the map-first decision. Do not
                     # even construct a matcher while the graph is incomplete.
@@ -3255,10 +3262,19 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         solve_kwargs['snap_radii']=expanded
                         solve_kwargs['recover_car_start']=True
                         self._fixed_progress.clear()
-                        try:
-                            new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
-                        except SnapError:
-                            new_static=None;new_bounds={}
+                        recovery_key=(static_key,tuple(expanded))
+                        recovery_memo=getattr(self,'_static_recovery_memo',None)
+                        if clean and recovery_memo is not None and recovery_memo[0] is profiles['car'] and recovery_memo[1] is index and recovery_memo[2]==recovery_key:
+                            new_static,new_bounds,recovery_progress=deepcopy(recovery_memo[3])
+                            self._fixed_progress.update(recovery_progress)
+                            self.detail('CAR SNAP reuse static closure recovery')
+                        else:
+                            try:
+                                new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                            except SnapError:
+                                new_static=None;new_bounds={}
+                            if clean and new_static is not None and not new_static.get('gps_snap_network_pending'):
+                                self._static_recovery_memo=(profiles['car'],index,recovery_key,deepcopy((new_static,new_bounds,self._fixed_progress)))
                         if new_static is not None:
                             radii=expanded;recovery=True
                             static_exact,static_bounds=new_static,new_bounds
@@ -3283,7 +3299,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         # No finite traffic upper witness exists. Do not claim
                         # global impossibility or grow the map without a bound
                         # after the static attachment/corridor is already proven.
-                        if (static_selected is not None and static_ready and clean and full_snap_coverage
+                        if (normal_static_ready and clean and full_snap_coverage
                                 and self._traffic_meta.get('traffic_reason')=='traffic_no_route'):
                             self._traffic_meta['traffic_map_deferred']=True
                     elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy') not in ('nearest','time_optimized')) and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
@@ -3359,13 +3375,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     relaxed_args={**solve_kwargs,'alternative':True,'optimistic_boundary':True,
                                   'preferred':None,'preference_extra_seconds':0.,'fixed_progress':None,
                                   'fixed_proof_horizon':upper}
-                    try:
-                        _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
-                        if (outside_bounds.get('snap_domain')=='full_radius'
-                                and 'source_bounds' in outside_bounds):
-                            outside=max(outside,min(outside_bounds['source_bounds']))
-                    except SnapError:
-                        pass
+                    outside_key=(static_key,tuple(radii))
+                    outside_memo=getattr(self,'_static_outside_memo',None)
+                    if (outside_memo is not None and outside_memo[0] is profiles['car'] and outside_memo[1] is index
+                            and outside_memo[2]==outside_key and outside_memo[3]>=upper):
+                        outside=max(outside,outside_memo[4])
+                    elif not (static_selected is not None and static_ready and selected.get('traffic_path_model_complete')):
+                        try:
+                            _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
+                            if (outside_bounds.get('snap_domain')=='full_radius' and 'source_bounds' in outside_bounds):
+                                static_outside=min(outside_bounds['source_bounds'])
+                                self._static_outside_memo=(profiles['car'],index,outside_key,upper,static_outside)
+                                outside=max(outside,static_outside)
+                        except SnapError:
+                            pass
                 safety=SAFETY_M/min(v for v in speeds if v)
                 outside=max(0.,outside-safety)
                 sealed=outside>=upper-self.tolerance_seconds()

@@ -105,6 +105,15 @@ def decode(data,tile):
         found=True
         extent=next((v for n,k,v in layer if n==5 and k==0),4096)
         if not 1<=extent<=65536: raise ValueError('invalid extent')
+        # Latitude depends only on the integer tile row. Bound the scratch
+        # cache to avoid retaining arbitrarily many malformed coordinates.
+        z,tx,ty=tile; size=1<<z; latitudes={}
+        def coordinate(x,y):
+            lat=latitudes.get(y)
+            if lat is None:
+                lat=pixel_to_latlon(z,tx,ty,0,y,extent)[0]
+                if len(latitudes)<8192:latitudes[y]=lat
+            return lat,(tx+x/extent)/size*360-180
         keys=[v.decode() for n,k,v in layer if n==3 and k==2]
         vals=[value(v) for n,k,v in layer if n==4 and k==2]
         for n,k,rawfeature in layer:
@@ -136,7 +145,7 @@ def decode(data,tile):
             relative,absolute=speed('relative_speed',1),speed('absolute_speed',500)
             for line in lines(commands,extent):
                 try:
-                    points=tuple(pixel_to_latlon(*tile,x,y,extent) for x,y in line)
+                    points=tuple(coordinate(x,y) for x,y in line)
                 except OverflowError:
                     raise ValueError('invalid geometry coordinate') from None
                 result.append(Feature(points,str(category or props.get('road_category','')),relative,absolute,props.get('road_closure') is True,props.get('part_of_two_way_road') is True,props.get('openlr') if isinstance(props.get('openlr'),str) else None))

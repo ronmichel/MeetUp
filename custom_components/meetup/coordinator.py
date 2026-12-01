@@ -3046,10 +3046,28 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     zone_walking_graph=profiles['walking'].graph
                 else:
                     def build_zone_walk():
+                        from .zone_approach import get_approach
+                        target=points[modes.index('stationary')]
+                        key=point_tile(target)
+                        # Prefer a small target-local walking graph. Accept it
+                        # only when every normal and recovery-domain egress
+                        # label is proven independent of the discarded tiles.
+                        local_records={k:v for k,v in self.active_records.items()
+                                       if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
+                        if local_records and len(local_records)<len(self.active_records) and clean:
+                            local_coverage=TileCoverage(frozenset(local_records))
+                            raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
+                            walking=from_osm(raw,cancel=self.search_cancel_probe())
+                            cache={}
+                            domains={normal,max(normal,float(self.settings.get('car_target_recovery_m',500)))}
+                            approaches=[get_approach(profiles['car'],walking,target,r,cache,cancel=self.search_cancel_probe())
+                                        for r in sorted(domains)]
+                            if all(a.choices() and a.complete(local_coverage) for a in approaches):
+                                return walking,cache
                         raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
-                        return from_osm(raw,cancel=self.search_cancel_probe())
-                    zone_walking_graph=await self.hass.async_add_executor_job(build_zone_walk)
-                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,{})
+                        return from_osm(raw,cancel=self.search_cancel_probe()),{}
+                    zone_walking_graph,zone_approach_cache=await self.hass.async_add_executor_job(build_zone_walk)
+                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {})
             zone_walking_graph,zone_approach_cache=zone_memo[1:]
         radii=tuple(normal for _ in points)
         # Expand only after no feasible normal-domain route. The configured

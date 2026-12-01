@@ -1,0 +1,429 @@
+"""Experimental layered local minimax solver.
+
+Exact for the supplied graph, explicit GPS attachments, and node transfers.
+No map-boundary or traffic-provider certificate is claimed here. The existing
+production solvers remain the reference until those proof adapters are ready.
+"""
+from collections import defaultdict
+from dataclasses import dataclass
+from enum import IntEnum
+from heapq import heappop, heappush
+from math import inf, isfinite
+
+from .cancellation import check_cancelled
+from .driving import CostOverlay, minimax_fractions, open_at
+from .routing import interpolate
+
+
+class Layer(IntEnum):
+    WALK_ACCESS = 0
+    DRIVE = 1
+    WALK_EGRESS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """An externally validated projection; seconds includes GPS connector."""
+    edge: int
+    fraction: float
+    seconds: float = 0.
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    mode: str
+    walking_mps: float
+    starts: tuple
+    traffic: bool = False
+    boarding_seconds: float = 0.
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    layer: Layer
+    edge: int
+    forward: bool
+    start: float
+    end: float
+
+
+@dataclass(frozen=True, slots=True)
+class Transfer:
+    before: Layer
+    after: Layer
+    node: int
+    car_edge: int
+    fraction: float
+    seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    seconds: float
+    start: Attachment
+    steps: tuple
+    target: Attachment | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LocalResult:
+    point: tuple | None
+    routes: tuple
+    settled: int
+    cutoff: tuple
+
+    @property
+    def travel_seconds(self):
+        return max((r.seconds for r in self.routes), default=inf)
+
+    @property
+    def individual_seconds(self):
+        return tuple(r.seconds for r in self.routes)
+
+
+def _segment(a, layer, start, end):
+    return Segment(layer, a.edge, a.forward, start, end)
+
+
+class _Costs:
+    """One immutable cost view per source; separate profile edge namespaces."""
+    def __init__(self, profiles, source, overlay, allowed_arcs, verified_stop):
+        self.profiles = profiles
+        self.source = source
+        self.overlay = overlay if source.traffic else None
+        self.allowed_arcs = allowed_arcs if source.traffic else None
+        self.verified_stop = verified_stop if source.traffic else None
+        self.support = {}
+
+    def profile(self, layer):
+        return self.profiles['car' if layer == Layer.DRIVE else 'walking']
+
+    def weight(self, layer, a):
+        if layer != Layer.DRIVE:
+            return a.length / self.source.walking_mps
+        key = (a.edge, a.forward)
+        if self.allowed_arcs is not None and key not in self.allowed_arcs:
+            return inf
+        return self.overlay.times.get(key, a.base_time_s) if self.overlay is not None else a.base_time_s
+
+    def pieces(self, layer, a):
+        key = (a.edge, a.forward)
+        if layer == Layer.DRIVE and self.overlay is not None and (self.allowed_arcs is None or key in self.allowed_arcs):
+            pieces = self.overlay.pieces.get(key)
+            if pieces is not None:
+                return pieces
+        return ((0., 1., self.weight(layer, a)),)
+
+    def partial(self, layer, a, start, end):
+        if start == end:
+            return 0.
+        if (end > start) != a.forward:
+            return inf
+        lo, hi = sorted((start, end))
+        if lo == 0. and hi == 1.:
+            return self.weight(layer, a)
+        return sum((min(hi, r)-max(lo, l))*rate
+                   for l,r,rate in self.pieces(layer,a) if min(hi,r)>max(lo,l))
+
+    def stop(self, edge, fraction):
+        p = self.profiles['car']
+        if p.target_edges is not None and edge not in p.target_edges:
+            return False
+        if self.verified_stop is not None and not self.verified_stop(edge,fraction):
+            return False
+        return any(open_at(self.pieces(Layer.DRIVE,a),fraction) for a in p.by_edge[edge])
+
+    def stop_support(self, node):
+        if node not in self.support:
+            p = self.profiles['car']
+            support = None
+            if node in p.stops:
+                # The node must actually touch an open, legal stopping segment.
+                for arcs in (p.adjacency.get(node,()), p.incoming.get(node,())):
+                    for a in arcs:
+                        e=p.graph.edges[a.edge]
+                        f=0. if e.u==node else 1.
+                        if self.stop(a.edge,f):
+                            support=(a.edge,f)
+                            break
+                    if support is not None:
+                        break
+            self.support[node]=support
+        return self.support[node]
+
+    def transfer(self, layer, node):
+        if self.source.mode != 'taxi' or layer == Layer.WALK_EGRESS or node < 0:
+            return None
+        walk,car=self.profiles['walking'],self.profiles['car']
+        if node not in walk.graph.nodes or node not in car.graph.nodes or walk.graph.nodes[node]!=car.graph.nodes[node]:
+            return None
+        support=self.stop_support(node)
+        if support is None:
+            return None
+        after=Layer.DRIVE if layer==Layer.WALK_ACCESS else Layer.WALK_EGRESS
+        return Transfer(layer,after,node,*support,self.source.boarding_seconds if after==Layer.DRIVE else 0.)
+
+
+class _Search:
+    def __init__(self, profiles, source, overlay, allowed_arcs, verified_stop, targets):
+        if source.mode not in ('walking','car','taxi') or not isfinite(source.walking_mps) or source.walking_mps<=0:
+            raise ValueError('Invalid source')
+        if not isfinite(source.boarding_seconds) or source.boarding_seconds<0:
+            raise ValueError('Invalid boarding cost')
+        if source.traffic and source.mode=='walking':
+            raise ValueError('Walking does not consume traffic')
+        self.costs=_Costs(profiles,source,overlay,allowed_arcs,verified_stop)
+        self.initial=Layer.DRIVE if source.mode=='car' else Layer.WALK_ACCESS
+        self.terminal=(Layer.DRIVE,) if source.mode=='car' else (Layer.WALK_ACCESS,Layer.WALK_EGRESS) if source.mode=='taxi' else (Layer.WALK_ACCESS,)
+        self.start_profile=self.costs.profile(self.initial)
+        self.end_profile=self.costs.profile(self.terminal[0])
+        self.starts=tuple(source.starts)
+        self.targets=None if targets is None else tuple(targets)
+        for group,profile in ((self.starts,self.start_profile),(self.targets or (),self.end_profile)):
+            for a in group:
+                if not 0<=a.edge<len(profile.graph.edges) or not 0<=a.fraction<=1 or not isfinite(a.seconds) or a.seconds<0:
+                    raise ValueError('Invalid attachment')
+        self.pending={}
+        self.settled={}
+        self.parents={}
+        self.roots={}
+        self.at_node=defaultdict(list)
+        self.arrivals={}
+        self.direct=defaultdict(list)
+        self.target_nodes=defaultdict(list)
+        self.final=None
+        if self.targets is not None:
+            for a in self.targets:
+                e=self.end_profile.graph.edges[a.edge]
+                self.target_nodes[e.u].append(a)
+                if e.v!=e.u:self.target_nodes[e.v].append(a)
+
+    def offer(self,heap,i,state,t,parent,step,root):
+        if isfinite(t) and t<self.pending.get(state,inf):
+            self.pending[state]=t
+            self.parents[state]=(parent,step)
+            self.roots[state]=root
+            heappush(heap,(t,i,state))
+
+    def seed(self,heap,i,cancel):
+        layer=self.initial
+        p=self.start_profile
+        for n,start in enumerate(self.starts):
+            if n&255==0:check_cancelled(cancel)
+            e=p.graph.edges[start.edge]
+            f=start.fraction
+            if layer in self.terminal:self.direct[start.edge].append(start)
+            if f in (0.,1.):
+                node=e.u if f==0. else e.v
+                self.offer(heap,i,(layer,*p.state(node)),start.seconds,None,None,start)
+            else:
+                for a in p.by_edge[start.edge]:
+                    end=1. if a.forward else 0.
+                    t=start.seconds+self.costs.partial(layer,a,f,end)
+                    self.offer(heap,i,(layer,*p.state(a.v,a.way,a.u)),t,None,_segment(a,layer,f,end),start)
+
+    def route(self,state,tail,root,seconds,target=None):
+        steps=[] if tail is None else [tail]
+        if state is not None:root=self.roots[state]
+        while state is not None:
+            state,step=self.parents[state]
+            if step is not None:steps.append(step)
+        return Route(seconds,root,tuple(reversed(steps)),target)
+
+    def consider_target(self,target,state=None,start=None):
+        """One exact target projection (or endpoint); retain a real witness."""
+        e=self.end_profile.graph.edges[target.edge]
+        f=target.fraction
+        if self.terminal[0]==Layer.DRIVE and not self.costs.stop(target.edge,f):
+            return
+        if state is not None:
+            layer,node,*_=state
+            t=self.settled[state]
+            if (node==e.u and f==0.) or (node==e.v and f==1.):
+                self._finish(t+target.seconds,state,None,None,target)
+                return
+            arcs=(a for a in self.end_profile.by_edge[target.edge]
+                  if a.u==node and self.end_profile.allowed(state[1:],a))
+        else:
+            layer=self.initial
+            if layer not in self.terminal or start.edge!=target.edge:return
+            t=start.seconds
+            if start.fraction==f:
+                self._finish(t+target.seconds,None,None,start,target)
+                return
+            arcs=iter(self.end_profile.by_edge[target.edge])
+        for a in arcs:
+            origin=start.fraction if start is not None else 0. if a.forward else 1.
+            cost=self.costs.partial(layer,a,origin,f)
+            self._finish(t+cost+target.seconds,state,_segment(a,layer,origin,f),start,target)
+
+    def _finish(self,t,state,tail,root,target):
+        if isfinite(t) and (self.final is None or t<self.final[0]):
+            self.final=(t,state,tail,root,target)
+
+    def terminal_node(self, state):
+        layer,node,*_=state
+        if layer not in self.terminal:return False
+        if layer==Layer.DRIVE:return self.costs.stop_support(node) is not None
+        return node in self.end_profile.stops
+
+    def reached_segments(self,cancel):
+        keys=set()
+        p=self.end_profile
+        for n,(layer,node,*_) in enumerate(self.settled):
+            if n&255==0:check_cancelled(cancel)
+            if layer not in self.terminal:continue
+            for a in p.adjacency.get(node,()):
+                keys.add(tuple(sorted((a.u,a.v))))
+        for j in self.direct:
+            e=p.graph.edges[j]
+            keys.add(tuple(sorted((e.u,e.v))))
+        return keys
+
+    def lines(self,key,best):
+        p=self.end_profile
+        lines=[]
+        for j in p.meeting_segments.get(key,()):
+            e=p.graph.edges[j]
+            canonical=e.u==key[0]
+            for a in p.by_edge[j]:
+                for state in self.at_node.get(a.u,()):
+                    if not p.allowed(state[1:],a):continue
+                    t=self.settled[state]
+                    if t<=best:self._lines(lines,state[0],a,canonical,0. if a.forward else 1.,t,state,None)
+                for root in self.direct.get(j,()):
+                    if root.seconds<=best:self._lines(lines,self.initial,a,canonical,root.fraction,root.seconds,None,root)
+        return lines
+
+    def _lines(self,lines,layer,a,canonical,start,t,state,root):
+        for lo,hi,rate in self.costs.pieces(layer,a):
+            if a.forward:lo=max(lo,start)
+            else:hi=min(hi,start)
+            if hi<lo or not isfinite(rate):continue
+            origin=lo if a.forward else hi
+            cost=t+self.costs.partial(layer,a,start,origin)
+            if not isfinite(cost):continue
+            x=origin if canonical else 1-origin
+            slope=rate if a.forward==canonical else -rate
+            l,r=(lo,hi) if canonical else (1-hi,1-lo)
+            lines.append((cost-slope*x,slope,l,r,state,root,layer,a,start,canonical))
+
+
+def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
+                overlay=None, allowed_arcs=None, verified_stop=None, cancel=None):
+    """Synchronized label-setting search on explicit transfer layers.
+
+    Moving: exact continuous minimax on shared terminal segments in the
+    finite node-transfer model. Fixed: exact shortest path to any explicit
+    target attachment per source. No heuristic or hidden walking limit.
+    All source and target attachments must have been validated by the caller.
+    A result is local only, NOT a global map or TomTom certificate.
+    """
+    check_cancelled(cancel)
+    sources=tuple(sources)
+    fixed=target_attachments is not None
+    if not 1<=len(sources)<=4 or (not fixed and len(sources)<2):
+        raise ValueError('Invalid source count')
+    if fixed and (target_point is None or len(target_attachments)!=len(sources)):
+        raise ValueError('Invalid fixed target')
+    if overlay is not None and (not isinstance(overlay,CostOverlay) or overlay.profile is not profiles.get('car')):
+        raise ValueError('Cost overlay belongs to a different profile')
+    allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
+    searches=[_Search(profiles,s,overlay,allowed_arcs,verified_stop,target_attachments[i] if fixed else None)
+              for i,s in enumerate(sources)]
+    heap=[]
+    for i,s in enumerate(searches):
+        s.seed(heap,i,cancel)
+        if fixed:
+            by_edge=defaultdict(list)
+            for target in s.targets:by_edge[target.edge].append(target)
+            for start in s.starts:
+                for target in by_edge[start.edge]:s.consider_target(target,start=start)
+    best=inf
+    score=None
+    chosen=None
+    point=None
+    counts=defaultdict(int)
+    cutoff=[inf]*len(sources)
+    pops=0
+    while heap:
+        pops+=1
+        if pops&255==0:check_cancelled(cancel)
+        t,i,state=heappop(heap)
+        s=searches[i]
+        if state in s.settled or t!=s.pending.get(state):continue
+        if not fixed and t>best:
+            cutoff=[best]*len(sources)
+            break
+        if fixed and s.final is not None and t>s.final[0]:
+            cutoff[i]=min(cutoff[i],s.final[0])
+            continue
+        s.settled[state]=t
+        layer,node,*_=state
+        p=s.costs.profile(layer)
+        if layer in s.terminal:
+            s.at_node[node].append(state)
+            if fixed:
+                for target in s.target_nodes.get(node,()):s.consider_target(target,state=state)
+            elif node not in s.arrivals and s.terminal_node(state):
+                s.arrivals[node]=state
+                counts[node]+=1
+                if counts[node]==len(sources):
+                    states=tuple(q.arrivals[node] for q in searches)
+                    pos=p.graph.nodes[node]
+                    if all(q.end_profile.graph.nodes[node]==pos for q in searches):
+                        times=tuple(q.settled[st] for q,st in zip(searches,states))
+                        candidate=(max(times),sum(times),pos)
+                        if score is None or candidate<score:
+                            score=candidate;best=candidate[0];point=pos
+                            chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
+        transition=s.costs.transfer(layer,node)
+        if transition is not None:
+            next_profile=s.costs.profile(transition.after)
+            s.offer(heap,i,(transition.after,*next_profile.state(node)),t+transition.seconds,state,transition,s.roots[state])
+        horizon=s.final[0] if fixed and s.final is not None else best
+        for a in p.adjacency.get(node,()):
+            if not p.allowed(state[1:],a):continue
+            nd=t+s.costs.weight(layer,a)
+            if nd<=horizon:
+                end=1. if a.forward else 0.
+                s.offer(heap,i,(layer,*p.state(a.v,a.way,a.u)),nd,state,_segment(a,layer,1.-end,end),s.roots[state])
+    check_cancelled(cancel)
+    if fixed:
+        if all(s.final is not None for s in searches):
+            point=tuple(target_point)
+            chosen=tuple((st,tail,root,t,target) for s in searches for t,st,tail,root,target in (s.final,))
+    else:
+        # A feasible interior meeting has a reached tail or a direct seed
+        # on that segment for every source. Start with the smallest domain.
+        seed=min(searches,key=lambda s:len(s.at_node)+len(s.direct))
+        for n,key in enumerate(sorted(seed.reached_segments(cancel))):
+            if n&127==0:check_cancelled(cancel)
+            if not all(key in s.end_profile.meeting_segments for s in searches):continue
+            u,v=key
+            p=seed.end_profile.graph
+            if not all(s.end_profile.graph.nodes[u]==p.nodes[u] and s.end_profile.graph.nodes[v]==p.nodes[v] for s in searches):continue
+            groups=[s.lines(key,best) for s in searches]
+            if not all(groups):continue
+            for x in sorted(minimax_fractions(groups)):
+                if not 0.<x<1.:continue
+                arrivals=[]
+                for s,lines in zip(searches,groups):
+                    options=[]
+                    for k,l in enumerate(lines):
+                        b,m,lo,hi,st,root,layer,a,start,canonical=l
+                        f=x if canonical else 1.-x
+                        if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
+                            options.append((max(0.,b+m*x),k,st,_segment(a,layer,start,f),root))
+                    if not options:break
+                    t,_,st,tail,root=min(options,key=lambda o:o[:2])
+                    arrivals.append((st,tail,root,t,None))
+                if len(arrivals)!=len(sources):continue
+                times=[a[3] for a in arrivals]
+                pos=interpolate(p.nodes[u],p.nodes[v],x)
+                candidate=(max(times),sum(times),pos)
+                if score is None or candidate<score:
+                    score=candidate;best=candidate[0];point=pos;chosen=tuple(arrivals)
+    check_cancelled(cancel)
+    routes=() if chosen is None else tuple(s.route(st,tail,root,t,target) for s,(st,tail,root,t,target) in zip(searches,chosen))
+    return LocalResult(point,routes,sum(len(s.settled) for s in searches),tuple(cutoff))

@@ -1,0 +1,28 @@
+# Multimodal taxi development — local solver milestone
+
+This draft deliberately does not enable the new model in Home Assistant.
+
+- Separate walking and car profiles, with an explicit one-way layer state
+  machine: WALK_ACCESS -> DRIVE -> WALK_EGRESS. Walking only is legal.
+- Transfer domain: shared nonnegative OSM nodes with identical coordinates
+  and at least one open car stopping edge. The transfer witness records that
+  edge and position. Boarding cost defaults to zero.
+- A single synchronized heap; turn state retained only by the car profile.
+  No pairwise routing for possible boarding/alighting points.
+- Starts and fixed-target projections are explicit, prevalidated attachments.
+  The caller is responsible for GPS connector/snap selection.
+- Continuous minimax on shared terminal segments, finite transfer model.
+- Local frozen overlay, per-source traffic preference and optional verified
+  stopping predicate. These are building blocks, not a traffic certificate.
+
+Next integration gates (not implemented by this milestone):
+
+1. Exact legal interior transfer domain and proof (including traffic cuts),
+   GPS attachment/recovery and end-domain handling.
+2. Global map/open-node certificate across layers and adaptive tile search;
+   lower/upper traffic proof including transfer support and all driven arcs.
+3. Coordinator dispatch, uncertainty, route geometry, sensor metadata and
+   live/replay/benchmark tests. Maintain existing strict Car semantics.
+4. Only then change the release version, merge and publish.
+
+The old engine is unchanged; no production result uses the new solver.

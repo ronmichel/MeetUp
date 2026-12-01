@@ -13,7 +13,7 @@ from .search import strictly_covered
 
 
 def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=None,
-                  work_limit=240_000):
+                  work_limit=240_000, immediate=None):
     """Return exact costs for legal strict GPS projections, or a work blocker."""
     starts=tuple(starts);targets=tuple(targets)
     if not starts:return {},0,'estimated'
@@ -44,7 +44,7 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
         if node not in heuristic:
             heuristic[node]=max(0.,distance(origin,profile.graph.nodes[node])-radius)/cap*(1.-1e-10)
         return heuristic[node]
-    pending={};done=set();queue=[];best=[inf]*len(starts);roots={};by_edge={}
+    pending={};done=set();queue=[];best=[(immediate or {}).get(s,inf) for s in starts];roots={};by_edge={}
     def offer(state,value):
         if not isfinite(value) or state in done or value>=pending.get(state,inf):return
         pending[state]=value;heappush(queue,(value+h(state[0]),value,state))
@@ -136,10 +136,14 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
         targets=target_attachment_choices(car,target,radii[anchor],
             position_filter=position_filter,zone_walking_graph=zone_walking_graph,
             zone_approach_cache=zone_approach_cache,cancel=cancel)
-        if not targets:return None,work,'incomplete_scenarios'
         starts=tuple(dict.fromkeys(s for i in sources for s in starts_by_source[i].values() if s is not None))
+        immediate={}
+        if zone_walking_graph is not None:
+            from .zone_approach import get_approach
+            approach=get_approach(car,zone_walking_graph,target,radii[anchor],zone_approach_cache,cancel=cancel)
+            immediate={s:approach.immediate_cost(s[0],s[1])/foot for s in starts}
         result,spent,status=reverse_costs(car,starts,targets,foot,cap,
-            overlay=overlay,cancel=cancel,work_limit=max(0,work_limit-work))
+            overlay=overlay,cancel=cancel,work_limit=max(0,work_limit-work),immediate=immediate)
         work+=spent
         if status!='estimated':return None,work,status
         for i in sources:

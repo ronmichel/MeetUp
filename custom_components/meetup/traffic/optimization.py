@@ -40,7 +40,12 @@ def known_snaps(result, profile, obs, sources, *, require_nearest=True):
     if result is None or (require_nearest and result.get('snap_strategy')!='nearest'): return False
     positions=result.get('traffic_snap_positions')
     if positions is not None:
-        return all(known_open(obs,profile,j,f) for i in sources for j,f in positions[i])
+        zero=result.get('car_zero_drive_zone_egress',())
+        # No car arc is traversed by an immediate terminal walking leg.
+        # Its existing GPS projection need not be open to new vehicles.
+        return all(known_open(obs,profile,j,f) for i in sources
+                   if not (i<len(zero) and zero[i] and not any(a!=b for _,_,a,b in result['route_paths'][i]))
+                   for j,f in positions[i])
     return all(known_open(obs,profile,j) for i in sources for j in result['traffic_snap_edges'][i])
 
 
@@ -127,7 +132,13 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                                 options=car_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
                             options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
-                        upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
+                        if not target and not mixed and anchor is not None and args.get('optimize_zone_target') and args.get('zone_walking_graph') is not None:
+                            # Keep the actual strict GPS root for zero-drive
+                            # egress. Positive traversals still need known arcs
+                            # and the final witness must validate their snaps.
+                            upper_args['snap_options'][i,target]=options
+                        else:
+                            upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
             candidate,_=solve_profiles(**upper_args,car_times=upper_costs,car_pieces=upper_pieces,
                                        traffic_sources=sources,allowed_arcs=allowed,verified_stop_edges={j for j in profile.target_edges if known_open(obs,profile,j)},
                                        verified_stop_filter=lambda j,f:known_open(obs,profile,j,f))

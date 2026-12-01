@@ -825,9 +825,23 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if anchor is not None:
             try: target=attachment_options(i,True,position_filter,endpoint_edges)
             except ValueError: target=[]
-            if not target: raise SnapError(anchor,'No accessible target road with unobstructed mapped connector within configured snap radius for '+modes[i])
+            # Strict Car may already be stopped at the exact GPS projection,
+            # including inside a car-only closure. Walking from there is a
+            # terminal egress, not an alternative GPS snap or a car traversal.
+            # Admit this same candidate in static, lower and upper models.
+            if strict_gps(i) and i in zone_approaches:
+                approach=zone_approaches[i]
+                for j,s,d in start:
+                    walk=approach.immediate_cost(j,s)
+                    if isfinite(walk):
+                        arc=profile.by_edge[j][0]
+                        finish(i,connector(i,walk),walk,d,None,(j,arc.forward,s,s),walk,
+                               root=(j,s),target=(j,s))
+            if not target and i not in finals:
+                raise SnapError(anchor,'No accessible target road with unobstructed mapped connector within configured snap radius for '+modes[i])
             target_counts[i]=len(target)
-            offsets[anchor]=max(offsets[anchor],target[0][2]); target_choices[i]=defaultdict(list); snap_edges[i].update(j for j,_,_ in target); snap_positions[i].extend((j,f) for j,f,_ in target)
+            if target: offsets[anchor]=max(offsets[anchor],target[0][2])
+            target_choices[i]=defaultdict(list); snap_edges[i].update(j for j,_,_ in target); snap_positions[i].extend((j,f) for j,f,_ in target)
             for j,t,d in target:
                 e=profile.graph.edges[j]
                 if t<=1e-9: target_choices[i][e.u].append((None,0.,d,j,t))
@@ -1083,7 +1097,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         if zone_approaches:
             result['zone_walking_recovered']=any(a.recovered for a in zone_approaches.values())
         if anchor is not None or best_arrivals is not None:
-            starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n;correction=[0.]*n
+            starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n;correction=[0.]*n;zero_egress=[False]*n
             for k,i in enumerate(mobile):
                 if anchor is not None:
                     root,target=final_snaps.get(i,(None,None))
@@ -1098,6 +1112,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                     j,f=snap;e=profiles[modes[i]].graph.edges[j]
                     return interpolate(profiles[modes[i]].graph.nodes[e.u],profiles[modes[i]].graph.nodes[e.v],f)
                 starts[i]=coordinate(root);targets[i]=coordinate(target)
+                zero_egress[i]=bool(i in zone_approaches and strict_gps(i) and root is not None and root==target
+                                    and not any(a!=b for _,_,a,b in paths[i]))
                 walk_start[i]=start_connector(i,start_m) if start_walk[i] else 0.
                 correction[i]=start_connector(i,start_m) if not start_walk[i] else 0.
                 walk_end[i]=connector(i,end_m)
@@ -1106,6 +1122,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 result['traffic_snap_positions'][i]=selected
                 result['traffic_snap_edges'][i]=sorted({j for j,f in selected})
             result.update(car_start_snap=starts,car_target_snap=targets,car_start_walk_seconds=walk_start,car_target_walk_seconds=walk_end,
+                          car_zero_drive_zone_egress=zero_egress,
                           car_start_snap_correction_seconds=correction,car_start_walk_enabled=[bool(start_walk[i] and modes[i]=='car') for i in range(n)],
                           car_start_recovery=bool(recover_car_start),
                           car_drive_seconds=[max(0.,t-a-b-c) if modes[i]=='car' else 0. for i,(t,a,b,c) in enumerate(zip(times,walk_start,walk_end,correction))])

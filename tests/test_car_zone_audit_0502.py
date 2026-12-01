@@ -79,3 +79,60 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertAlmostEqual(r['travel_seconds'],(distance(a,c)+distance(c,d)+distance(d,b))/FOOT,places=5)
         self.assertEqual(r['zone_target_walk_seconds'][0],0.)
         self.assertEqual((r['latitude'],r['longitude']),b)
+
+    def test_partial_closure_drive_to_open_boundary_then_walk(self):
+        a=BASE;b=east(a,400);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        car=pp['car'];base=car.arc_by_key[0,True].base_time_s
+        pieces={(0,True):((0.,.75,base),(.75,1.,math.inf)),
+                (0,False):((0.,.75,base),(.75,1.,math.inf))}
+        r,_=solve(pp,a,zone,radius=150,car_times={k:math.inf for k in pieces},car_pieces=pieces,capture_route=True)
+        self.assertIsNotNone(r)
+        self.assertAlmostEqual(r['car_drive_seconds'][0],distance(a,b)*.75/10.,places=5)
+        self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(a,b)*.25/FOOT,places=5)
+        self.assertFalse(r['car_zero_drive_zone_egress'][0])
+        self.assertTrue(all(max(x,y)<=.75+1e-9 for _,_,x,y in r['route_paths'][0]))
+        self.assertEqual((r['latitude'],r['longitude']),zone)
+
+    def test_already_on_closed_road_can_walk_without_driving_or_resnapping(self):
+        from tile_test.traffic.optimization import bounds_and_incumbent,witness
+        from tile_test.traffic.matching import Observation
+        a=BASE;b=east(a,100);start=interpolate(a,b,.5);zone=b
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key}
+        pieces={k:((0.,1.,math.inf),) for k in times}
+        args=dict(profiles=pp,points=[start,zone],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,connector_speeds=(FOOT,0.),car_start_walk=(False,False),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph,capture_route=True)
+        r,bounds=solve_profiles(**args,car_times=times,car_pieces=pieces,traffic_sources={0})
+        self.assertIsNotNone(r)
+        self.assertTrue(r['car_zero_drive_zone_egress'][0])
+        self.assertAlmostEqual(r['car_target_walk_seconds'][0],distance(start,zone)/FOOT,places=5)
+        self.assertEqual(r['car_drive_seconds'][0],0.)
+        self.assertEqual(r['car_start_snap'][0],r['car_target_snap'][0])
+        self.assertFalse(any(x!=y for _,_,x,y in r['route_paths'][0]))
+        self.assertTrue(any(f['properties']['mode']=='foot' for f in r['route_geometry'][0]))
+        obs={k:Observation(a.base_time_s,math.inf,math.inf,'vector',closed=((0.,1.),)) for k,a in car.arc_by_key.items()}
+        self.assertTrue(witness(r,args,car,obs,{0},require_nearest=False))
+        hi,lo,_,relaxed=bounds_and_incumbent(args,car,obs,times,pieces,{0},r,bounds)
+        self.assertIsNotNone(hi);self.assertIsNotNone(lo)
+        self.assertAlmostEqual(hi['travel_seconds'],lo['travel_seconds'],places=6)
+        self.assertFalse(relaxed)
+        # GPS sensitivity must permit the same zero-drive candidate.
+        from tile_test.fixed_car_sensitivity import fixed_car_batch
+        from types import SimpleNamespace
+        snap=interpolate(a,b,.6)
+        batch,_,status=fixed_car_batch(pp,SimpleNamespace(),[start,zone],[5.,0.],r,['car','stationary'],
+                 [CAP,0.],(100.,100.),(FOOT,0.),[[snap,zone]],
+                 traffic_overlay=CostOverlay(car,times,pieces),traffic_sources={0},zone_walking_graph=pp['walking'].graph)
+        self.assertEqual(status,'estimated')
+        self.assertAlmostEqual(batch[0],r['travel_seconds'],places=6)
+        self.assertAlmostEqual(batch[1][0],distance(snap,zone)/FOOT,places=5)
+
+    def test_closed_car_road_not_walkable_does_not_invent_egress(self):
+        from tile_test.routing import SnapError
+        a=BASE;b=east(a,100);start=interpolate(a,b,.5)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36','foot':'no'})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key}
+        with self.assertRaises(SnapError):
+            solve(pp,start,b,car_times=times)

@@ -3274,7 +3274,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
-                    if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
+                    if (exact is None and (self._traffic_meta.get('traffic_reason')=='traffic_no_route' or
+                            (self._traffic_meta.get('traffic_closure_arcs',0)>0 and self._traffic_meta.get('traffic_reason')!='osm_first'))
+                            and not recovery and expanded!=radii):
                         # Confirmed closures can also disconnect the normal
                         # attachment domain. Re-use the same pinned Run and
                         # remaining quota; never silently ignore a closure.
@@ -3999,9 +4001,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
                     joint=data.get('traffic_joint_lower_seconds')
                     local=data.get('traffic_local_lower_seconds')
-                    chosen=joint if joint is not None and isfinite(joint) and 0<=joint<=data['travel_seconds']+1e-8 else None
-                    if chosen is None and local is not None and isfinite(local) and 0<=local<=data['travel_seconds']+1e-8:
-                        chosen=local
+                    chosen=max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
                     data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
                     data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])

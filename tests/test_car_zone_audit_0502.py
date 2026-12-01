@@ -70,3 +70,12 @@ class FixedZoneAudit(unittest.TestCase):
         b,_=solve(pp,pts[0],pts[-1],reverse_potential=False,**kw)
         self.assertIsNotNone(a)
         self.assertAlmostEqual(a['travel_seconds'],b['travel_seconds'],places=6)
+
+    def test_pedestrian_zone_uses_nearest_snap_not_shortcut(self):
+        from tile_test.routing import solve_zone
+        a=BASE;b=east(a,50);c=north(a,40);d=north(b,40)
+        pp=profiles(raw([a,b,c,d],[((1,3,4,2),{'highway':'footway'})]))
+        r=solve_zone(pp['walking'].graph,[a,b],[FOOT,0.],100,100,prefer_nearest_target=True)
+        self.assertAlmostEqual(r['travel_seconds'],(distance(a,c)+distance(c,d)+distance(d,b))/FOOT,places=5)
+        self.assertEqual(r['zone_target_walk_seconds'][0],0.)
+        self.assertEqual((r['latitude'],r['longitude']),b)

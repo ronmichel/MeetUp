@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.1 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.2 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1691,3 +1691,7 @@ source no longer matches the applied source. Source changes show one continuous
 initializing status until the new calculation publishes. The source catalog is
 started before entity setup; source identity changes reset local PBF window hints,
 not the graph or permanent cache. Walking speed edits do not reset those hints.
+
+### v0.5.2: Car routing audit
+
+The geographic centre of a selected zone is the destination. Its Home Assistant radius does not terminate routing. Strict Car starts retain uncharged GPS correction; at the destination, actual directed pedestrian egress and the final safe pedestrian snap are included in time and route geometry. Walking-only zone routing prefers the nearest safe pedestrian attachment before explicit recovery. Traffic evidence and global geographic bounds are separate; an incomplete local traffic model may defer map expansion without claiming global optimality. No migration or cache deletion is required for this patch.

@@ -339,3 +339,26 @@ class IntervalTests(unittest.TestCase):
                 self.assertFalse(relaxed)
                 self.assertLessEqual(low['travel_seconds'],exact['travel_seconds']+1e-6)
                 self.assertLessEqual(exact['travel_seconds'],upper['travel_seconds']+1e-6)
+
+
+class OptimizedClosureLowerTests(unittest.TestCase):
+    def test_confirmed_partial_closure_retained_in_fixed_radius_lower(self):
+        args,tile,_,_,_=detours()
+        args.update(optimize_car_snaps=True,car_start_walk=(False,False))
+        p=args['profiles']['car']
+        initial,bb=solve_profiles(**args)
+        self.assertIsNotNone(initial)
+        j=initial['route_paths'][0][1][0]
+        obs={k:Observation(a.base_time_s,a.base_time_s,a.base_time_s,'unmonitored') for k,a in p.arc_by_key.items()}
+        costs={};pieces={}
+        for a in p.by_edge[j]:
+            k=(j,a.forward);base=a.base_time_s
+            obs[k]=Observation(base,math.inf,math.inf,'vector',closed=((.2,.8),))
+            costs[k]=math.inf;pieces[k]=((0.,.2,base),(.2,.8,math.inf),(.8,1.,base))
+        nominal,bounds=solve_profiles(**args,car_times=costs,car_pieces=pieces,traffic_sources={0})
+        self.assertIsNotNone(nominal)
+        high,low,_,relaxed=bounds_and_incumbent(args,p,obs,costs,pieces,{0},nominal,bounds)
+        self.assertIsNotNone(high);self.assertIsNotNone(low)
+        self.assertFalse(relaxed)
+        self.assertAlmostEqual(high['travel_seconds'],low['travel_seconds'],places=6)
+        self.assertGreater(low['travel_seconds'],initial['travel_seconds'])

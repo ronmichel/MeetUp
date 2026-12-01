@@ -145,9 +145,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 and initial['travel_seconds']-1e-8<=upper['travel_seconds']<=initial['travel_seconds']+tolerance):
             _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=0 total_s=%.3f static_shortcut=True',upper_seconds,time.monotonic()-proof_started)
             return upper,initial,initial_bounds,False
-    # Remove raster estimates and closures from the relaxation. Closures
-    # can enlarge the snap domain, so retaining them as infinite lower costs
-    # would change the set of admissible starts/stops in the wrong direction.
+    # In the optimized fixed-radius model the attachment domain is already
+    # exhaustive. Keep unambiguous, fully observed vector closures in the
+    # frozen lower model. Unknown or partially matched closures stay open.
+    # Legacy nearest-snap recovery still needs its separate relaxation.
     # Base time is keyed by direction (direction-specific maxspeed).
     base_times=profile.base_times
     lower_costs={k:max(base_times[k],o.lo) for k,o in obs.items() if isfinite(o.lo) and o.lo>base_times[k]}
@@ -159,6 +160,12 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             # retain the actual finite piecewise costs, never their average.
             lower_pieces[k]=tuple((lo,hi,base_times[k] if rate==inf else rate) for lo,hi,rate in v)
         elif costs.get(k)==lower_costs[k]: lower_pieces[k]=v
+    if optimized:
+        for k,o in obs.items():
+            if o.state in ('vector','vector_fallback') and o.closed and known_arc(o) and k in pieces:
+                rows=tuple((lo,hi,max(base_times[k],rate)) for lo,hi,rate in pieces[k])
+                lower_costs[k]=sum((hi-lo)*rate for lo,hi,rate in rows)
+                lower_pieces[k]=rows
     closed={j for (j,f),v in costs.items() if v==inf}
     raster=any(o.state.startswith('raster') for o in obs.values())
     snap_options={}; relaxed=False
@@ -174,7 +181,9 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.
-                snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
+                snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,
+                    position_filter=position_allowed(profile,lower_costs,lower_pieces) if lower_pieces else None,
+                    extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
                 continue
             try: current=choices(profile,p,radius,target=target,position_filter=eligible,endpoint_edges=closed)
             except ValueError: current=[]

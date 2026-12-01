@@ -6,9 +6,9 @@ Their premises must be established by the map/traffic provider adapters.
 from dataclasses import dataclass
 from math import inf,isfinite
 from .cancellation import check_cancelled
-from .driving import CostOverlay
-from .multimodal import Layer,Segment,Transfer,solve_local
-from .routing import distance,interpolate
+from .driving import CostOverlay,choices,strict_gps_choices,car_attachment_choices
+from .multimodal import Attachment,Source,Layer,Segment,Transfer,solve_local
+from .routing import distance,interpolate,SnapError
 from .route_geometry import line
 
 
@@ -98,7 +98,7 @@ class FrozenPair:
 
 
 def frozen_pair(profiles,sources,*,lower_overlay=None,upper_overlay=None,upper_allowed_arcs,
-                upper_stop_ranges=None,cancel=None,**kwargs):
+                upper_stop_ranges=None,interior_transfers=False,cancel=None,**kwargs):
     """Conditional local lower/upper pair on the same explicit attachments.
 
     The provider must supply proven lower/upper piece rates and an exhaustive
@@ -106,6 +106,7 @@ def frozen_pair(profiles,sources,*,lower_overlay=None,upper_overlay=None,upper_a
     This checks pointwise ordering on retained arcs, never interprets nominal
     traffic observations as certified. Does not certify unobserved map tiles.
     """
+    sources=tuple(sources)
     car=profiles['car']
     lower=CostOverlay(car) if lower_overlay is None else lower_overlay
     upper=CostOverlay(car) if upper_overlay is None else upper_overlay
@@ -123,10 +124,92 @@ def frozen_pair(profiles,sources,*,lower_overlay=None,upper_overlay=None,upper_a
         if any(a_rate>b_rate for a_l,a_r,a_rate in lo for b_l,b_r,b_rate in hi
                if min(a_r,b_r)>max(a_l,b_l)):
             raise ValueError('Lower costs exceed upper costs')
-    # No upper restrictions may leak into the optimistic search.
-    low=solve_local(profiles,sources,overlay=lower,cancel=cancel,**kwargs)
-    high=solve_local(profiles,sources,overlay=upper,allowed_arcs=allowed,
-                     stop_ranges=upper_stop_ranges,cancel=cancel,**kwargs)
+    # The lower and upper must share the exact same finite transfer domain.
+    if interior_transfers:
+        from .multimodal_split import SplitTopology,candidate_transfers
+        candidates=candidate_transfers(profiles,sources,target_attachments=kwargs.get('target_attachments'),
+                                      overlays=(lower,upper),stop_ranges=(upper_stop_ranges,),cancel=cancel)
+        topology=SplitTopology(profiles,candidates,cancel=cancel)
+        run=topology.solve
+    else:
+        def run(sources,**kw):return solve_local(profiles,sources,**kw)
+    low=run(sources,overlay=lower,cancel=cancel,**kwargs)
+    if low.routes and all(not source.traffic or (source.mode!='car' and
+            not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
+            for source,route in zip(sources,low.routes)):
+        # Traffic only changes car costs and eligibility. A lower optimum
+        # requiring no traffic-controlled car arc or transfer is already
+        # a feasible upper witness; no second search is needed.
+        return FrozenPair(low,low)
+    high=run(sources,overlay=upper,allowed_arcs=allowed,
+             stop_ranges=upper_stop_ranges,cancel=cancel,**kwargs)
     if high.routes and (not low.routes or low.travel_seconds>high.travel_seconds+1e-7):
         raise ValueError('Inconsistent local bound pair')
     return FrozenPair(low,high)
+
+
+@dataclass(frozen=True,slots=True)
+class LocalProblem:
+    """Immutable GPS projection model, prior to map/snap recovery proof."""
+    sources: tuple
+    origins: tuple
+    target_point: tuple | None
+    target_attachments: tuple | None
+    competing_components: tuple
+
+    def solve(self,profiles,*,overlay=None,interior_transfers=True,cancel=None,**kwargs):
+        if interior_transfers and any(s.mode=='taxi' for s in self.sources):
+            from .multimodal_split import SplitTopology,candidate_transfers
+            candidates=candidate_transfers(profiles,self.sources,target_attachments=self.target_attachments,
+                                           overlays=(overlay,),stop_ranges=(kwargs.get('stop_ranges'),),cancel=cancel)
+            return SplitTopology(profiles,candidates,cancel=cancel).solve(
+                self.sources,target_point=self.target_point,target_attachments=self.target_attachments,
+                overlay=overlay,cancel=cancel,**kwargs)
+        return solve_local(profiles,self.sources,target_point=self.target_point,target_attachments=self.target_attachments,
+                           overlay=overlay,cancel=cancel,**kwargs)
+
+
+def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic_sources=(),
+                          target_point=None,target_radius=None,alternative_walk=False,cancel=None):
+    """Use existing obstacle-safe snap helpers, not a new snap heuristic.
+
+    Fixed target is external to the mobile sources. Pure Car retains the
+    nearest public main-network correction without a charged start walk.
+    Taxi starts on the walking network, then has no walking distance cap.
+    The returned model does NOT certify snap/coverage or perform recovery.
+    """
+    points=tuple(map(tuple,points));modes=tuple(modes);walking_mps=tuple(walking_mps);radii=tuple(snap_radii)
+    if not len(points)==len(modes)==len(walking_mps)==len(radii) or any(
+            not isfinite(v) or v<=0 for v in walking_mps) or any(not isfinite(r) or r<0 for r in radii):
+        raise ValueError('Invalid attachment parameters')
+    if target_point is not None:
+        target_point=tuple(target_point)
+        if target_radius is None or not isfinite(target_radius) or target_radius<0:raise ValueError('Invalid target radius')
+    sources=[];targets=[];competing=[]
+    traffic=frozenset(traffic_sources)
+    for i,(p,mode,v,radius) in enumerate(zip(points,modes,walking_mps,radii)):
+        check_cancelled(cancel)
+        if mode not in ('walking','car','taxi'):raise ValueError('Invalid source mode')
+        profile=profiles['car' if mode=='car' else 'walking']
+        try:
+            if mode=='car':
+                found,components=strict_gps_choices(profile,p,radius)
+            else:
+                found=choices(profile,p,radius,all_snaps=alternative_walk)
+                components=()
+        except ValueError as exc:
+            raise SnapError(i,str(exc)) from exc
+        if not found:raise SnapError(i,'No admissible starting projection')
+        starts=tuple(Attachment(j,f,0. if mode=='car' else d/v) for j,f,d in found)
+        sources.append(Source(mode,v,starts,i in traffic))
+        competing.append(frozenset(components))
+        if target_point is not None:
+            try:
+                found=(car_attachment_choices(profile,target_point,target_radius,target=True)
+                       if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True))
+            except ValueError as exc:
+                raise SnapError(i,str(exc)) from exc
+            if not found:raise SnapError(i,'No admissible target projection')
+            targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
+    return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
+                        tuple(competing))

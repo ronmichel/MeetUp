@@ -40,3 +40,10 @@ and frozen traffic/eligibility boundaries. Split views preserve original arc
 identity and turn-state semantics, and translate all route witnesses back to
 original edge fractions. Existing profiles are not mutated. The candidate
 set is still finite; arbitrary continuous transfer optimality is not claimed.
+
+Fourth milestone: an offline GPS adapter uses the existing safe projections and
+strict public-road snap helper. The local frozen pair unites all finite transfer
+candidates before comparing lower/upper models and skips the upper search when
+the optimum uses no traffic-dependent car legs or transfers. A synthetic grid
+benchmark is separate from Home Assistant and runs in PR validation. The adapter
+still needs the production snap recovery and coverage/traffic orchestration.

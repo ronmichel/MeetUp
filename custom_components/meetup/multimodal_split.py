@@ -24,18 +24,6 @@ def canonical_fraction(edge,fraction):
     return fraction if edge.u<edge.v else 1.-fraction
 
 
-def _shared(profiles):
-    """Walking/eligible car edges with identical physical endpoints."""
-    w,c=profiles['walking'],profiles['car']
-    # Use the already indexed local road meeting domain; barrier terminal
-    # copies are deliberately not transfers even at identical coordinates.
-    for key in w.meeting_segments.keys() & c.meeting_segments.keys():
-        u,v=key
-        if u<0 or v<0 or w.graph.nodes[u]!=c.graph.nodes[u] or w.graph.nodes[v]!=c.graph.nodes[v]:
-            continue
-        yield key,w.meeting_segments[key],c.meeting_segments[key]
-
-
 def candidate_transfers(profiles,sources,*,target_attachments=None,overlays=(),stop_ranges=(),cancel=None):
     """Finite candidates at shared GPS projections and traffic/stop cuts.
 
@@ -87,7 +75,8 @@ class SplitProfile(Profile):
         return self.original.arc_by_key[j,a.forward]
 
     def arrive_state(self,a):
-        if not self.car:return self.state(a.v)
+        if not self.car or (a.v not in self.virtual and a.v not in self.rules):
+            return (a.v,0,0)
         original=self.original_arc(a)
         if a.v in self.virtual:
             # Positive token encodes exactly one directed original arc.
@@ -97,6 +86,8 @@ class SplitProfile(Profile):
     def allowed(self,state,a):
         if not self.car:return True
         node,token,_=state
+        if node not in self.virtual and (not token or node not in self.rules):
+            return True
         original=self.original_arc(a)
         if node in self.virtual:
             return token==0 or token==2*original.edge+int(original.forward)+1
@@ -228,6 +219,8 @@ class SplitTopology:
     def solve(self,sources,*,target_attachments=None,overlay=None,allowed_arcs=None,
               stop_ranges=None,cancel=None,**kwargs):
         sources=tuple(sources)
+        if target_attachments is not None and len(target_attachments)!=len(sources):
+            raise ValueError('Invalid target attachment dimension')
         names=tuple('car' if s.mode=='car' else 'walking' for s in sources)
         mapped=tuple(replace(s,starts=tuple(self.attachment(name,a) for a in s.starts))
                      for s,name in zip(sources,names))

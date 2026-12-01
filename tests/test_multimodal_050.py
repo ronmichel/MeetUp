@@ -247,3 +247,41 @@ class LayeredTests(unittest.TestCase):
         c.graph.nodes[3]=w.graph.nodes[1];c.graph.nodes[4]=w.graph.nodes[2]
         with self.assertRaises(ValueError):
             SplitTopology({'walking':w,'car':c},{(1,2):(.5,)})
+
+
+    def test_prepare_real_osm_taxi_uses_network_and_strict_car_free_correction(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_adapters import prepare_local_problem
+        from tile_test.routing import distance
+        origin=(48.,11.)
+        points=[origin,east(origin,100),east(origin,2000),east(origin,2100)]
+        p=profiles(raw(points,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        problem=prepare_local_problem(p,(origin,),('taxi',),(1.,),(5.,),
+                                      target_point=points[3],target_radius=5.)
+        r=problem.solve(p)
+        expected=distance(points[0],points[1])+distance(points[1],points[2])/10+distance(points[2],points[3])
+        self.assertAlmostEqual(r.travel_seconds,expected,places=5)
+        shifted=(points[1][0]+.00001,points[1][1])
+        car=prepare_local_problem(p,(shifted,),('car',),(1.,),(10.,),
+                                  target_point=points[2],target_radius=5.)
+        self.assertEqual(car.sources[0].starts[0].seconds,0.)
+        self.assertEqual(car.sources[0].mode,'car')
+
+    def test_split_pair_uses_union_and_pure_walking_shortcut(self):
+        from tile_test.multimodal_adapters import frozen_pair
+        from tile_test.routing import interpolate
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        s=Source('taxi',1.,(Attachment(0,.1),),traffic=True)
+        target=Attachment(0,.9)
+        overlay=CostOverlay(c,{(0,True):math.inf},{(0,True):((0.,.5,100.),(.5,1.,math.inf))})
+        kwargs=dict(target_point=interpolate(w.graph.nodes[1],w.graph.nodes[2],.9),
+                    target_attachments=((target,),),interior_transfers=True)
+        pair=frozen_pair(profiles,(s,),upper_overlay=overlay,upper_allowed_arcs={(0,True),(0,False)},**kwargs)
+        self.assertAlmostEqual(pair.lower.travel_seconds,80.)
+        self.assertAlmostEqual(pair.upper.travel_seconds,440.)
+        walk=Source('taxi',1.,(Attachment(0,.1),),traffic=True,boarding_seconds=1000.)
+        pair=frozen_pair(profiles,(walk,),upper_allowed_arcs=set(),**kwargs)
+        self.assertIs(pair.upper,pair.lower)
+        self.assertEqual(pair.local_gap,0.)

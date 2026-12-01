@@ -187,3 +187,27 @@ class FixedZoneAudit(unittest.TestCase):
             lambda j,f:known_open(obs,car,j,f),lambda a,f:known_departure_open(obs,a,f))
         self.assertIsNotNone(candidate)
         self.assertGreater(candidate[2],.01)
+
+    def test_zone_approach_closed_local_island_does_not_invalidate_proof(self):
+        from tile_test.zone_approach import ZoneApproach
+        from tile_test.search import TileCoverage,point_tile
+        from tile_test.tile_grid import pixel_to_latlon,xyz
+        tile=xyz(BASE);a=pixel_to_latlon(*tile,2048,2048)
+        b=east(a,60);c=north(a,40);d=east(c,20)
+        # Separate local road/foot island, no directed route to the zone.
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{})]))
+        approach=ZoneApproach(pp['car'],pp['walking'].graph,b,150)
+        coverage=TileCoverage(frozenset({point_tile(a)}))
+        self.assertTrue(any(u not in approach.labels for u in approach.nodes))
+        self.assertTrue(approach.complete(coverage))
+
+    def test_recovered_nearest_foot_island_can_be_sealed(self):
+        from tile_test.zone_approach import ZoneApproach
+        from tile_test.search import TileCoverage,point_tile
+        from tile_test.tile_grid import pixel_to_latlon,xyz
+        tile=xyz(BASE);a=pixel_to_latlon(*tile,2048,2048)
+        b=east(a,50);c=north(b,20);d=east(c,10)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{'highway':'footway'})]))
+        approach=ZoneApproach(pp['car'],pp['walking'].graph,c,100)
+        self.assertTrue(approach.recovered)
+        self.assertTrue(approach.complete(TileCoverage(frozenset({point_tile(a)}))))

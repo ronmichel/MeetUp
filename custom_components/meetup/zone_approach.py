@@ -9,6 +9,7 @@ from math import inf, isfinite
 from .cancellation import check_cancelled
 from .routing import distance, interpolate, radius_snaps
 from .route_geometry import line
+from .search import strictly_covered
 
 
 class ZoneApproach:
@@ -39,6 +40,9 @@ class ZoneApproach:
         self.seeds=()
         self.labels={};self.next={};self.roots={};self.by_seed_edge={}
         self.recovered=False
+        self._nearest_exhausted=False
+        self._nearest_nodes=()
+        self._coverage_memo={}
         if not snaps or not self.road_choices:return
         # Prefer the nearest safe pedestrian projection. Only if it is
         # disconnected from every local legal road attachment do we admit
@@ -47,6 +51,8 @@ class ZoneApproach:
         self._solve(nearest,cancel)
         if not any(self.cost(j,f)<inf for j,f,_ in self.road_choices) and len(nearest)<len(snaps):
             self.recovered=True
+            self._nearest_exhausted=self._exhausted
+            self._nearest_nodes=tuple(set(self.labels)|{u for k,_,_ in nearest for u in (walk.edges[k].u,walk.edges[k].v)})
             self._solve(snaps,cancel)
 
     def _solve(self,seeds,cancel):
@@ -74,6 +80,7 @@ class ZoneApproach:
             done[u]=d;needed.discard(u)
             for v,length in graph.reverse_adjacency.get(u,()):
                 if v not in done:offer(v,d+length,u)
+        self._exhausted=not heap
         self.labels=done
         self.next={u:nxt[u] for u in done}
         self.roots={u:r for u,r in roots.items() if u in done}
@@ -136,18 +143,75 @@ class ZoneApproach:
             if isfinite(cost):out.append((j,f,cost))
         return sorted(out,key=lambda a:(a[2],a[0],a[1]))
 
-    def complete(self,coverage,walk_horizon=inf):
-        # A newly introduced foot path can improve an attachment only by
-        # leaving the covered region or changing the nearest walking snap.
-        # This conservative test also refuses proof for disconnected local
-        # candidates and for fallback to another pedestrian component.
-        if self.recovered or not self.seeds or coverage is None:return False
-        clearance=coverage.clearance(self.point)
+    def complete(self,coverage,walk_horizon=inf,*,cancel=None):
+        """Prove egress labels through the current OSM union.
+
+        A route leaving the union and coming back to the fixed centre
+        must spend at least 2*clearance-radius metres walking (with a
+        safety margin). Below that horizon unseen foot paths cannot win.
+        For longer horizons prove individual endpoint labels or seal their
+        weak components. An unreachable sealed island is not a map gap.
+        The fallback snap policy is stable only if the original nearest
+        snap's directed predecessor domain cannot gain new connections.
+        """
+        if not self.seeds or coverage is None:return False
+        key=coverage.keys
+        memo=self._coverage_memo.get(key)
+        if memo is None:
+            clearance=coverage.clearance(self.point)
+            memo=(clearance,{}, {})
+            self._coverage_memo={key:memo}
+        clearance,boxes,sealed=memo
         if clearance<=self.radius+2.:return False
-        if walk_horizon<clearance-2.:return True
-        return all(self.cost(j,f)<clearance-2. for j,f,_ in self.road_choices
-                   if self.shared.get(j) or f<=1e-9 or f>=1.-1e-9) and all(
-            self.labels.get(u,inf)<clearance-2. for u in self.nodes)
+        def inside(u):
+            return strictly_covered(self.walk.nodes[u],key,boxes)
+        def all_inside(nodes):
+            for i,u in enumerate(nodes):
+                if i&255==0:check_cancelled(cancel)
+                if not inside(u):return False
+            return True
+        if self.recovered:
+            if 'nearest' not in sealed:
+                sealed['nearest']=self._nearest_exhausted and all_inside(self._nearest_nodes)
+            if not sealed['nearest']:return False
+        if walk_horizon<max(0.,2*clearance-self.radius-4.):return True
+        # A reverse search exhausted wholly inside the union proves both
+        # finite and missing labels (including directed disconnections).
+        if 'reverse' not in sealed:
+            sealed['reverse']=self._exhausted and all_inside(set(self.labels)|{
+                u for k,_,_ in self.seeds for u in (self.walk.edges[k].u,self.walk.edges[k].v)})
+        if sealed['reverse']:return True
+        def component_closed(root):
+            if root in sealed:return sealed[root]
+            seen={root};queue=[root];closed=True
+            for i,u in enumerate(queue):
+                if i&255==0:check_cancelled(cancel)
+                if u in sealed:
+                    if not sealed[u]:closed=False;break
+                    continue
+                if not inside(u):closed=False;break
+                # Bound optional proof work. Inconclusive is never sealed.
+                if len(seen)>20000:return False
+                for j in self.walk.incidence.get(u,()):
+                    e=self.walk.edges[j];v=e.v if e.u==u else e.u
+                    if v not in seen:seen.add(v);queue.append(v)
+            for u in seen:sealed[u]=closed
+            return closed
+        # Every shared road interior uses one of its endpoint labels or a
+        # direct known foot projection. Check endpoints, including those
+        # outside the attachment radius on long segments.
+        for n,u in enumerate(self.nodes):
+            if n&255==0:check_cancelled(cancel)
+            lower=max(0.,clearance+max(0.,clearance-distance(self.walk.nodes[u],self.point))-4.)
+            if min(self.labels.get(u,inf),walk_horizon)<lower:continue
+            if not component_closed(u):return False
+        # A local graph may lack the far endpoint of an overhanging road.
+        # Such a missing attachment must not certify the full domain.
+        for j in self.road_edges:
+            e=self.car.graph.edges[j]
+            if any(not strictly_covered(self.car.graph.nodes[u],key,boxes) for u in (e.u,e.v)):
+                return False
+        return True
 
     def geometry(self,j,f):
         cost,kind,key,t=self._best(j,f)

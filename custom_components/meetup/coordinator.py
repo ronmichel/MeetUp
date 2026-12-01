@@ -3074,13 +3074,19 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                        if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
                         if local_records and len(local_records)<len(self.active_records) and clean:
                             local_coverage=TileCoverage(frozenset(local_records))
-                            raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
-                            walking=from_osm(raw,cancel=self.search_cancel_probe())
+                            local_memo=getattr(self,'_zone_local_walk_memo',None)
+                            if (local_memo is not None and local_memo[0]==zone_key and local_memo[1].keys()==local_records.keys()
+                                    and all(local_memo[1][k] is r or local_memo[1][k]==r for k,r in local_records.items())):
+                                walking=local_memo[2]
+                            else:
+                                raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
+                                walking=from_osm(raw,cancel=self.search_cancel_probe())
+                                self._zone_local_walk_memo=(zone_key,dict(local_records),walking)
                             cache={}
                             domains={normal,max(normal,float(self.settings.get('car_target_recovery_m',500)))}
                             approaches=[get_approach(profiles['car'],walking,target,r,cache,cancel=self.search_cancel_probe())
                                         for r in sorted(domains)]
-                            if all(a.choices() and a.complete(local_coverage) for a in approaches):
+                            if all(a.choices() and a.complete(local_coverage,cancel=self.search_cancel_probe()) for a in approaches):
                                 return walking,cache
                         raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
                         return from_osm(raw,cancel=self.search_cancel_probe()),{}

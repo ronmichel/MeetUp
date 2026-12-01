@@ -1255,7 +1255,14 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     bounds={'skip_reason':'not_evaluated'}
     if gps_network_pending:
         bounds={'skip_reason':'gps_public_network_incomplete'}
-    zone_complete=not zone_approaches or all(a.complete(coverage,max(fixed_proof_horizon,result['individual_seconds'][i] if result is not None else inf)*foot[i]) for i,a in zone_approaches.items())
+    def zone_walk_horizon(i):
+        # Even with free strict GPS correction and the fastest possible
+        # car travel, reaching any attachment inside the target radius
+        # consumes this much time. Only the remainder can be walking.
+        total=max(fixed_proof_horizon,result['individual_seconds'][i] if result is not None else inf)
+        drive_min=max(0.,distance(points[i],points[anchor])-radii[anchor]-radii[i]-2.)/speeds[i]
+        return max(0.,total-drive_min)*foot[i]
+    zone_complete=not zone_approaches or all(a.complete(coverage,zone_walk_horizon(i),cancel=cancel) for i,a in zone_approaches.items())
     if not zone_complete and not gps_network_pending:
         bounds={'skip_reason':'zone_walking_domain_incomplete'}
     if strict_start_overrides:

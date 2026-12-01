@@ -252,7 +252,7 @@ def classify_published_model(out):
                    and out.get('traffic_joint_model_within_tolerance') and valid_bounds
                    and lower<=upper+1e-8 and upper-lower<=tolerance+1e-8
                    and not any(out.get(k) for k in ('traffic_snap_relaxed','traffic_static_map_pending',
-                       'traffic_snapshot_expired','traffic_result_hidden','gps_snapshot_superseded','snap_recovery_uncertain',
+                       'traffic_snapshot_expired','traffic_result_hidden','gps_snapshot_superseded','snap_recovery_uncertain','traffic_gps_recovery_assumed',
                        'mode_change_pending','tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
                    and out.get('traffic_reason') not in ('osm_first','snapshot_expired','expired','no_api_key','auth_disabled','http_401','http_403'))
     out['traffic_model_within_tolerance']=certified

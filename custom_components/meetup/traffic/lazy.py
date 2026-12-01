@@ -151,7 +151,7 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     return count,spent_total
 
 
-async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=(),gps_accuracy=None):
+async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial_bounds,sources,*,cache_only=False,full_snap_coverage=False,allow_network=lambda:True,before_fetch=None,prefer_missing_nominal=False,previous_witness=(),gps_accuracy=None,zone_recovery_radius=None):
     """Return nominal snapshot and separate model-coverage diagnostics.
 
     No live-world certificate: geometric map matching, absent probe coverage,
@@ -212,6 +212,13 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     async def prove():
         nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
         started=time.monotonic()
+        if blocked_confirmed and result is None:
+            # The exact start has no finite car departure and no admissible
+            # terminal foot leg in the tested domain. Both frozen bounds
+            # retain this confirmed closure; avoid redundant target solves.
+            incumbent=optimistic=None;optimistic_bounds={'skip_reason':'traffic_strict_start_blocked'}
+            relaxed=True;local_gap=None;proof_pending=False
+            return
         if obs:
             incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,active_kwargs,profile,obs,costs,pieces,sources,result,bounds,
                 (initial,initial_bounds,tolerance) if not raster_tiles and active_kwargs is solve_kwargs else None)
@@ -271,7 +278,25 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         blocked_confirmed=all((o:=obs.get((a.edge,a.forward))) is not None and known_arc(o)
                             and o.state in ('vector','vector_fallback') and any(lo<f<hi for lo,hi in o.closed)
                             for a in profile.by_edge[j])
-                        if blocked_confirmed and full_snap_coverage and gps_accuracy is not None and solve_kwargs.get('optimize_zone_target'):
+                        # Before hypothesizing a different vehicle location,
+                        # try the existing projection as a walking terminal
+                        # in the configured extended zone domain. The blocked
+                        # solver branch does not enumerate other target snaps.
+                        if blocked_confirmed and solve_kwargs.get('optimize_zone_target') and zone_recovery_radius is not None:
+                            anchor=solve_kwargs['modes'].index('stationary')
+                            rr=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(solve_kwargs['points']))
+                            coverage=solve_kwargs.get('coverage')
+                            if rr[anchor]<zone_recovery_radius and blocked_target_m<=zone_recovery_radius and (
+                                    coverage is None or coverage.clearance(solve_kwargs['points'][anchor])>zone_recovery_radius+2.):
+                                rr[anchor]=zone_recovery_radius
+                                candidate_args={**solve_kwargs,'snap_radii':tuple(rr)}
+                                try:
+                                    candidate,cb=await execute(partial(solve_profiles,**candidate_args,overlay=overlay,traffic_sources=sources))
+                                except SnapError:
+                                    candidate=None
+                                if candidate is not None:
+                                    active_kwargs=candidate_args;result,bounds=candidate,cb
+                        if result is None and blocked_confirmed and full_snap_coverage and gps_accuracy is not None and solve_kwargs.get('optimize_zone_target'):
                             acc=gps_accuracy[i]
                             radii=list(solve_kwargs.get('snap_radii') or (solve_kwargs['max_snap'],)*len(gps_accuracy))
                             # Never move a reported vehicle further than its
@@ -588,6 +613,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
               traffic_start_blocked_sources=[blocked_start[0]+1] if blocked_start is not None else [],
               traffic_start_blocked_confirmed=blocked_confirmed,
               traffic_blocked_start_target_m=blocked_target_m,
+              traffic_zone_egress_radius_recovered=bool(result and active_kwargs is not solve_kwargs and not active_kwargs.get('strict_start_overrides')),
               traffic_reverse_disconnected=bool(bounds.get('traffic_reverse_disconnected')),
               traffic_reverse_checked_nodes=bounds.get('traffic_reverse_checked_nodes'),
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,

@@ -3278,14 +3278,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and len(witness)>5 and len(witness[5])==len(points)
                         and all(distance(a,b)<=1000. for a,b in zip(witness[5],points))) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy,zone_recovery_radius=expanded[modes.index('stationary')] if zone_target else None)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if (exact is None and (self._traffic_meta.get('traffic_reason')=='traffic_no_route' or
                             (self._traffic_meta.get('traffic_closure_arcs',0)>0 and self._traffic_meta.get('traffic_reason')!='osm_first'))
                             and not recovery and expanded!=radii
-                            and (not self._traffic_meta.get('traffic_start_blocked_confirmed') or
-                                 (zone_target and self._traffic_meta.get('traffic_blocked_start_target_m',inf)<=expanded[modes.index('stationary')]))):
+                            and not self._traffic_meta.get('traffic_start_blocked_confirmed')):
                         # Confirmed closures can also disconnect the normal
                         # attachment domain. Re-use the same pinned Run and
                         # remaining quota; never silently ignore a closure.
@@ -3364,6 +3363,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                      tuple(modes),tuple(round(v,2) for v in selected['snap_m']),tuple(radii),
                      bool(selected.get('walking_snap_recovered')))
         if selected and sources:
+            if selected.get('traffic_gps_recovery_assumed') or selected.get('traffic_zone_egress_radius_recovered'):
+                # The primary location/domain did not yield a route. Never
+                # promote a recovery hypothesis to a global certificate or
+                # expand arbitrary distant OSM tiles to certify it.
+                selected.update(within_tolerance=False,traffic_map_deferred=bool(clean and full_snap_coverage),
+                                traffic_joint_model_within_tolerance=False,snap_recovery_uncertain=bool(selected.get('traffic_gps_recovery_assumed')))
+                checked=False
             if self._traffic_meta.get('traffic_reason')=='osm_first' or self._traffic_meta.get('traffic_static_map_pending'):
                 selected['within_tolerance']=False
                 checked=False

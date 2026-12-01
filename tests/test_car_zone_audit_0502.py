@@ -134,5 +134,23 @@ class FixedZoneAudit(unittest.TestCase):
         a=BASE;b=east(a,100);start=interpolate(a,b,.5)
         pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36','foot':'no'})]))
         car=pp['car'];times={k:math.inf for k in car.arc_by_key}
-        with self.assertRaises(SnapError):
-            solve(pp,start,b,car_times=times)
+        result,bounds=solve(pp,start,b,car_times=times)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertEqual(bounds['traffic_blocked_start'][0],0)
+
+    def test_attachment_geometry_cache_reapplies_overlay_filters(self):
+        from tile_test.driving import car_attachment_choices,position_allowed,choices
+        a=BASE;b=east(a,100);point=north(interpolate(a,b,.5),10)
+        car=profiles(raw([a,b],[((1,2),{})]))['car']
+        plain=car_attachment_choices(car,point,100,target=True)
+        self.assertEqual(plain,choices(car,point,100,True,target=True,endpoint_edges=car.by_edge))
+        times={k:math.inf for k in car.arc_by_key};pieces={k:((0.,.3,car.base_times[k]),(.3,1.,math.inf)) for k in times}
+        allowed=position_allowed(car,times,pieces)
+        actual=car_attachment_choices(car,point,100,target=True,position_filter=allowed)
+        expected=choices(car,point,100,True,target=True,endpoint_edges=car.by_edge,position_filter=allowed)
+        self.assertEqual(actual,expected)
+        self.assertTrue(any(abs(f-.3)<1e-9 for _,f,_ in actual))
+        self.assertEqual(car_attachment_choices(car,point,100,target=True),plain)
+        self.assertEqual(len(car._attachment_geometry),1)
+        self.assertEqual(car.graph.bbox,(a[0],a[1],b[0],b[1]))

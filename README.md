@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.2 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.3 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1695,3 +1695,7 @@ not the graph or permanent cache. Walking speed edits do not reset those hints.
 ### v0.5.2: Car routing audit
 
 The geographic centre of a selected zone is the destination. Its Home Assistant radius does not terminate routing. Strict Car starts retain uncharged GPS correction; at the destination, actual directed pedestrian egress and the final safe pedestrian snap are included in time and route geometry. Walking-only zone routing prefers the nearest safe pedestrian attachment before explicit recovery. Traffic evidence and global geographic bounds are separate; an incomplete local traffic model may defer map expansion without claiming global optimality. No migration or cache deletion is required for this patch.
+
+### v0.5.3: Closure egress and blocked-start audit
+
+The existing strict Car GPS projection can be the final stopping point with zero car travel and a mapped pedestrian leg to the exact zone centre, even when the road is closed to vehicles. If this is impossible, an explicitly uncertain, confirmed-open public-road GPS recovery is limited by the reported GPS accuracy, configured recovery limit and available map coverage. Tiny endpoint-only closure overhangs remain ambiguous rather than hard-closing adjacent roads. Graph bounding boxes and obstacle-filtered attachment geometry are cached by graph generation; oversized short-trip active windows are compacted once per seed/mode configuration without deleting persistent tiles. No migration or cache deletion is required.

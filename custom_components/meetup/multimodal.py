@@ -209,6 +209,13 @@ class _Search:
                 self.target_nodes[e.u].append(a)
                 if e.v!=e.u:self.target_nodes[e.v].append(a)
 
+    @staticmethod
+    def arrive_state(profile,a):
+        # Split views can preserve the original incoming way/previous node
+        # at a real junction and disallow mid-segment changes of car arc.
+        custom=getattr(profile,'arrive_state',None)
+        return profile.state(a.v,a.way,a.u) if custom is None else custom(a)
+
     def offer(self,heap,i,state,t,parent,step,root):
         if isfinite(t) and t<self.pending.get(state,inf):
             self.pending[state]=t
@@ -231,7 +238,7 @@ class _Search:
                 for a in p.by_edge[start.edge]:
                     end=1. if a.forward else 0.
                     t=start.seconds+self.costs.partial(layer,a,f,end)
-                    self.offer(heap,i,(layer,*p.state(a.v,a.way,a.u)),t,None,_segment(a,layer,f,end),start)
+                    self.offer(heap,i,(layer,*self.arrive_state(p,a)),t,None,_segment(a,layer,f,end),start)
 
     def route(self,state,tail,root,seconds,target=None,*,cancel=None):
         steps=[] if tail is None else [tail]
@@ -419,7 +426,7 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
             nd=t+s.costs.weight(layer,a)
             if nd<=horizon:
                 end=1. if a.forward else 0.
-                s.offer(heap,i,(layer,*p.state(a.v,a.way,a.u)),nd,state,_segment(a,layer,1.-end,end),s.roots[state])
+                s.offer(heap,i,(layer,*s.arrive_state(p,a)),nd,state,_segment(a,layer,1.-end,end),s.roots[state])
     check_cancelled(cancel)
     # Even when the heap drains naturally, horizon pruning may have omitted
     # states. Never report infinity as a certified unvisited-state cutoff

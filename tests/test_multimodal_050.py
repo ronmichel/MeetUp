@@ -184,4 +184,5 @@ class LayeredTests(unittest.TestCase):
         result=LocalResult(None,(),0,(10.,20.),((1,p,(10.,20.)),))
         self.assertIsNone(first_attachment_lower(result,(p,p),(1.,2.)))
         self.assertEqual(first_attachment_lower(result,(p,p),(1.,2.),sealed=True),(10.,20.))
-        self.assertEqual(first_attachment_lower(result,(p,),(1.,),sealed=True,fixed_target=p),(10.,))
+        fixed=LocalResult(None,(),0,(10.,),((1,p,(10.,)),))
+        self.assertEqual(first_attachment_lower(fixed,(p,),(1.,),sealed=True,fixed_target=p),(10.,))

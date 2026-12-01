@@ -111,6 +111,7 @@ def frozen_pair(profiles,sources,*,lower_overlay=None,upper_overlay=None,upper_a
     upper=CostOverlay(car) if upper_overlay is None else upper_overlay
     if lower.profile is not car or upper.profile is not car:raise ValueError('Overlay profile mismatch')
     allowed=frozenset(upper_allowed_arcs)
+    if not allowed<=car.arc_by_key.keys():raise ValueError('Unknown allowed arc')
     # Unknown arcs are removed only in the upper model. Compare all changed
     # piecewise rates at the common partition, not just whole-edge averages.
     changed=set(lower.times)|set(upper.times)

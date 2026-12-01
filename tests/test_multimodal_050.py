@@ -557,3 +557,34 @@ class LayeredUncertaintyTests(unittest.TestCase):
         result=fixed(profiles,s,4,overlay=lower)
         self.assertAlmostEqual(result.travel_seconds,2150.)
         self.assertFalse(any(isinstance(v,Transfer) for v in result.routes[0].steps))
+
+
+class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_coordinator_taxi_walks_on_network_to_fixed_zone(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw,east
+        from test_local_snap_recovery import KEY,xy
+        p=xy(-500);q=xy(-300);r=xy(300);z=xy(500)
+        data=raw([p,q,r,z],[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.driver','zone.target']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6)
+            c.gps_accuracy=[5.,0.]
+            c.set_travel_mode(0,'taxi')
+            self.assertFalse(c.car_only_graph())
+            await c.activate({KEY:record(KEY,data['elements'])})
+            result,checked=await c.run_mixed_solver([p,z])
+            self.assertIsNotNone(result)
+            self.assertEqual(result['multimodal_model'],'walk_access_drive_walk_egress')
+            self.assertAlmostEqual(result['travel_seconds'],460.,delta=.1)
+            self.assertAlmostEqual(result['car_start_walk_seconds'][0],200.,delta=.1)
+            self.assertAlmostEqual(result['car_drive_seconds'][0],60.,delta=.1)
+            self.assertAlmostEqual(result['car_target_walk_seconds'][0],200.,delta=.1)
+            self.assertEqual(result['individual_seconds'][1],0.)
+            self.assertEqual([x['properties']['mode'] for x in result['route_geometry'][0]],['foot','car','foot'])
+            self.assertTrue(result['lower_bound_seconds']<=result['travel_seconds'])
+            c.set_travel_mode(0,'car')
+            self.assertTrue(c.car_only_graph())

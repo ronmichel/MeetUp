@@ -111,3 +111,12 @@ known complete vector costs/closures and optimistic green costs, with unknown
 arcs kept static. The next requests follow the current optimistic witness, not
 an immutable static path. The static model remains separate for conservative
 geographic/rematching bounds.
+
+Coordinator milestone: Taxi now dispatches to the layered runtime on this draft
+branch. Walking and strict Car-only still use the original solvers. Both profile
+graphs are built for Taxi, including taxi-only configurations; results retain the
+existing HA route, duration and traffic metadata contract. Static memoization,
+pinned traffic refinement, snap recovery and frozen sensitivity are wired into the
+maintenance-locked coordinator. A conservative publication gate hides unverified
+traffic estimates; no-car taxi itineraries need no traffic observation. Version
+and release remain unchanged until end-to-end validation and proof review.

@@ -158,7 +158,8 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
                     if domain[2]==100. or not success:
                         return None,{'skip_reason':'no_route'}
                     return actual(**kwargs)
-                with patch.object(mod,'solve_profiles',side_effect=staged), \
+                with patch.object(c,'layered_taxi',return_value=False), \
+                     patch.object(mod,'solve_profiles',side_effect=staged), \
                      patch.object(mod,'walking_start_recovery',return_value=({},True,(frontier,))):
                     result,_=await c.run_mixed_solver([a,walker,target])
                 self.assertEqual([d[2] for d in domains],[100.,500.])

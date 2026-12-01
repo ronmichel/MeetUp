@@ -1193,9 +1193,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 records.update(await self.hass.async_add_executor_job(self.tile_disk.read_many, sorted(missing)))
         return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
 
+    def layered_taxi(self):
+        return any(self.physical_mixed_routing())
+
     def car_only_graph(self):
         modes=self.physical_modes()
-        return 'car' in modes and 'walking' not in modes
+        return 'car' in modes and 'walking' not in modes and not self.layered_taxi()
 
     @staticmethod
     def build_profiles(raw, graph, coverage, previous=None, incremental=False, previous_index=None, previous_coverage=None, *, car_only=False, cancel=None):
@@ -2984,6 +2987,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             _,profiles,index=cached
         if candidates is None:
             candidates=await self.hass.async_add_executor_job(coverage.candidates,points,speeds)
+        if self.layered_taxi():
+            from .multimodal_runtime import run_layered
+            return await run_layered(self,profiles,index,coverage,points,candidates)
         self._fixed_progress={}; self._snap_recovery=None
         clean=not self.map_conflicting()
         previous=self.last_result or {}
@@ -3559,6 +3565,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
     @logged_phase("gps_uncertainty")
     async def uncertainty(self,points,result,accuracy=None):
         accuracy = self.gps_accuracy if accuracy is None else accuracy
+        if result.get('multimodal_model'):
+            from .multimodal_runtime import estimate_layered
+            return await estimate_layered(self,points,result,accuracy)
         if 'car' in self.active_modes():
             speeds=self.routing_speeds(points)
             modes=self.active_modes()
@@ -3936,7 +3945,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data[key] = groups.expand(data[key])
                 if 'car' in self.physical_modes():
                     data['individual_seconds']=groups.expand(data['individual_seconds'])
-                    data['bound_scope'] += '_car_traffic_estimate' if any(self.physical_traffic()) else '_car_static_shared_road_model'
+                    data['bound_scope'] += ('_layered_finite_transfer_model' if result.get('multimodal_model') else
+                                            '_car_traffic_estimate' if any(self.physical_traffic()) else '_car_static_shared_road_model')
                 else:
                     data['individual_seconds'] = [d/(v/3.6) if v else 0. for d,v in zip(data['individual_m'],original_speeds)]
                 data['individual_minutes'] = [round(t/60,2) for t in data['individual_seconds']]

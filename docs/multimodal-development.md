@@ -66,3 +66,12 @@ coincident board/alight without progress is dominated by walking. This is the
 basis for the finite splits plus continuous terminal envelope. The proof still
 needs independent review and coverage for every allowed topology/restriction
 case before this can be advertised as unrestricted continuous optimality.
+
+Frontier-proof counterexample: an unknown parallel way sharing both endpoints
+of a known segment may introduce a new transfer inside that segment. An
+open-node-only bound can then overestimate the first new attachment. The
+conditional layered_attachment_lower adapter also encloses every old segment
+with two open original endpoints and includes a conservative geometric lower
+bound for each taxi source. Its premises (clean additive topology, full-way
+query completeness, sealed snaps, complete frontier, valid relaxed costs) still
+need to be checked by the real coordinator before passing bounds to certification.

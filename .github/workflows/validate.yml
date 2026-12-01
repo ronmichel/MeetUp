@@ -40,7 +40,9 @@ jobs:
         run: python -m pytest -q
       - name: Measure experimental multimodal local solver
         if: github.event_name == 'pull_request' && matrix.python == '3.13'
-        run: python scripts/benchmark_multimodal.py --side 40 --repeat 3
+        run: |
+          python scripts/benchmark_multimodal.py --side 40 --repeat 3
+          python scripts/benchmark_multimodal.py --side 100 --repeat 3
 
   performance:
     name: Compare synthetic walking-to-car switch

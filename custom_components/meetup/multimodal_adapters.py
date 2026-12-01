@@ -213,3 +213,59 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
             targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
                         tuple(competing))
+
+
+def layered_attachment_lower(profiles,result,origins,speed_caps,*,taxi_indices,
+                             free_start_m=None,fixed_target=None,sealed=False,cancel=None):
+    """First-attachment bound including potentially new interior transfers.
+
+    An additive OSM snapshot can introduce a parallel way with the same
+    endpoint IDs, making a formerly walking-only/car-only physical segment
+    a transfer segment. First attachment need not then be at a node.
+    If at least one endpoint was strictly covered, the incident way would
+    already be known under the full-way query premise. Otherwise enclose
+    the ENTIRE old segment and lower-bound every possible interior entry.
+
+    Only applicable when the caller has independently established all
+    assumptions of first_attachment_lower, *including* complete original
+    open-node index and strictly-covered incident-way completeness. The
+    old known arcs/rules and relaxed cost model must remain valid lower
+    bounds as coverage expands. No proof on conflicting or unsealed data.
+    """
+    if not sealed:return None
+    origins=tuple(origins);caps=tuple(speed_caps)
+    free=tuple(0. for _ in origins) if free_start_m is None else tuple(free_start_m)
+    values=list(first_attachment_lower(result,origins,caps,free_start_m=free,
+                                       fixed_target=fixed_target,sealed=True))
+    taxis=frozenset(taxi_indices)
+    if any(type(i) is not int or not 0<=i<len(origins) for i in taxis):
+        raise ValueError('Invalid taxi indices')
+    if not taxis:return tuple(values)
+    from .routing import unit_vector
+    from .graph_bounds import _arc_box,_box_distance
+    opens={(node,p) for node,p,_ in result.boundary if node>=0}
+    vectors=tuple(unit_vector(p) for p in origins)
+    target=unit_vector(fixed_target) if fixed_target is not None else None
+    seen=set()
+    for profile in profiles.values():
+        graph=profile.graph
+        for n,e in enumerate(graph.edges):
+            if n&255==0:check_cancelled(cancel)
+            if e.u<0 or e.v<0:continue
+            u,v=sorted((e.u,e.v))
+            a,b=graph.nodes[u],graph.nodes[v]
+            if (u,a) not in opens or (v,b) not in opens:continue
+            key=(u,v,a,b)
+            if key in seen:continue
+            seen.add(key)
+            box=_arc_box(unit_vector(a),unit_vector(b))
+            air=tuple(max(0.,_box_distance(vector,box)-d) for vector,d in zip(vectors,free))
+            for i in taxis:
+                prefix=air[i]/caps[i]
+                if target is not None:
+                    bound=prefix+_box_distance(target,box)/caps[i]
+                else:
+                    bound=max(prefix,*((caps[i]*prefix+air[j])/(caps[i]+caps[j])
+                                      for j in range(len(origins)) if j!=i))
+                values[i]=min(values[i],bound)
+    return tuple(values)

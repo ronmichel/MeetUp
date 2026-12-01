@@ -373,3 +373,27 @@ class LayeredTests(unittest.TestCase):
             comparison=SplitTopology(profiles,dense).solve(starts,overlay=overlay)
             with self.subTest(case=n):
                 self.assertAlmostEqual(exact.travel_seconds,comparison.travel_seconds,places=6)
+
+
+    def test_new_parallel_way_can_attach_at_old_segment_interior(self):
+        from tile_test.multimodal import LocalResult
+        from tile_test.multimodal_adapters import first_attachment_lower,layered_attachment_lower
+        from tile_test.routing import interpolate
+        w=profile([(1,2,1000,True,True)])
+        # Only the walking segment is known; future coverage might add a
+        # parallel eligible car way. Both original endpoints are open.
+        p=interpolate(w.graph.nodes[1],w.graph.nodes[2],.5)
+        boundary=tuple((node,coord,(100.,100.)) for node,coord in w.graph.nodes.items())
+        r=LocalResult(None,(),0,(100.,100.),boundary)
+        ordinary=first_attachment_lower(r,(p,p),(1.,10.),sealed=True)
+        self.assertGreaterEqual(ordinary[1],100.)
+        self.assertIsNone(layered_attachment_lower({'walking':w},r,(p,p),(1.,10.),taxi_indices=(1,)))
+        corrected=layered_attachment_lower({'walking':w},r,(p,p),(1.,10.),taxi_indices=(1,),sealed=True)
+        self.assertEqual(corrected[0],ordinary[0])
+        self.assertLess(corrected[1],.001)
+        # If either endpoint is strictly covered, an additional coincident
+        # incident way is ruled out by the stated full-way query premise.
+        sealed_end=LocalResult(None,(),0,(100.,100.),boundary[:1])
+        self.assertEqual(layered_attachment_lower({'walking':w},sealed_end,(p,p),(1.,10.),
+                          taxi_indices=(1,),sealed=True),
+                         first_attachment_lower(sealed_end,(p,p),(1.,10.),sealed=True))

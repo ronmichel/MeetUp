@@ -153,7 +153,7 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
             r=await c._refresh_locked()
             self.assertFalse(r.get('zone_arrived',False))
 
-    async def test_radius_edit_and_arrival_during_network_search(self):
+    async def test_arrival_during_network_search(self):
         from threading import Event
         from tile_test.cancellation import check_cancelled
         with tempfile.TemporaryDirectory() as td:
@@ -180,6 +180,31 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r['travel_seconds'],0.)
             self.assertFalse(r.get('gps_snapshot_superseded'))
             c.search_tiles.assert_awaited_once()
+
+    async def test_single_strict_car_and_zone_no_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(40),east(90)])
+            init_modes(c,count=2)
+            c.trackers=['person.a','zone.example']
+            c.settings.update(person_count=2,tracker_1=c.trackers[0],tracker_2=c.trackers[1])
+            c.traffic_modes=[False,False]
+            c.mixed_routing_modes=[False,False]
+            c.hass.states={c.trackers[0]:state(east(40)),c.trackers[1]:state(BASE,zone=True,radius=100)}
+            c.set_travel_mode(0,'car')
+            c.set_traffic(0,True)
+            c.search_tiles=AsyncMock(side_effect=AssertionError('arrival must not search'))
+            c.load_cache=AsyncMock(side_effect=AssertionError('arrival must not load map'))
+            r=await c._refresh_locked()
+            self.assertEqual(r['travel_modes'],['car','stationary'])
+            self.assertEqual(r['traffic_enabled'],[True,False])
+            self.assertTrue(r['zone_arrived'])
+            self.assertEqual(r['individual_seconds'],[0.,0.])
+            self.assertEqual(r['departure_statuses'],['already_together','stationary'])
+            self.assertEqual(r['traffic_status'],'not_required')
+            self.assertEqual(r['optimality_gap_seconds'],0.)
+            self.assertTrue(r['route_available'])
+            c.search_tiles.assert_not_awaited()
+            c.load_cache.assert_not_awaited()
 
     async def test_invalid_zone_radius_does_not_claim_arrival(self):
         with tempfile.TemporaryDirectory() as td:

@@ -462,7 +462,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._gps_traffic_sensitivity=None
         self._traffic_meta={}
         self.reset_search_progress()
-        self.uncertainty_key=self.uncertainty_result=None
+        self.uncertainty_key = None
+        self.uncertainty_result = None
         data={'trackers':self.trackers,**self.speed_metadata(),**self.map_metadata(),**self.gps_metadata(),
               **groups.metadata(),**uncertainty,'status':'co_located','reason':None,
               'zone_arrived':True,'arrival_zone_radius_m':radius,
@@ -481,8 +482,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.last_points=list(points)
         self.last_accuracy=accuracy
         self.last_compute=time.monotonic()
+        was_arrived=bool((self.last_result or {}).get('zone_arrived'))
         self.last_result=data
-        self.detail('ZONE arrival radius_m=%.1f boundary_uncertain=%s; no map or traffic search',radius,uncertain)
+        if not was_arrived:
+            self.log('ZONE arrival radius_m=%.1f boundary_uncertain=%s; no map or traffic search',radius,uncertain)
         return data
 
     def source_positions_unchanged(self,points,baseline):
@@ -2796,7 +2799,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.detail('GPS recheck changed: points=%r accuracy=%r', points, self.gps_accuracy)
                 fixed_changed=any(self.source_is_zone(i) and tuple(a)!=tuple(b)
                                   for i,(a,b) in enumerate(zip(points,original)))
-                if attempt and not fixed_changed and plan_inputs(data) is not None:
+                if attempt and not fixed_changed and not data.get('zone_arrived') and plan_inputs(data) is not None:
                     # A bounded retry is still useful while trackers move.
                     # Preserve its actual baseline, grouping and certificate;
                     # never claim that the latest (unrouted) GPS fix was used.

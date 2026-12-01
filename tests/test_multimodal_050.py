@@ -544,3 +544,16 @@ class LayeredUncertaintyTests(unittest.TestCase):
         self.assertEqual(result['uncertainty_status'],'incomplete_scenarios')
         self.assertIsNone(result['time_uncertainty_seconds'])
         self.assertEqual(result['uncertainty_scenarios'],0)
+
+
+    def test_known_slow_traffic_changes_optimistic_witness(self):
+        from tile_test.traffic.multimodal import lower_model
+        from tile_test.traffic.matching import Observation
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        s=Source('taxi',1.,(at(w,1),),traffic=True)
+        lower=lower_model(c,{(0,True):Observation(3000.,3000.,3000.,'vector')},{})
+        result=fixed(profiles,s,4,overlay=lower)
+        self.assertAlmostEqual(result.travel_seconds,2150.)
+        self.assertFalse(any(isinstance(v,Transfer) for v in result.routes[0].steps))

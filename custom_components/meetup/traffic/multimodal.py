@@ -18,6 +18,7 @@ from .optimization import known_arc
 @dataclass(frozen=True,slots=True)
 class TrafficResult:
     static: object
+    optimistic: object
     nominal: object
     upper: object
     overlay: object
@@ -29,8 +30,8 @@ class TrafficResult:
     # Lower and upper are local to the same frozen transfer model.
     @property
     def gap(self):
-        if not self.upper.routes or not self.static.routes:return None
-        return max(0.,self.upper.travel_seconds-self.static.travel_seconds)
+        if not self.upper.routes or not self.optimistic.routes:return None
+        return max(0.,self.upper.travel_seconds-self.optimistic.travel_seconds)
 
 
 def needed(result,sources,matcher):
@@ -91,6 +92,25 @@ def upper_model(profile,obs,pieces):
     return CostOverlay(profile,times,rates),frozenset(allowed),stops
 
 
+def lower_model(profile,obs,pieces):
+    """Known exact vector rates, optimistic green rates, static elsewhere."""
+    times={};rates={}
+    for key,o in obs.items():
+        base=profile.base_times[key]
+        if o.state in ('vector','vector_fallback','unmonitored') and known_arc(o):
+            rows=pieces.get(key,((0.,1.,o.lo),))
+            # The lower model is on the SAME fixed attachment domain.
+            # Known closures are retained only with a complete observation.
+            if o.closed and key not in pieces:continue
+        elif o.state=='raster_green' and known_arc(o):
+            rows=pieces.get(key,((0.,1.,max(base,o.lo)),))
+        else:continue
+        rows=tuple((l,r,max(base,v)) for l,r,v in rows)
+        total=sum((r-l)*v for l,r,v in rows)
+        if total!=base:times[key]=total;rates[key]=rows
+    return CostOverlay(profile,times,rates)
+
+
 def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,green=False,cancel=None):
     """CPU-only complete iteration on one pinned provider snapshot."""
     check_cancelled(cancel)
@@ -98,20 +118,23 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,green=False,canc
     costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
     nominal_overlay=CostOverlay(profiles['car'],costs,nominal_pieces)
     upper,allowed,stops=upper_model(profiles['car'],obs,pieces)
+    lower=lower_model(profiles['car'],obs,pieces)
     candidates=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
-                                  overlays=(nominal_overlay,upper),stop_ranges=(stops,),cancel=cancel)
+                                  overlays=(nominal_overlay,lower,upper),stop_ranges=(stops,),cancel=cancel)
     topology=SplitTopology(profiles,candidates,cancel=cancel)
     kwargs=dict(target_point=problem.target_point,target_attachments=problem.target_attachments,cancel=cancel)
     static=topology.solve(problem.sources,**kwargs)
     if static.routes and all(not source.traffic or (source.mode!='car' and
             not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
             for source,route in zip(problem.sources,static.routes)):
-        return static,static,static,nominal_overlay,upper,allowed,stops
-    nominal=topology.solve(problem.sources,overlay=nominal_overlay,**kwargs) if costs else static
+        return static,static,static,static,nominal_overlay,upper,allowed,stops
+    optimistic=topology.solve(problem.sources,overlay=lower,**kwargs) if lower.times else static
+    nominal=(optimistic if nominal_overlay.times==lower.times and nominal_overlay.pieces==lower.pieces
+             else topology.solve(problem.sources,overlay=nominal_overlay,**kwargs)) if costs else static
     verified=topology.solve(problem.sources,overlay=upper,allowed_arcs=allowed,stop_ranges=stops,**kwargs)
-    if verified.routes and (not static.routes or verified.travel_seconds+1e-7<static.travel_seconds):
+    if verified.routes and (not optimistic.routes or verified.travel_seconds+1e-7<optimistic.travel_seconds):
         raise ValueError('Inconsistent layered traffic bounds')
-    return static,nominal,verified,nominal_overlay,upper,allowed,stops
+    return static,optimistic,nominal,verified,nominal_overlay,upper,allowed,stops
 
 
 async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_only=False,
@@ -140,11 +163,11 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
         check_cancelled(cancel)
         vector={t:v for (k,t),v in run.snapshot.items() if k=='vector' and strategy!='raster' and relevant(t)}
         raster={t:v for (k,t),v in run.snapshot.items() if k=='raster' and strategy!='vector' and relevant(t)}
-        static,nominal,upper,overlay,upper_overlay,allowed,stops=await execute(partial(
+        static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops=await execute(partial(
             evaluate,problem,profiles,matcher,vector,raster,memo=memo,green=green,cancel=cancel))
-        if upper.routes and static.routes and upper.travel_seconds-static.travel_seconds<=tolerance+1e-8:
+        if upper.routes and optimistic.routes and upper.travel_seconds-optimistic.travel_seconds<=tolerance+1e-8:
             reason='local_within_tolerance';break
-        wanted=await execute(needed,static,problem.sources,matcher)
+        wanted=await execute(needed,optimistic,problem.sources,matcher)
         wanted.update(await execute(needed,nominal,problem.sources,matcher))
         wanted.update(await execute(needed,upper,problem.sources,matcher))
         if not wanted:reason='no_relevant_car_evidence';break
@@ -195,4 +218,4 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
             break
     expiries=tuple(v.expires for v in (*vector.values(),*raster.values()))
     run.used_expiries=expiries
-    return TrafficResult(static,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries)
+    return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries)

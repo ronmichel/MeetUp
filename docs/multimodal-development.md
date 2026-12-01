@@ -105,3 +105,9 @@ at their exact selected network point and at the reoptimized point. Fixed
 anchor scenarios are included, repeated cases deduplicated and work bounded.
 Incomplete coverage, failed recovery or unavailable selected routes yield
 unknown time uncertainty, not a misleading partial range.
+
+Traffic refinement follow-up: the local optimistic model now incorporates
+known complete vector costs/closures and optimistic green costs, with unknown
+arcs kept static. The next requests follow the current optimistic witness, not
+an immutable static path. The static model remains separate for conservative
+geographic/rematching bounds.

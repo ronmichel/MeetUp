@@ -47,3 +47,9 @@ candidates before comparing lower/upper models and skips the upper search when
 the optimum uses no traffic-dependent car legs or transfers. A synthetic grid
 benchmark is separate from Home Assistant and runs in PR validation. The adapter
 still needs the production snap recovery and coverage/traffic orchestration.
+
+Interior split safety: at a virtual car vertex, both the strict start and boarding
+carry a specific original directed arc token. Parallel ways cannot be switched
+mid-segment. A position on the boundary of a closure may use the open adjacent
+child of the same original segment. Stopping support is checked against the
+actual car edge at a synthetic vertex.

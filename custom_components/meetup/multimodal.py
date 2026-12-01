@@ -128,47 +128,67 @@ class _Costs:
         return sum((min(hi, r)-max(lo, l))*rate
                    for l,r,rate in self.pieces(layer,a) if min(hi,r)>max(lo,l))
 
+    def position_edges(self,edge,fraction):
+        p=self.profiles['car']
+        split=getattr(p,'position_edges',None)
+        return ((edge,fraction),) if split is None else split(edge,fraction)
+
     def position_open(self, edge, fraction):
         p=self.profiles['car']
-        return any(open_at(self.pieces(Layer.DRIVE,a),fraction) for a in p.by_edge[edge])
+        return any(open_at(self.pieces(Layer.DRIVE,a),f)
+                   for j,f in self.position_edges(edge,fraction) for a in p.by_edge[j])
 
     def stop(self, edge, fraction):
         p = self.profiles['car']
-        if p.target_edges is not None and edge not in p.target_edges:
-            return False
-        if self.stop_ranges is not None and not any(l<=fraction<=r for l,r in self.stop_ranges.get(edge,())):
-            return False
-        return self.position_open(edge,fraction)
+        for j,f in self.position_edges(edge,fraction):
+            if p.target_edges is not None and j not in p.target_edges:continue
+            if self.stop_ranges is not None and not any(l<=f<=r for l,r in self.stop_ranges.get(j,())):continue
+            if any(open_at(self.pieces(Layer.DRIVE,a),f) for a in p.by_edge[j]):return True
+        return False
 
-    def stop_support(self, node):
+    def stop_supports(self,node):
         if node not in self.support:
-            p = self.profiles['car']
-            support = None
+            p=self.profiles['car']
+            supports=[]
+            seen=set()
+            virtual=node in getattr(p,'virtual',())
             if node in p.stops:
-                # The node must actually touch an open, legal stopping segment.
-                for arcs in (p.adjacency.get(node,()), p.incoming.get(node,())):
+                for arcs in (p.adjacency.get(node,()),p.incoming.get(node,())):
                     for a in arcs:
+                        if a.edge in seen:continue
+                        seen.add(a.edge)
                         e=p.graph.edges[a.edge]
                         f=0. if e.u==node else 1.
                         if self.stop(a.edge,f):
-                            support=(a.edge,f)
-                            break
-                    if support is not None:
-                        break
-            self.support[node]=support
+                            supports.append((a.edge,f))
+                            if not virtual:break
+                    if supports and not virtual:break
+            self.support[node]=tuple(supports)
         return self.support[node]
 
-    def transfer(self, layer, node):
-        if self.source.mode != 'taxi' or layer == Layer.WALK_EGRESS or node < 0:
-            return None
+    def stop_support(self,node,state=None):
+        p=self.profiles['car']
+        compatible=getattr(p,'state_edge_compatible',None)
+        return next((support for support in self.stop_supports(node)
+                     if state is None or compatible is None or compatible(state,support[0])),None)
+
+    def transfers(self,layer,node,state):
+        if self.source.mode!='taxi' or layer==Layer.WALK_EGRESS or node<0:return
         walk,car=self.profiles['walking'],self.profiles['car']
-        if node not in walk.graph.nodes or node not in car.graph.nodes or walk.graph.nodes[node]!=car.graph.nodes[node]:
-            return None
-        support=self.stop_support(node)
-        if support is None:
-            return None
-        after=Layer.DRIVE if layer==Layer.WALK_ACCESS else Layer.WALK_EGRESS
-        return Transfer(layer,after,node,*support,self.source.boarding_seconds if after==Layer.DRIVE else 0.)
+        if node not in walk.graph.nodes or node not in car.graph.nodes or walk.graph.nodes[node]!=car.graph.nodes[node]:return
+        if layer==Layer.DRIVE:
+            support=self.stop_support(node,state[1:])
+            if support is not None:
+                yield Transfer(layer,Layer.WALK_EGRESS,node,*support,0.),walk.state(node)
+            return
+        entry=getattr(car,'entry_states',None)
+        seen=set()
+        for j,f in self.stop_supports(node):
+            states=(car.state(node),) if entry is None else entry(j,f)
+            for st in states:
+                if st not in seen:
+                    seen.add(st)
+                    yield Transfer(layer,Layer.DRIVE,node,j,f,self.source.boarding_seconds),st
 
 
 class _Search:
@@ -233,7 +253,9 @@ class _Search:
             if layer in self.terminal:self.direct[start.edge].append(start)
             if f in (0.,1.):
                 node=e.u if f==0. else e.v
-                self.offer(heap,i,(layer,*p.state(node)),start.seconds,None,None,start)
+                entry=getattr(p,'entry_states',None)
+                states=entry(start.edge,f) if layer==Layer.DRIVE and entry is not None else (p.state(node),)
+                for st in states:self.offer(heap,i,(layer,*st),start.seconds,None,None,start)
             else:
                 for a in p.by_edge[start.edge]:
                     end=1. if a.forward else 0.
@@ -246,7 +268,7 @@ class _Search:
         if self.terminal[0]==Layer.DRIVE:
             if target is not None:car_stop=(target.edge,target.fraction)
             elif tail is not None:car_stop=(tail.edge,tail.end)
-            elif state is not None:car_stop=self.costs.stop_support(state[1])
+            elif state is not None:car_stop=self.costs.stop_support(state[1],state[1:])
         if state is not None:root=self.roots[state]
         while state is not None:
             if len(steps)&255==0:check_cancelled(cancel)
@@ -264,7 +286,9 @@ class _Search:
             layer,node,*_=state
             t=self.settled[state]
             if (node==e.u and f==0.) or (node==e.v and f==1.):
-                self._finish(t+target.seconds,state,None,None,target)
+                compatible=getattr(self.end_profile,'state_edge_compatible',None)
+                if layer!=Layer.DRIVE or compatible is None or compatible(state[1:],target.edge):
+                    self._finish(t+target.seconds,state,None,None,target)
                 return
             arcs=(a for a in self.end_profile.by_edge[target.edge]
                   if a.u==node and self.end_profile.allowed(state[1:],a))
@@ -288,7 +312,7 @@ class _Search:
     def terminal_node(self, state):
         layer,node,*_=state
         if layer not in self.terminal:return False
-        if layer==Layer.DRIVE:return self.costs.stop_support(node) is not None
+        if layer==Layer.DRIVE:return self.costs.stop_support(node,state[1:]) is not None
         return node in self.end_profile.stops
 
     def reached_segments(self,cancel):
@@ -416,10 +440,8 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                         if score is None or candidate<score:
                             score=candidate;best=candidate[0];point=pos
                             chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
-        transition=s.costs.transfer(layer,node)
-        if transition is not None:
-            next_profile=s.costs.profile(transition.after)
-            s.offer(heap,i,(transition.after,*next_profile.state(node)),t+transition.seconds,state,transition,s.roots[state])
+        for transition,next_state in s.costs.transfers(layer,node,state):
+            s.offer(heap,i,(transition.after,*next_state),t+transition.seconds,state,transition,s.roots[state])
         horizon=s.final[0] if fixed and s.final is not None else best
         for a in p.adjacency.get(node,()):
             if not p.allowed(state[1:],a):continue

@@ -62,13 +62,35 @@ def candidate_transfers(profiles,sources,*,target_attachments=None,overlays=(),s
 
 class SplitProfile(Profile):
     """Original turn rules at real nodes; no car arc changes mid-segment."""
-    def __init__(self,original,graph,arcs,stops,targets,rows,virtual,car):
+    def __init__(self,original,graph,arcs,stops,targets,rows,virtual,car,children):
         super().__init__(graph,arcs,stops,original.rules,original.unsupported,
                          targets,original.gps_edges)
         self.original=original
         self.rows=rows
         self.virtual=virtual
         self.car=car
+        self.neighbors={}
+        for parts in children.values():
+            for (a,_,_),(b,_,_) in zip(parts,parts[1:]):
+                self.neighbors[a,1.]=(b,0.)
+                self.neighbors[b,0.]=(a,1.)
+
+    def position_edges(self,edge,fraction):
+        other=self.neighbors.get((edge,fraction))
+        return ((edge,fraction),) if other is None else ((edge,fraction),other)
+
+    def state_edge_compatible(self,state,edge):
+        node,token,_=state
+        if not self.car or node not in self.virtual:return True
+        old=self.rows.get(edge,(edge,0.,1.))[0]
+        return token>0 and (token-1)//2==old
+
+    def entry_states(self,edge,fraction):
+        e=self.graph.edges[edge]
+        node=e.u if fraction==0. else e.v
+        if not self.car or node not in self.virtual:return (self.state(node),)
+        old=self.rows[edge][0]
+        return tuple((node,2*old+int(a.forward)+1,0) for a in self.original.by_edge[old])
 
     def original_arc(self,a):
         j,_,_=self.rows.get(a.edge,(a.edge,0.,1.))
@@ -168,7 +190,7 @@ class SplitTopology:
                 u,v=(e.u,e.v) if a.forward else (e.v,e.u)
                 arcs.append(Arc(j,a.forward,u,v,e.length,a.base_time_s*(hi-lo),a.way,a.road))
         return SplitProfile(p,Graph(nodes,edges),tuple(arcs),frozenset(stops),
-                            None if targets is None else frozenset(targets),rows,virtual,name=='car')
+                            None if targets is None else frozenset(targets),rows,virtual,name=='car',children)
 
     def attachment(self,name,a):
         parts=self.children[name].get(a.edge)

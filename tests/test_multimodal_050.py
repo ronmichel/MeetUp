@@ -285,3 +285,50 @@ class LayeredTests(unittest.TestCase):
         pair=frozen_pair(profiles,(walk,),upper_allowed_arcs=set(),**kwargs)
         self.assertIs(pair.upper,pair.lower)
         self.assertEqual(pair.local_gap,0.)
+
+
+    def test_strict_car_split_start_does_not_change_parallel_way(self):
+        from tile_test.multimodal_split import SplitTopology
+        from tile_test.routing import interpolate
+        w=profile([(1,2,1000,True,True)])
+        # Both arcs have the same endpoints. The strict start belongs to
+        # edge 0, not to the faster parallel edge 1.
+        c=profile([(1,2,1000,True,True),(1,2,100,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        split=SplitTopology(profiles,{(1,2):(.5,)})
+        source=Source('car',1.,(Attachment(0,.5),))
+        r=split.solve((source,),target_point=c.graph.nodes[2],target_attachments=((Attachment(0,1.),),))
+        self.assertAlmostEqual(r.travel_seconds,50.)
+        self.assertEqual([x.edge for x in r.routes[0].steps if isinstance(x,Segment)],[0])
+        # A fixed target inside the other parallel arc is not reachable
+        # by a zero-cost change of road at the virtual split node.
+        target=Attachment(1,.5)
+        r=split.solve((source,),target_point=interpolate(c.graph.nodes[1],c.graph.nodes[2],.5),
+                      target_attachments=((target,),))
+        self.assertAlmostEqual(r.travel_seconds,55.)
+
+    def test_boarding_respects_verified_parallel_edge(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True),(1,2,100,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        split=SplitTopology(profiles,{(1,2):(.5,)})
+        s=Source('taxi',1.,(Attachment(0,.5),),traffic=True)
+        r=split.solve((s,),target_point=w.graph.nodes[2],target_attachments=((at(w,2),),),
+                      stop_ranges={0:((.5,1.),)})
+        self.assertAlmostEqual(r.travel_seconds,50.)
+        self.assertTrue(all(x.edge==0 for x in r.routes[0].steps
+                            if isinstance(x,Segment) and x.layer==Layer.DRIVE))
+
+    def test_start_at_boundary_of_closed_child_uses_open_side(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        split=SplitTopology(profiles,{(1,2):(.5,)})
+        overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf},
+                    {(0,True):((0.,.5,100.),(.5,1.,math.inf)),
+                     (0,False):((0.,.5,100.),(.5,1.,math.inf))})
+        s=Source('car',1.,(Attachment(0,.5),),traffic=True)
+        r=split.solve((s,),target_point=c.graph.nodes[1],target_attachments=((at(c,1),),),overlay=overlay)
+        self.assertAlmostEqual(r.travel_seconds,50.)

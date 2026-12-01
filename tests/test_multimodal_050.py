@@ -476,3 +476,38 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(allowed,frozenset())
         self.assertEqual(stops,{})
         self.assertEqual(dict(overlay.times),{})
+
+
+    async def test_staged_recovery_preserves_strict_car_and_expands_only_after_failure(self):
+        from tile_test.multimodal_recovery import recover
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.)
+        coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        # Fixed target outside normal walking snap domain.
+        target=(coords[3][0]+.0001,coords[3][1])
+        result=recover(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,30.),target_point=target)
+        self.assertTrue(result.feasible)
+        self.assertEqual(result.stage,5)
+        self.assertEqual(result.radii,(5.,30.))
+        # The strict car start stays on the nearest original projection
+        # even though its expanded radius includes a different road.
+        car=recover(graph,coverage,(coords[1],),('car',),(1.,),(5.,5.),(50.,150.),target_point=target)
+        self.assertTrue(car.feasible)
+        self.assertEqual(car.radii[0],5.)
+        self.assertEqual(car.problem.sources[0].starts[0].seconds,0.)
+
+    async def test_recovery_does_not_replace_open_component_or_shift_coordinates(self):
+        from tile_test.multimodal_recovery import recover
+        from types import SimpleNamespace
+        w=profile([(1,2,100,True,True),(3,4,100,True,True)])
+        c=profile([(3,4,100,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        p=w.graph.nodes[1];q=w.graph.nodes[4]
+        coverage=SimpleNamespace(contains=lambda p:False,clearance=lambda p:0.,keys=frozenset())
+        r=recover(profiles,coverage,(p,),('taxi',),(1.,),(5.,5.),(30.,30.),target_point=q)
+        self.assertFalse(r.feasible)
+        self.assertTrue(r.pending)
+        self.assertEqual(r.radii,(5.,5.))

@@ -170,7 +170,8 @@ class LocalProblem:
 
 
 def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic_sources=(),
-                          target_point=None,target_radius=None,alternative_walk=False,cancel=None):
+                          target_point=None,target_radius=None,alternative_walk=False,
+                          strict_starts=None,cancel=None):
     """Use existing obstacle-safe snap helpers, not a new snap heuristic.
 
     Fixed target is external to the mobile sources. Pure Car retains the
@@ -187,15 +188,18 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
         if target_radius is None or not isfinite(target_radius) or target_radius<0:raise ValueError('Invalid target radius')
     sources=[];targets=[];competing=[]
     traffic=frozenset(traffic_sources)
+    strict_starts=strict_starts or {}
     for i,(p,mode,v,radius) in enumerate(zip(points,modes,walking_mps,radii)):
         check_cancelled(cancel)
         if mode not in ('walking','car','taxi'):raise ValueError('Invalid source mode')
         profile=profiles['car' if mode=='car' else 'walking']
         try:
             if mode=='car':
-                found,components=strict_gps_choices(profile,p,radius)
+                found,components=(strict_starts[i] if i in strict_starts else strict_gps_choices(profile,p,radius))
             else:
-                found=choices(profile,p,radius,all_snaps=alternative_walk)
+                alternatives=alternative_walk if isinstance(alternative_walk,bool) else i in alternative_walk
+                found=choices(profile,p,radius,all_snaps=alternatives,
+                              endpoint_edges=profile.by_edge if alternatives else ())
                 components=()
         except ValueError as exc:
             raise SnapError(i,str(exc)) from exc
@@ -206,10 +210,11 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
         if target_point is not None:
             try:
                 found=(car_attachment_choices(profile,target_point,target_radius,target=True)
-                       if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True))
+                       if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True,
+                                                       endpoint_edges=profile.by_edge))
             except ValueError as exc:
-                raise SnapError(i,str(exc)) from exc
-            if not found:raise SnapError(i,'No admissible target projection')
+                raise SnapError(len(points),str(exc)) from exc
+            if not found:raise SnapError(len(points),'No admissible target projection')
             targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
                         tuple(competing))

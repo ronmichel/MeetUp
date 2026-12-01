@@ -91,3 +91,10 @@ Unknown arcs are removed only from the upper model, and upper piecewise rates
 retain closure boundaries. The lower model stays static across rematching.
 The driver supports existing traffic strategies, with a conservative local
 proof and bounded requests; provider and coordinator integration tests remain.
+
+Snap recovery milestone: normal obstacle-safe projections first, then local
+alternatives on sealed nearest walking components, then wider configured GPS
+and fixed-target domains. Strict Car retains a valid normal public snap and
+never charges its GPS correction. Open components and incomplete attachment
+radii remain pending. Recovery is conservative and does not claim that a
+feasible alternative certifies the original nearest-snap policy globally.

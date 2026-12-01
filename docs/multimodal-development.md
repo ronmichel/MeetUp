@@ -34,3 +34,9 @@ ordering. First-attachment prefix labels include DRIVE, even when it is not a
 legal terminal layer; conservative cutoffs are retained when pruning. These
 adapters are not yet wired to actual OSM coverage and TomTom observation
 certificates. No production dispatch or release version change.
+
+Third milestone: finite interior transfer candidates at shared GPS projections
+and frozen traffic/eligibility boundaries. Split views preserve original arc
+identity and turn-state semantics, and translate all route witnesses back to
+original edge fractions. Existing profiles are not mutated. The candidate
+set is still finite; arbitrary continuous transfer optimality is not claimed.

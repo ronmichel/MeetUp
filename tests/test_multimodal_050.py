@@ -186,3 +186,64 @@ class LayeredTests(unittest.TestCase):
         self.assertEqual(first_attachment_lower(result,(p,p),(1.,2.),sealed=True),(10.,20.))
         fixed=LocalResult(None,(),0,(10.,),((1,p,(10.,)),))
         self.assertEqual(first_attachment_lower(fixed,(p,),(1.,),sealed=True,fixed_target=p),(10.,))
+
+
+    def test_interior_transfer_at_gps_projection(self):
+        from tile_test.multimodal_split import SplitTopology,candidate_transfers
+        from tile_test.multimodal_adapters import route_features
+        from tile_test.routing import interpolate
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(2,1,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        s=Source('taxi',1.,(Attachment(0,.25),))
+        target=Attachment(0,.75)
+        point=interpolate(w.graph.nodes[1],w.graph.nodes[2],.75)
+        targets=((target,),)
+        candidates=candidate_transfers(profiles,(s,),target_attachments=targets)
+        self.assertEqual(candidates,{(1,2):(.25,.75)})
+        split=SplitTopology(profiles,candidates)
+        r=split.solve((s,),target_point=point,target_attachments=targets)
+        self.assertAlmostEqual(r.travel_seconds,50.)
+        transfers=[v for v in r.routes[0].steps if isinstance(v,Transfer)]
+        self.assertEqual([(v.car_edge,v.fraction) for v in transfers],[(0,.75),(0,.25)])
+        self.assertEqual(r.routes[0].start,s.starts[0])
+        self.assertEqual(r.routes[0].target,target)
+        self.assertEqual([x['properties']['mode'] for x in route_features(profiles,s,r.routes[0],
+                         interpolate(w.graph.nodes[1],w.graph.nodes[2],.25),point)],['car'])
+
+    def test_split_preserves_original_u_turn_restriction(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True),(2,3,100,True,True),(2,4,100,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,100,True,True),(2,4,100,True,True)],car=True)
+        c.rules={2:[(100,101,'no_left_turn')]}
+        profiles={'walking':w,'car':c}
+        split=SplitTopology(profiles,{(1,2):(.5,),(2,3):(.5,)})
+        source=Source('car',1.,(at(c,1),))
+        r=split.solve((source,),target_point=c.graph.nodes[3],target_attachments=((at(c,3),),))
+        # No direct left turn after a split; the shortest legal detour
+        # turns around on the third street, then approaches from way 102.
+        self.assertAlmostEqual(r.travel_seconds,40.)
+
+    def test_split_traffic_closure_boundary_and_original_witness(self):
+        from tile_test.multimodal_split import SplitTopology,candidate_transfers
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        s=Source('taxi',1.,(at(w,1),),traffic=True)
+        overlay=CostOverlay(c,{(0,True):math.inf},{(0,True):((0.,.6,100.),(.6,1.,math.inf))})
+        cuts=candidate_transfers(profiles,(s,),overlays=(overlay,))
+        self.assertEqual(cuts,{(1,2):(.6,)})
+        split=SplitTopology(profiles,cuts)
+        r=split.solve((s,),target_point=w.graph.nodes[2],target_attachments=((at(w,2),),),overlay=overlay)
+        self.assertAlmostEqual(r.travel_seconds,460.)
+        self.assertEqual([v.fraction for v in r.routes[0].steps if isinstance(v,Transfer)],[0.,.6])
+        car=[v for v in r.routes[0].steps if isinstance(v,Segment) and v.layer==Layer.DRIVE]
+        self.assertEqual([(v.edge,v.start,v.end) for v in car],[(0,0.,.6)])
+
+    def test_no_invented_transfer_at_geometrically_adjacent_edges(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True)])
+        c=profile([(3,4,100,True,True)],car=True)
+        c.graph.nodes[3]=w.graph.nodes[1];c.graph.nodes[4]=w.graph.nodes[2]
+        with self.assertRaises(ValueError):
+            SplitTopology({'walking':w,'car':c},{(1,2):(.5,)})

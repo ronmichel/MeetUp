@@ -53,3 +53,16 @@ carry a specific original directed arc token. Parallel ways cannot be switched
 mid-segment. A position on the boundary of a closure may use the open adjacent
 child of the same original segment. Stopping support is checked against the
 actual car edge at a synthetic vertex.
+
+Continuous terminal alighting: for a mobile meeting, add the DRIVE arrival
+lines on the same eligible shared segment to the terminal pedestrian envelope.
+Their witness ends with an explicit zero-cost alighting at the selected fraction.
+For piecewise constant traversal rates and constant transfer penalties, holding
+the sequence of original directed arcs fixed gives an affine cost in each
+interior boarding/alighting fraction. Its domain is cut by endpoints, source/
+target projections, eligibility and traffic-rate boundaries, and (for mobile
+meetings) the destination fraction. An extreme point attains the minimum;
+coincident board/alight without progress is dominated by walking. This is the
+basis for the finite splits plus continuous terminal envelope. The proof still
+needs independent review and coverage for every allowed topology/restriction
+case before this can be advertised as unrestricted continuous optimality.

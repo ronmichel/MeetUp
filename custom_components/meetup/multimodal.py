@@ -51,7 +51,7 @@ class Segment:
 class Transfer:
     before: Layer
     after: Layer
-    node: int
+    node: int | None
     car_edge: int
     fraction: float
     seconds: float
@@ -192,7 +192,7 @@ class _Costs:
 
 
 class _Search:
-    def __init__(self, profiles, source, overlay, allowed_arcs, stop_ranges, targets):
+    def __init__(self, profiles, source, overlay, allowed_arcs, stop_ranges, targets, continuous_alight):
         if source.mode not in ('walking','car','taxi') or not isfinite(source.walking_mps) or source.walking_mps<=0:
             raise ValueError('Invalid source')
         if not isfinite(source.boarding_seconds) or source.boarding_seconds<0:
@@ -219,6 +219,7 @@ class _Search:
         self.parents={}
         self.roots={}
         self.at_node=defaultdict(list)
+        self.drive_at_node=defaultdict(list) if continuous_alight and source.mode=='taxi' and targets is None else None
         self.arrivals={}
         self.direct=defaultdict(list)
         self.target_nodes=defaultdict(list)
@@ -263,7 +264,7 @@ class _Search:
                     self.offer(heap,i,(layer,*self.arrive_state(p,a)),t,None,_segment(a,layer,f,end),start)
 
     def route(self,state,tail,root,seconds,target=None,*,cancel=None):
-        steps=[] if tail is None else [tail]
+        steps=[] if tail is None else list(reversed(tail)) if isinstance(tail,tuple) else [tail]
         car_stop=None
         if self.terminal[0]==Layer.DRIVE:
             if target is not None:car_stop=(target.edge,target.fraction)
@@ -326,6 +327,13 @@ class _Search:
         for j in self.direct:
             e=p.graph.edges[j]
             keys.add(tuple(sorted((e.u,e.v))))
+        if self.drive_at_node is not None:
+            car=self.costs.profiles['car']
+            for n,node in enumerate(self.drive_at_node):
+                if n&255==0:check_cancelled(cancel)
+                for a in car.adjacency.get(node,()):
+                    key=tuple(sorted((a.u,a.v)))
+                    if key in p.meeting_segments:keys.add(key)
         return keys
 
     def lines(self,key,best):
@@ -341,6 +349,21 @@ class _Search:
                     if t<=best:self._lines(lines,state[0],a,canonical,0. if a.forward else 1.,t,state,None)
                 for root in self.direct.get(j,()):
                     if root.seconds<=best:self._lines(lines,self.initial,a,canonical,root.fraction,root.seconds,None,root)
+        # A taxi may alight exactly at the chosen interior meeting point
+        # on a legal shared segment. No post-alighting walk is then needed.
+        if self.drive_at_node is not None:
+            car=self.costs.profiles['car']
+            u,v=key
+            if (u in car.graph.nodes and v in car.graph.nodes and
+                    car.graph.nodes[u]==p.graph.nodes[u] and car.graph.nodes[v]==p.graph.nodes[v]):
+                for j in car.meeting_segments.get(key,()):
+                    e=car.graph.edges[j]
+                    canonical=e.u==u
+                    for a in car.by_edge[j]:
+                        for state in self.drive_at_node.get(a.u,()):
+                            if not car.allowed(state[1:],a):continue
+                            t=self.settled[state]
+                            if t<=best:self._lines(lines,Layer.DRIVE,a,canonical,0. if a.forward else 1.,t,state,None)
         return lines
 
     def _lines(self,lines,layer,a,canonical,start,t,state,root):
@@ -365,7 +388,8 @@ class _Search:
 
 
 def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
-                overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(), cancel=None):
+                overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(),
+                continuous_alight=False, cancel=None):
     """Synchronized label-setting search on explicit transfer layers.
 
     Moving: exact continuous minimax on shared terminal segments in the
@@ -391,7 +415,7 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                     len(v)!=2 or not 0<=v[0]<=v[1]<=1 for v in rows):
                 raise ValueError('Invalid stopping intervals')
     open_nodes=tuple((n,tuple(p)) for n,p in open_nodes)
-    searches=[_Search(profiles,s,overlay,allowed_arcs,stop_ranges,target_attachments[i] if fixed else None)
+    searches=[_Search(profiles,s,overlay,allowed_arcs,stop_ranges,target_attachments[i] if fixed else None,continuous_alight)
               for i,s in enumerate(sources)]
     heap=[]
     for i,s in enumerate(searches):
@@ -424,6 +448,7 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         s.settled[state]=t
         layer,node,*_=state
         p=s.costs.profile(layer)
+        if layer==Layer.DRIVE and s.drive_at_node is not None:s.drive_at_node[node].append(state)
         if layer in s.terminal:
             s.at_node[node].append(state)
             if fixed:
@@ -462,7 +487,7 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     else:
         # A feasible interior meeting has a reached tail or a direct seed
         # on that segment for every source. Start with the smallest domain.
-        seed=min(searches,key=lambda s:len(s.at_node)+len(s.direct))
+        seed=min(searches,key=lambda s:len(s.at_node)+len(s.direct)+len(s.drive_at_node or ()))
         for n,key in enumerate(sorted(seed.reached_segments(cancel))):
             if n&127==0:check_cancelled(cancel)
             if not all(key in s.end_profile.meeting_segments for s in searches):continue
@@ -481,7 +506,10 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                         b,m,lo,hi,st,root,layer,a,start,canonical=l
                         f=x if canonical else 1.-x
                         if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
-                            options.append((max(0.,b+m*x),k,st,_segment(a,layer,start,f),root))
+                            tail=_segment(a,layer,start,f)
+                            if layer==Layer.DRIVE and s.costs.source.mode=='taxi':
+                                tail=(tail,Transfer(Layer.DRIVE,Layer.WALK_EGRESS,None,a.edge,f,0.))
+                            options.append((max(0.,b+m*x),k,st,tail,root))
                     if not options:break
                     t,_,st,tail,root=min(options,key=lambda o:o[:2])
                     arrivals.append((st,tail,root,t,None))

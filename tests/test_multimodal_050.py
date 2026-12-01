@@ -332,3 +332,44 @@ class LayeredTests(unittest.TestCase):
         s=Source('car',1.,(Attachment(0,.5),),traffic=True)
         r=split.solve((s,),target_point=c.graph.nodes[1],target_attachments=((at(c,1),),),overlay=overlay)
         self.assertAlmostEqual(r.travel_seconds,50.)
+
+
+    def test_taxi_alights_at_continuous_optimal_meeting_fraction(self):
+        from tile_test.multimodal_split import SplitTopology,candidate_transfers
+        from tile_test.multimodal_adapters import route_features
+        from tile_test.routing import interpolate
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        taxi=Source('taxi',1.,(Attachment(0,.1),))
+        walk=Source('walking',1.,(Attachment(0,.9),))
+        sources=(taxi,walk)
+        split=SplitTopology(profiles,candidate_transfers(profiles,sources))
+        result=split.solve(sources)
+        expected=(.9*1000+.1*100)/(1000+100)
+        self.assertAlmostEqual(result.travel_seconds,(expected-.1)*100)
+        transfers=[v for v in result.routes[0].steps if isinstance(v,Transfer)]
+        self.assertAlmostEqual(transfers[-1].fraction,expected)
+        self.assertIsNone(transfers[-1].node)
+        features=route_features(profiles,taxi,result.routes[0],interpolate(w.graph.nodes[1],w.graph.nodes[2],.1),result.point)
+        self.assertEqual([x['properties']['mode'] for x in features],['car'])
+
+    def test_dense_extra_splits_cannot_improve_piecewise_linear_case(self):
+        from tile_test.multimodal_split import SplitTopology,candidate_transfers
+        from tile_test.routing import interpolate
+        rng=random.Random(44)
+        w=profile([(1,2,1000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True),(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        for n in range(24):
+            starts=(Source('taxi',rng.choice((1.,1.5,2.)),(Attachment(0,rng.uniform(.1,.9)),),traffic=True,
+                           boarding_seconds=rng.choice((0.,30.,100.))),
+                    Source('walking',1.,(Attachment(1,rng.uniform(.1,.9)),)))
+            overlay=CostOverlay(c,{(0,True):180.},{(0,True):((0.,.4,300.),(.4,1.,100.))})
+            points=candidate_transfers(profiles,starts,overlays=(overlay,))
+            exact=SplitTopology(profiles,points).solve(starts,overlay=overlay)
+            dense={key:tuple(sorted(set(points.get(key,()))|{i/20 for i in range(1,20)}))
+                   for key in ((1,2),(2,3))}
+            comparison=SplitTopology(profiles,dense).solve(starts,overlay=overlay)
+            with self.subTest(case=n):
+                self.assertAlmostEqual(exact.travel_seconds,comparison.travel_seconds,places=6)

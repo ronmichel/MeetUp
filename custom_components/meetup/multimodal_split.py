@@ -250,7 +250,7 @@ class SplitTopology:
             tuple(self.attachment(name,a) for a in aa) for name,aa in zip(names,target_attachments))
         result=solve_local(self.profiles,mapped,target_attachments=targets,
                            overlay=self.overlay(overlay),allowed_arcs=self.allowed(allowed_arcs),
-                           stop_ranges=self.stops(stop_ranges),cancel=cancel,**kwargs)
+                           stop_ranges=self.stops(stop_ranges),continuous_alight=True,cancel=cancel,**kwargs)
         routes=[]
         for route,name in zip(result.routes,names):
             steps=[]

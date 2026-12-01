@@ -420,3 +420,59 @@ class LayeredTests(unittest.TestCase):
         bad=geographic_proof(profiles,problem,static,coverage,candidates,(10.,10.),(5.,5.),clean=False)
         self.assertFalse(bad.snap_covered)
         self.assertEqual(bad.outside_seconds,0.)
+
+
+class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lazy_refinement_fetches_transfer_support_and_pins_snapshot(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        s=Source('taxi',1.,(at(w,1),),traffic=True)
+        p=LocalProblem((s,),(w.graph.nodes[1],),w.graph.nodes[4],((at(w,4),),),(frozenset(),))
+        tile=(13,4346,2847)
+        # Match only after fetching the vector tile.
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {tile}
+            def observations(self,vector,raster,**kw):
+                obs={(0,d):Observation(200.,200.,200.,'vector') for d in (True,False)} if vector else {}
+                return obs,{}, {},0
+            def cost_overlay(self,obs,pieces):return {},{}
+        matcher=Matcher()
+        from tile_test.tile_grid import xyz
+        tile=xyz(w.graph.nodes[2])
+        calls=[]
+        entry=SimpleNamespace(size_bytes=10,expires=300.)
+        class Client:
+            disabled=False
+            cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):
+                calls.append((kind,tile));return entry,'downloaded'
+        async def execute(fn,*a):return fn(*a)
+        run=Run.start()
+        result=await refine(Client(),{'traffic_strategy':'vector','optimization_tolerance':0.},
+                            run,matcher,execute,p,profiles)
+        self.assertEqual(calls,[('vector',tile)])
+        self.assertIs(run.snapshot['vector',tile],entry)
+        self.assertAlmostEqual(result.upper.travel_seconds,350.)
+        self.assertEqual(result.gap,0.)
+        self.assertEqual(result.reason,'local_within_tolerance')
+        await refine(Client(),{'traffic_strategy':'vector','optimization_tolerance':0.},
+                     run,matcher,execute,p,profiles)
+        self.assertEqual(len(calls),1)
+
+    async def test_unknown_traffic_is_not_a_verified_shortcut(self):
+        from tile_test.traffic.multimodal import upper_model
+        from tile_test.traffic.matching import Observation
+        c=profile([(1,2,1000,True,True)],car=True)
+        overlay,allowed,stops=upper_model(c,{(0,True):Observation(100.,100.,math.inf,'partial_vector')},{})
+        self.assertEqual(allowed,frozenset())
+        self.assertEqual(stops,{})
+        self.assertEqual(dict(overlay.times),{})

@@ -83,3 +83,11 @@ interior incidence on overhanging ways. Strict Car mixed cases deliberately use
 only a global geometric lower bound until main-component stability is proven.
 This is a conditional finite-transfer-model bound, not a proof of arbitrary
 unmodeled transitions or incomplete OSM data.
+
+Traffic milestone: a separate lazy refinement driver uses the existing pinned
+Run/client quota and time budgets and Matcher. It fetches original edges on the
+static, nominal and verified routes, including boarding/alighting support.
+Unknown arcs are removed only from the upper model, and upper piecewise rates
+retain closure boundaries. The lower model stays static across rematching.
+The driver supports existing traffic strategies, with a conservative local
+proof and bounded requests; provider and coordinator integration tests remain.

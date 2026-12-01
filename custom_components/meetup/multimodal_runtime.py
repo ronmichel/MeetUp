@@ -263,14 +263,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # transfer domain. A newly cut graph needs its own conservative proof.
     bound=(static_proof if static is static_with_labels else
            await c.hass.async_add_executor_job(proof,static,selected.travel_seconds))
-    # A local optimistic provider model is stronger than static, but may
-    # change after OSM rematching. Only use it jointly once outside escape
-    # is independently bounded, and keep the result explicitly conditional.
+    # The local provider lower model may be stronger, but unknown OSM
+    # ways can change matching even on a previously loaded arc. Until
+    # matching-domain stability has been proved, do not promote the
+    # frozen local traffic bound into a global rematching-safe bound.
+    # Local proof and geographic sealing are still reported separately.
     lower=bound.lower_seconds
-    if traffic is not None and traffic.optimistic.routes and bound.snap_covered:
-        if inp.anchor is None:
-            lower=max(lower,min(bound.outside_seconds,traffic.optimistic.travel_seconds))
-        # Fixed source-specific bounds are intentionally kept static here.
     if not isfinite(lower) or lower>selected.travel_seconds+1e-7:
         lower=geometric_lower_seconds(inp.points,inp.caps,data)
     lower=min(selected.travel_seconds,lower)
@@ -315,6 +313,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_joint_lower_seconds=lower,
                     traffic_incumbent_seconds=selected.travel_seconds if verified else None,
                     traffic_joint_model_within_tolerance=within,
+                    traffic_model_local_within_tolerance=bool(traffic is not None and traffic.gap is not None
+                                                               and traffic.gap<=tolerance+1e-8) or no_car_traffic,
                     traffic_model_gap_seconds=gap if verified else None,
                     traffic_geographic_sealed=bool(sealed and verified and bound.outside_seconds>=selected.travel_seconds-tolerance),
                     traffic_outside_lower_seconds=bound.outside_seconds)

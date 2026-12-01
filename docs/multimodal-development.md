@@ -134,3 +134,9 @@ The static solver exports all-layer prefix labels for the original open-node
 index. First-new-arc lower bounds strengthen geometric escape bounds, while
 possible new interior transfers still relax them. The proof remains conditional
 on a clean additive OSM snapshot and a complete sealed attachment domain.
+
+Final proof separation: local optimistic traffic bounds are not promoted to
+rematching-safe global bounds without matching-domain stability. Geographic
+sealing can still stop irrelevant tile expansion while local traffic optimality
+is reported independently. Evidence TTL remains relevant when traffic caused
+a walking-only itinerary to replace the faster static taxi route.

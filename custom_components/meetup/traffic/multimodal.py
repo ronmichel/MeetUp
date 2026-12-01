@@ -216,9 +216,11 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
                 continue
             if not terminal:reason='unobserved_or_ambiguous_path'
             break
-    used=needed(upper if upper.routes else nominal,problem.sources,matcher)
-    # All matched evidence can affect the optimistic alternatives, so retain
-    # its TTL unless the optimum uses no traffic-dependent road at all.
+    # Even a purely pedestrian upper route can depend on measured traffic:
+    # congestion may have made the previously faster car alternative slower.
+    # Only an optimal STATIC witness without traffic-dependent legs makes
+    # every observation irrelevant to the local objective.
+    used=needed(static,problem.sources,matcher)
     expiries=tuple(v.expires for v in (*vector.values(),*raster.values())) if used else ()
     run.used_expiries=expiries
     return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries)

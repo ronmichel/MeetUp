@@ -651,3 +651,42 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result['within_tolerance'])
             self.assertAlmostEqual(result['travel_seconds'],30.,delta=.1)
             self.assertEqual(result['car_start_snap_correction_seconds'][1],0.)
+
+
+    async def test_walk_only_traffic_result_retains_evidence_ttl_after_congestion(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        from tile_test.tile_grid import xyz
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        car=profile([(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':car}
+        source=Source('taxi',1.,(at(w,1),),traffic=True)
+        problem=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[4],
+                             ((at(w,4),),),(frozenset(),))
+        tile=xyz(w.graph.nodes[2])
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {tile}
+            def observations(self,vector,raster,**kw):
+                obs={(0,d):Observation(3000.,3000.,3000.,'vector') for d in (True,False)} if vector else {}
+                return obs,{}, {},0
+            def cost_overlay(self,obs,pieces):return {k:o.estimate for k,o in obs.items()},{}
+        entry=SimpleNamespace(size_bytes=10,expires=300.)
+        class Client:
+            disabled=False
+            cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):return entry,'downloaded'
+        async def execute(fn,*a):return fn(*a)
+        run=Run.start()
+        result=await refine(Client(),{'traffic_strategy':'vector','optimization_tolerance':0.},
+                            run,Matcher(),execute,problem,profiles)
+        self.assertAlmostEqual(result.static.travel_seconds,350.)
+        self.assertAlmostEqual(result.upper.travel_seconds,2150.)
+        self.assertFalse(any(isinstance(v,Transfer) for v in result.upper.routes[0].steps))
+        self.assertEqual(result.gap,0.)
+        self.assertEqual(result.used_expiries,(300.,))

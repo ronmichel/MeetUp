@@ -1,4 +1,6 @@
-# Multimodal taxi development — local solver milestone
+# Multimodal taxi development — milestone history
+
+**Current status (v0.5.0):** The layered Taxi runtime is wired into the coordinator and is intended for controlled field testing. The sections below record historical milestones in chronological order; early statements that dispatch is disabled refer only to those earlier snapshots. Global rematching and continuous-transfer certification remain conditional, not unrestricted guarantees.
 
 This draft deliberately does not enable the new model in Home Assistant.
 

@@ -415,6 +415,76 @@ class MeetingCoordinator(DataUpdateCoordinator):
         trackers=getattr(self,'trackers',())
         return index<len(trackers) and is_zone_source(trackers[index])
 
+    def zone_arrival(self, points, speeds):
+        """A single selected HA zone is reached when every mobile fix is inside it.
+
+        Outside the geofence the established exact-centre routing model remains
+        unchanged. Do not equate unrelated stationary people or distinct zones
+        with an arrival, and never use a zone occupancy counter as evidence.
+        """
+        zones=[i for i in range(len(points)) if self.source_is_zone(i)]
+        if len(zones)!=1 or len(points)!=len(speeds):
+            return None
+        anchor=zones[0]
+        if speeds[anchor]!=0 or any(v<=0 for i,v in enumerate(speeds) if i!=anchor):
+            return None
+        try:
+            state=self.hass.states.get(self.trackers[anchor])
+            centre,_=self.read_position(state)
+            raw=state.attributes.get('radius')
+            if isinstance(raw,bool): return None
+            radius=float(raw)
+            if centre!=tuple(points[anchor]) or not isfinite(radius) or radius<=0:
+                return None
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            return None
+        if all(distance(p,centre)<=radius for i,p in enumerate(points) if i!=anchor):
+            return anchor,radius
+        return None
+
+    def zone_arrival_result(self, points, arrival):
+        """Zero remaining trip, independent of graph, traffic and cache age."""
+        anchor,radius=arrival
+        centre=tuple(points[anchor])
+        accuracy=list(self.gps_accuracy)
+        n=len(points)
+        diameter=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
+        groups=Groups((centre,),(0.,),(tuple(range(n)),),diameter)
+        uncertain=any(a is None or distance(p,centre)+a>radius
+                      for i,(p,a) in enumerate(zip(points,accuracy)) if i!=anchor)
+        uncertainty=empty_estimate(accuracy,fixed=True)
+        uncertainty.update(uncertainty_method='zone_membership',meeting_accuracy_m=0,
+                           uncertainty_status='unknown' if uncertain else 'estimated')
+        if not uncertain:
+            uncertainty.update(time_uncertainty_seconds=0,optimal_time_uncertainty_seconds=0,
+                               sampled_earliest_seconds=0.,sampled_latest_seconds=0.)
+        self._traffic_expiry=None
+        self._gps_traffic_sensitivity=None
+        self._traffic_meta={}
+        self.reset_search_progress()
+        self.uncertainty_key=self.uncertainty_result=None
+        data={'trackers':self.trackers,**self.speed_metadata(),**self.map_metadata(),**self.gps_metadata(),
+              **groups.metadata(),**uncertainty,'status':'co_located','reason':None,
+              'zone_arrived':True,'arrival_zone_radius_m':radius,
+              'zone_arrival_boundary_uncertain':uncertain,
+              'fixed_target':True,'effective_speeds_kmh':[0.],'stationary_persons':[anchor+1],
+              'latitude':centre[0],'longitude':centre[1],
+              'travel_seconds':0.,'minutes':0.,'distance_m':0.,
+              'individual_seconds':[0.]*n,'individual_minutes':[0.]*n,'individual_m':[0.]*n,
+              'route_geometry':[[] for _ in points],'snap_m':[None]*n,
+              'boundary_checked':False,'snap_covered':False,'within_tolerance':None,
+              'held_previous_point':False,'lower_bound_seconds':0.,'upper_bound_seconds':0.,
+              'optimality_gap_seconds':0.,'bound_scope':'zone_membership',
+              'snap_connector_model':'not_required_zone_arrival','osm_data_status':'not_required',
+              'search_pending':False,'search_exhausted':False,'search_strategy':'not_required',
+              'traffic_status':'not_required' if any(self.physical_traffic()) else 'disabled'}
+        self.last_points=list(points)
+        self.last_accuracy=accuracy
+        self.last_compute=time.monotonic()
+        self.last_result=data
+        self.detail('ZONE arrival radius_m=%.1f boundary_uncertain=%s; no map or traffic search',radius,uncertain)
+        return data
+
     def source_positions_unchanged(self,points,baseline):
         return (len(points)==len(baseline) and all(
             tuple(a)==tuple(b) if self.source_is_zone(i) else distance(a,b)<=self.settings['movement']
@@ -473,7 +543,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return (state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE),
                     attrs.get('latitude'), attrs.get('longitude'),
                     accuracy_value(attrs.get('gps_accuracy')),
-                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'))
+                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'),
+                    attrs.get('radius') if is_zone_source(event.data['entity_id']) else None)
 
         before, after = signature(old), signature(new)
         if old is not None and new is not None and old.attributes.get('friendly_name')!=new.attributes.get('friendly_name'):
@@ -482,6 +553,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
         waiting = (getattr(self, 'data', None) or {}).get('status') == 'waiting_for_gps'
         if before == after and not waiting:
             return
+        # Interrupt a long running network search as soon as the current
+        # valid fixes are all in the selected destination zone. The worker
+        # only sees a thread-safe cancellation event, not HA state objects.
+        cancel=getattr(self,'_search_cancel',None)
+        if cancel is not None and not cancel.is_set() and getattr(self,'_routing_context',None) is not None:
+            try:
+                states=[new if entity==event.data['entity_id'] else self.hass.states.get(entity)
+                        for entity in self.trackers]
+                current=[self.read_source(entity,state)[0] for entity,state in zip(self.trackers,states)]
+                if self.zone_arrival(current,self.model_speeds()) and self.gps_ready(event):
+                    self._zone_arrival_interrupt=True
+                    cancel.set()
+                    self.log('ZONE entered during network search; cancelling obsolete calculation')
+            except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                pass
         previous = self.last_result or {}
         stable = previous.get('calculation_mode') == 'co_located' or (
             (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('traffic_geographic_sealed') or previous.get('search_exhausted')) and not previous.get('search_pending'))
@@ -497,8 +583,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 samples = [self.read_source(entity,state) for entity,state in zip(self.trackers,states)]
                 points, accuracies = map(list, zip(*samples))
                 speeds = self.model_speeds()
+                arrival=self.zone_arrival(points,speeds)
                 _, groups = self.make_groups(points, accuracies, speeds)
-                if (groups is not None and groups.members == self.previous_groups()
+                if (bool(arrival)==bool(previous.get('zone_arrived'))
+                        and (arrival is None or arrival[1]==previous.get('arrival_zone_radius_m'))
+                        and before[-1]==after[-1]
+                        and groups is not None and groups.members == self.previous_groups()
                         and previous.get('speeds_kmh') == list(speeds)
                         and accuracies == self.last_accuracy
                         and self.source_positions_unchanged(points,self.last_points)):
@@ -1476,6 +1566,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._search_tile_memo=None
 
     def require_current_mode(self):
+        if getattr(self,'_zone_arrival_interrupt',False):
+            raise SearchSuperseded('Destination zone reached; recalculating arrival')
         generation=getattr(self,'_mode_generation_snapshot',None)
         if generation is not None and generation!=getattr(self,'_mode_generation',0):
             raise FetchDeferred('Travel mode changed; recalculating')
@@ -1801,9 +1893,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     map_downloaded=map_downloaded or bool(added)
                     if added: local_batches+=1;local_tiles_added+=added
             await self.activate(records)
+            self.require_current_mode()
             evaluations+=1
             coverage = self.coverage()
             candidates = await self.hass.async_add_executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self.hass.async_add_executor_job(coverage.candidates, points, self.routing_speeds(points))
+            self.require_current_mode()
             result, checked = None, False
             eligible = []
             self.boundary_details = None
@@ -2566,6 +2660,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def snapshot_changed(self, data, points, accuracy):
         original, original_accuracy = self._refresh_input
+        arrival=self.zone_arrival(points,self.model_speeds())
+        if bool(arrival)!=bool(data.get('zone_arrived')) or (arrival and arrival[1]!=data.get('arrival_zone_radius_m')):
+            return True
         if (len(points) != len(original) or tuple(accuracy) != original_accuracy):
             return True
         if tuple(points) == original:
@@ -2594,6 +2691,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _calculate_checked(self):
         """Revalidate GPS after awaited work; at most one cache-only retry."""
         self._uncertainty_elapsed = 0.
+        self._zone_arrival_interrupt=False
         published_previous = self.last_result
         try:
             for attempt in range(2):
@@ -2602,9 +2700,34 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._recheck_cache_only = bool(attempt)
                 try:
                     data = await self._calculate()
+                    if self._zone_arrival_interrupt:
+                        raise SearchSuperseded('Destination zone reached')
                 except SearchSuperseded:
                     self.restore_http_notices()
-                    return self.pending_mode_data()
+                    generation=getattr(self,'_mode_generation_snapshot',None)
+                    if (not self._zone_arrival_interrupt or getattr(self,'_sources_stopped',False)
+                            or (generation is not None and generation!=getattr(self,'_mode_generation',0))):
+                        return self.pending_mode_data()
+                    self._zone_arrival_interrupt=False
+                    try:
+                        self._quiet_gps_read=True
+                        points=self.positions()
+                    except ValueError as exc:
+                        return {**self.invalidate_snapshot('waiting_for_gps',str(exc)),
+                                **self.gps_readiness(),'position_quality':'unknown'}
+                    finally:
+                        self._quiet_gps_read=False
+                    arrival=self.zone_arrival(points,self.model_speeds())
+                    if arrival:
+                        data=self.zone_arrival_result(points,arrival)
+                        return {**data,'position_quality':position_quality(self.gps_accuracy),'gps_snapshot_superseded':False}
+                    # The source left the zone again before cancellation
+                    # completed. Retry once, preserving the existing mode lease.
+                    cancel=getattr(self,'_search_cancel',None)
+                    if cancel is not None: cancel.clear()
+                    self.last_result=published_previous
+                    self.last_points=self.last_accuracy=None
+                    continue
                 generation=getattr(self,'_mode_generation_snapshot',None)
                 if generation is not None and generation!=getattr(self,'_mode_generation',0):
                     self.restore_http_notices()
@@ -2625,6 +2748,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             **self.gps_readiness(), 'position_quality': 'unknown'}
                 finally:
                     self._quiet_gps_read = False
+                arrival=self.zone_arrival(points,self.model_speeds())
+                if arrival:
+                    # Arrival takes precedence over a stale network result
+                    # even when the movement is below the jitter threshold.
+                    if not data.get('zone_arrived'): self.restore_http_notices()
+                    data=self.zone_arrival_result(points,arrival)
+                    return {**data,'position_quality':position_quality(self.gps_accuracy),'gps_snapshot_superseded':False}
                 # For a large graph or an alternate snap the sensitivity
                 # calculation is intentionally unavailable. An accuracy-only
                 # update with unchanged grouping does not change nominal
@@ -2685,6 +2815,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     'position_quality': 'unknown'}
         finally:
             self._refresh_input = None
+            self._zone_arrival_interrupt=False
             self._consumed_http_notices=None
             self._recheck_cache_only = False
             self._uncertainty_elapsed = 0.
@@ -3219,7 +3350,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and witness[2] is client and witness[3]==witness_key
                         and (previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')) and previous.get('traffic_model_complete')) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')),previous_witness=prior_items)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:not getattr(self,'_zone_arrival_interrupt',False) and self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')),previous_witness=prior_items)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
@@ -3707,6 +3838,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         original_speeds = self.model_speeds()
         if len(original_points) != len(original_speeds) or len(self.gps_accuracy) != len(original_points):
             raise ValueError('Physical source count mismatch')
+        arrival=self.zone_arrival(original_points,original_speeds)
+        if arrival:
+            return self.zone_arrival_result(original_points,arrival)
         proximity, groups = self.make_groups(original_points,self.gps_accuracy,original_speeds)
         if groups is None:
             self.reset_search_progress()
@@ -3738,7 +3872,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.detail('PROXIMITY mode=%s physical_groups=%r max_pair_m=%.3f effective_accuracy=%r',
                  groups.mode, group_meta['routing_groups'], groups.diameter_m, groups.accuracy)
         movement = [distance(a, b) for a, b in zip(original_points, self.last_points)] if self.last_points is not None else None
-        unchanged = movement is not None and self.source_positions_unchanged(original_points,self.last_points)
+        unchanged = movement is not None and self.source_positions_unchanged(original_points,self.last_points) and not (self.last_result or {}).get('zone_arrived')
         accuracy_changed = self.gps_accuracy != self.last_accuracy
         same_groups = groups.members == self.previous_groups()
         same_speeds = ((self.last_result or {}).get('speeds_kmh') == list(original_speeds) and

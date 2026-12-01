@@ -58,6 +58,17 @@ Taxi now optimizes a pedestrian-network access leg, a directed car leg and a ped
 
 The following older snap-recovery section describes the pre-0.5.0 Taxi model and remains relevant to legacy strict Car behavior where applicable.
 
+## Arrival at a selected Home Assistant zone
+
+For a single selected zone and mobile participants, all reported GPS positions
+inside the configured zone radius mean the trip has ended. Remaining time
+and distance are zero, no map or traffic search is needed, and an obsolete
+in-flight search is cancelled cooperatively. GPS uncertainty overlapping the
+boundary is reported separately. Outside the zone, routing still targets its
+exact configured centre; this change does not claim optimal routing to the
+entire geofence boundary. Multiple stationary targets retain their existing
+compatibility rules.
+
 ## Time-optimized car snap recovery (0.3.32)
 
 The per-source **Taxi** mode enables the former mixed-routing behavior. In Taxi mode, car routes minimize walking access time plus directed driving and fixed-target walking egress time. In Car mode, the closest eligible public road projection in the largest connected public car-road component of the loaded graph is used, independently of destination, traffic and travel time. Private driveways and parking aisles are not GPS start candidates. The GPS correction contributes neither time nor route distance; the offset remains diagnostic and GPS sensitivity re-snaps perturbed positions. For a strict GPS driver with traffic enabled, sensitivity uses the pinned nominal matched costs without further API calls (or a labeled static delta if no overlay is available). Only the GPS-time difference from the nominal center is applied to the published ETA. If no eligible road is found in the normal radius, the configured GPS recovery cap may extend the search even if the reported accuracy is smaller. Competing open components prevent certification until resolved. This is a loaded-OSM network model, not a guarantee about unmapped private roads or the true road occupied by the driver. Target attachment remains independent of the Car/Taxi selection. For a fixed zone, every applicable profile compares legal target attachments; walking-only groups use one reverse search seeded with all eligible target connectors. Mixed mobile meetings still use shared eligible roads, not arbitrary pedestrian-only meeting points. Walking connectors are modeled using the driver's

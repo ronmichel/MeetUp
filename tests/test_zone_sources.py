@@ -19,11 +19,11 @@ from tile_test.uncertainty import offset_point
 
 NOW=datetime.now(timezone.utc)
 
-def state(point, *, zone=False, stale=False, status=None):
+def state(point, *, zone=False, stale=False, status=None, radius=25, accuracy=5):
     return types.SimpleNamespace(
         state=status if status is not None else ('0' if zone else 'home'),
         attributes={'latitude':point[0],'longitude':point[1],
-                    **({'radius':1000} if zone else {'gps_accuracy':5})},
+                    **({'radius':radius} if zone else {'gps_accuracy':accuracy})},
         last_updated=NOW-timedelta(days=30 if stale else 0))
 
 class ZoneConfiguration(unittest.IsolatedAsyncioTestCase):
@@ -105,6 +105,88 @@ class ZoneRuntime(unittest.IsolatedAsyncioTestCase):
             r=await c._refresh_locked()
             self.assertEqual((r['latitude'],r['longitude']),moved)
             self.assertEqual(len(c.calls),1)
+
+    async def test_zone_arrival_short_circuits_all_network_and_traffic_work(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(40),east(90)])
+            c.set_travel_mode(1,'car')
+            c.set_traffic(1,True)
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,radius=100)
+            c.search_tiles=AsyncMock(side_effect=AssertionError('arrival must not search'))
+            c.load_cache=AsyncMock(side_effect=AssertionError('arrival must not load map'))
+            c.check_pbf_version=AsyncMock(side_effect=AssertionError('arrival must not check PBF'))
+            for _ in range(2):
+                r=await c._refresh_locked()
+                self.assertEqual(r['status'],'co_located')
+                self.assertTrue(r['zone_arrived'])
+                self.assertTrue(r['route_available'])
+                self.assertEqual(r['travel_seconds'],0.)
+                self.assertEqual(r['individual_seconds'],[0.,0.,0.])
+                self.assertEqual(r['individual_m'],[0.,0.,0.])
+                self.assertEqual(r['route_geometry'],[[],[],[]])
+                self.assertEqual(r['departure_statuses'],['stationary','already_together','already_together'])
+                self.assertEqual(r['traffic_status'],'not_required')
+                self.assertEqual(r['osm_data_status'],'not_required')
+                self.assertFalse(r['search_pending'])
+                self.assertNotIn('meeting_timestamp',r)
+            c.search_tiles.assert_not_awaited()
+            c.load_cache.assert_not_awaited()
+            c.check_pbf_version.assert_not_awaited()
+
+    async def test_zone_boundary_crossing_below_movement_threshold(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(40),east(99)])
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,radius=100)
+            r=await c._refresh_locked()
+            self.assertTrue(r['zone_arrived'])
+            self.assertTrue(r['zone_arrival_boundary_uncertain'])
+            self.assertIsNone(r['time_uncertainty_seconds'])
+            c.hass.states[c.trackers[2]]=state(east(101))
+            r=await c._refresh_locked()
+            self.assertFalse(r.get('zone_arrived',False))
+            self.assertGreater(r['travel_seconds'],0.)
+            c.hass.states[c.trackers[2]]=state(east(99))
+            r=await c._refresh_locked()
+            self.assertTrue(r['zone_arrived'])
+            self.assertEqual(r['travel_seconds'],0.)
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,radius=98)
+            r=await c._refresh_locked()
+            self.assertFalse(r.get('zone_arrived',False))
+
+    async def test_radius_edit_and_arrival_during_network_search(self):
+        from threading import Event
+        from tile_test.cancellation import check_cancelled
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(40),east(101)])
+            c.hass.states[c.trackers[0]]=state(BASE,zone=True,radius=100)
+            c._search_cancel=Event()
+            c._mode_generation_snapshot=c._mode_generation
+            c.async_request_refresh=AsyncMock()
+            tasks=[]
+            def schedule(hass,coro,name):
+                task=asyncio.create_task(coro);tasks.append(task);return task
+            c.config_entry.async_create_background_task=schedule
+            async def obsolete(*args,**kwargs):
+                key=c.trackers[2];old=c.hass.states[key];new=state(east(99))
+                c.hass.states[key]=new
+                c._changed(types.SimpleNamespace(data={'entity_id':key,'old_state':old,'new_state':new}))
+                self.assertTrue(c._search_cancel.is_set())
+                check_cancelled(c.search_cancel_probe())
+                self.fail('obsolete network calculation continued')
+            c.search_tiles=AsyncMock(side_effect=obsolete)
+            r=await c._refresh_locked()
+            await asyncio.gather(*tasks)
+            self.assertTrue(r['zone_arrived'])
+            self.assertEqual(r['travel_seconds'],0.)
+            self.assertFalse(r.get('gps_snapshot_superseded'))
+            c.search_tiles.assert_awaited_once()
+
+    async def test_invalid_zone_radius_does_not_claim_arrival(self):
+        with tempfile.TemporaryDirectory() as td:
+            c=self.make(td,[BASE,east(40),east(90)])
+            for radius in (None,False,-1,float('nan'),float('inf')):
+                c.hass.states[c.trackers[0]]=state(BASE,zone=True,radius=radius)
+                self.assertIsNone(c.zone_arrival(c.positions(),c.model_speeds()))
 
     async def test_invalid_zone_and_stale_mobile(self):
         with tempfile.TemporaryDirectory() as td:

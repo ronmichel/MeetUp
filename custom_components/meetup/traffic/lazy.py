@@ -81,7 +81,8 @@ async def prefetch_witness(client,settings,run,items,allow_network):
     if not items or not allow_network() or client.disabled or run.remaining<=0.:
         return 0,0.
     now=client.clock()
-    window=min(30.,max(0.,float(settings.get('traffic_ttl',300))*.25))
+    ttl=min(float(settings.get('traffic_ttl',300)),float(getattr(client,'lifetimes',{}).get('vector',settings.get('traffic_ttl',300))))
+    window=min(20.,max(0.,ttl*.35))
     cutoff=now+window
     missing=[k for k in items if k not in run.snapshot]
     # Only coalesce when something actually expired/disappeared. Do not
@@ -210,7 +211,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     async def prove():
         nonlocal incumbent,optimistic,optimistic_bounds,relaxed,local_gap,proof_pending,proof_s
         started=time.monotonic()
-        if obs and result is not None:
+        if obs:
             incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,solve_kwargs,profile,obs,costs,pieces,sources,result,bounds,
                 (initial,initial_bounds,tolerance) if not raster_tiles else None)
             if (incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
@@ -231,6 +232,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     while True:
         check_cancelled(cancel)
         gate_preapproved=False
+        gate_rejected=False
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
@@ -272,7 +274,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # with a known previous route, request missing nominal-path
             # tiles first. Never skip the final proof for the pinned data.
             defer=False
-            if (prefer_missing_nominal and vector_tiles and not raster_tiles and obs and result is not None
+            if (vector_tiles and not raster_tiles and obs and result is not None
                     and not any(o.estimate==inf for o in obs.values()) and not cache_only
                     and allow_network() and not client.disabled and run.requests<run.max_requests
                     and run.iterations<run.max_iterations and run.remaining>0.):
@@ -284,6 +286,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if defer and before_fetch is not None:
                     defer=await before_fetch(result,bounds,obs,raster_tiles)
                     gate_preapproved=defer
+                    gate_rejected=not defer
             if defer:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
                 proof_pending=True;proof_deferred+=1
@@ -297,14 +300,16 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 _DETAIL.debug("TRAFFIC solve elapsed=%.3fs costs=%d",elapsed,len(costs))
         # A pinned tile stays valid for this search, irrespective of wall-clock TTL.
         # The shared HTTP cache still purges it; the next Run cannot pin it.
-        if result is None:
+        if result is None and incumbent is None and optimistic is None:
             blocked='traffic_no_route';break
         if local_gap is not None and local_gap<=tolerance+1e-8:
             _DETAIL.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
             break
+        if gate_rejected:
+            blocked='osm_first';break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
-        query_result=optimistic if incumbent is not None and optimistic is not None else result
+        query_result=optimistic if optimistic is not None and (incumbent is not None or result is None) else result or incumbent
         tiles,keys=await execute(needed,profile,matcher,query_result,sources,obs)
         used_tiles=tiles
         needed_for_failure=set(tiles)
@@ -517,7 +522,10 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             local_lower=result['travel_seconds']
         else: local_lower=None
     else:
-        path_counts={};complete=conditional=path_complete=False;local_lower=None;closure=False
+        path_counts={};complete=conditional=path_complete=False
+        local_lower=optimistic['travel_seconds'] if optimistic is not None else None
+        closure=any(o.estimate==inf for o in obs.values())
+        if blocked is None: blocked='traffic_no_route'
     if conditional and blocked!='osm_first':
         blocked=None
         if not raster_tiles:
@@ -531,11 +539,18 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                       if status in ('auth_disabled','http_401','http_403','ledger_error')
                       or tile in (needed_for_failure|used_tiles)),None)
         blocked=failure or ('optimality_unproven' if path_complete else 'unobserved_or_ambiguous_path')
+    if result and not run.witness_items:
+        # Partial routes are useful refresh hints, not certificates. Retain
+        # only vector evidence on the actual chosen path.
+        run.witness_items=tuple(('vector',t) for t in sorted(used_tiles&set(vector_tiles)))
     green_used=bool(result and path_counts.get('raster_green'))
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_reverse_disconnected=bool(bounds.get('traffic_reverse_disconnected')),
+              traffic_reverse_checked_nodes=bounds.get('traffic_reverse_checked_nodes'),
               traffic_path_states=path_counts,traffic_path_model_complete=path_complete,traffic_match_counts=counts,traffic_features=features,
+              traffic_vector_tiles_matched=len(vector_tiles),traffic_raster_tiles_matched=len(raster_tiles),
               traffic_vector_tiles_used=len(used_tiles&set(vector_tiles)),traffic_raster_tiles_used=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and (obs[j,f].state.startswith('raster') or obs[j,f].raster_halo) for t in matcher.edge_tiles(j)&set(raster_tiles)}),
               traffic_vector_monthly_used=client.used.get('vector',0),traffic_raster_monthly_used=client.used.get('raster',0),
               traffic_reason=blocked,traffic_pending=blocked in ('refresh_limit','osm_first'),traffic_snapshot_expired=False,traffic_expired_tiles=0,

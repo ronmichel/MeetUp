@@ -91,8 +91,12 @@ class ShortSwitch(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result['within_tolerance'])
             self.assertIn(neighbor,c.coverage().keys)
             self.assertEqual(c.calls,[])
-            expected=solve_zone(from_osm(full),[a,b],[5/3.6,0.],100,100)
+            expected=solve_zone(from_osm(full),[a,b],[5/3.6,0.],100,100,prefer_nearest_target=True)
             self.assertAlmostEqual(result['travel_seconds'],expected['travel_seconds'],places=6)
+            # Both positions lie ON the walking network: no straight-line
+            # shortcut is permitted in lieu of the actual boundary detour.
+            from tile_test.routing import distance
+            self.assertAlmostEqual(result['travel_seconds'],sum(distance(x,y) for x,y in ((a,outside_a),(outside_a,outside_b),(outside_b,b)))/(5/3.6),places=6)
 
     async def test_car_and_taxi_keep_distinct_certified_snapshots_and_windows(self):
         points=[xy(0),xy(300)]

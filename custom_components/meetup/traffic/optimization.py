@@ -12,7 +12,7 @@ import logging,time
 from ..logutil import DetailLogger
 _LOG=DetailLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices
 from ..routing import SnapError, radius_snaps
 
 
@@ -110,7 +110,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 upper_pieces[k]=tuple((lo,hi,base/.75 if any(l<=(lo+hi)/2<=h for l,h in o.raster_fill)
                     else next(rate for l,h,rate in v if l<=(lo+hi)/2<=h)) for lo,hi in zip(cuts,cuts[1:]))
             upper_started=time.monotonic()
-            upper_args={**base_args,'index':None}
+            upper_args={**base_args,'index':None,'reverse_potential_index':args.get('index')}
             if optimized:
                 radii=args.get('snap_radii') or (args['max_snap'],)*len(args['points'])
                 anchor=args['modes'].index('stationary') if 'stationary' in args['modes'] else None
@@ -121,7 +121,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
                         mixed=(args.get('car_start_walk') or (True,)*len(args['points']))[i]
                         if target or mixed:
-                            options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
+                            if target:
+                                options=target_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)),zone_walking_graph=args.get('zone_walking_graph'),zone_approach_cache=args.get('zone_approach_cache'),cancel=args.get('cancel'))
+                            else:
+                                options=car_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
                             options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
                         upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
@@ -145,9 +148,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 and initial['travel_seconds']-1e-8<=upper['travel_seconds']<=initial['travel_seconds']+tolerance):
             _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=0 total_s=%.3f static_shortcut=True',upper_seconds,time.monotonic()-proof_started)
             return upper,initial,initial_bounds,False
-    # Remove raster estimates and closures from the relaxation. Closures
-    # can enlarge the snap domain, so retaining them as infinite lower costs
-    # would change the set of admissible starts/stops in the wrong direction.
+    # In the optimized fixed-radius model the attachment domain is already
+    # exhaustive. Keep unambiguous, fully observed vector closures in the
+    # frozen lower model. Unknown or partially matched closures stay open.
+    # Legacy nearest-snap recovery still needs its separate relaxation.
     # Base time is keyed by direction (direction-specific maxspeed).
     base_times=profile.base_times
     lower_costs={k:max(base_times[k],o.lo) for k,o in obs.items() if isfinite(o.lo) and o.lo>base_times[k]}
@@ -159,6 +163,12 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             # retain the actual finite piecewise costs, never their average.
             lower_pieces[k]=tuple((lo,hi,base_times[k] if rate==inf else rate) for lo,hi,rate in v)
         elif costs.get(k)==lower_costs[k]: lower_pieces[k]=v
+    if optimized:
+        for k,o in obs.items():
+            if o.state in ('vector','vector_fallback') and o.closed and known_arc(o) and k in pieces:
+                rows=tuple((lo,hi,max(base_times[k],rate)) for lo,hi,rate in pieces[k])
+                lower_costs[k]=sum((hi-lo)*rate for lo,hi,rate in rows)
+                lower_pieces[k]=rows
     closed={j for (j,f),v in costs.items() if v==inf}
     raster=any(o.state.startswith('raster') for o in obs.values())
     snap_options={}; relaxed=False
@@ -174,7 +184,12 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.
-                snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
+                options=dict(position_filter=position_allowed(profile,lower_costs,lower_pieces) if lower_pieces else None,
+                    extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
+                if target:
+                    snap_options[i,target]=target_attachment_choices(profile,p,radius,**options,zone_walking_graph=args.get('zone_walking_graph'),zone_approach_cache=args.get('zone_approach_cache'),cancel=args.get('cancel'))
+                else:
+                    snap_options[i,target]=car_attachment_choices(profile,p,radius,**options)
                 continue
             try: current=choices(profile,p,radius,target=target,position_filter=eligible,endpoint_edges=closed)
             except ValueError: current=[]

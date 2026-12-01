@@ -415,79 +415,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         trackers=getattr(self,'trackers',())
         return index<len(trackers) and is_zone_source(trackers[index])
 
-    def zone_arrival(self, points, speeds):
-        """A single selected HA zone is reached when every mobile fix is inside it.
-
-        Outside the geofence the established exact-centre routing model remains
-        unchanged. Do not equate unrelated stationary people or distinct zones
-        with an arrival, and never use a zone occupancy counter as evidence.
-        """
-        zones=[i for i in range(len(points)) if self.source_is_zone(i)]
-        if len(zones)!=1 or len(points)!=len(speeds):
-            return None
-        anchor=zones[0]
-        if speeds[anchor]!=0 or any(v<=0 for i,v in enumerate(speeds) if i!=anchor):
-            return None
-        try:
-            state=self.hass.states.get(self.trackers[anchor])
-            centre,_=self.read_position(state)
-            raw=state.attributes.get('radius')
-            if isinstance(raw,bool): return None
-            radius=float(raw)
-            if centre!=tuple(points[anchor]) or not isfinite(radius) or radius<=0:
-                return None
-        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
-            return None
-        if all(distance(p,centre)<=radius for i,p in enumerate(points) if i!=anchor):
-            return anchor,radius
-        return None
-
-    def zone_arrival_result(self, points, arrival):
-        """Zero remaining trip, independent of graph, traffic and cache age."""
-        anchor,radius=arrival
-        centre=tuple(points[anchor])
-        accuracy=list(self.gps_accuracy)
-        n=len(points)
-        diameter=max((distance(a,b) for i,a in enumerate(points) for b in points[i+1:]),default=0.)
-        groups=Groups((centre,),(0.,),(tuple(range(n)),),diameter)
-        uncertain=any(a is None or distance(p,centre)+a>radius
-                      for i,(p,a) in enumerate(zip(points,accuracy)) if i!=anchor)
-        uncertainty=empty_estimate(accuracy,fixed=True)
-        uncertainty.update(uncertainty_method='zone_membership',meeting_accuracy_m=0,
-                           uncertainty_status='unknown' if uncertain else 'estimated')
-        if not uncertain:
-            uncertainty.update(time_uncertainty_seconds=0,optimal_time_uncertainty_seconds=0,
-                               sampled_earliest_seconds=0.,sampled_latest_seconds=0.)
-        self._traffic_expiry=None
-        self._gps_traffic_sensitivity=None
-        self._traffic_meta={}
-        self.reset_search_progress()
-        self.uncertainty_key = None
-        self.uncertainty_result = None
-        data={'trackers':self.trackers,**self.speed_metadata(),**self.map_metadata(),**self.gps_metadata(),
-              **groups.metadata(),**uncertainty,'status':'co_located','reason':None,
-              'zone_arrived':True,'arrival_zone_radius_m':radius,
-              'zone_arrival_boundary_uncertain':uncertain,
-              'fixed_target':True,'effective_speeds_kmh':[0.],'stationary_persons':[anchor+1],
-              'latitude':centre[0],'longitude':centre[1],
-              'travel_seconds':0.,'minutes':0.,'distance_m':0.,
-              'individual_seconds':[0.]*n,'individual_minutes':[0.]*n,'individual_m':[0.]*n,
-              'route_geometry':[[] for _ in points],'snap_m':[None]*n,
-              'boundary_checked':False,'snap_covered':False,'within_tolerance':None,
-              'held_previous_point':False,'lower_bound_seconds':0.,'upper_bound_seconds':0.,
-              'optimality_gap_seconds':0.,'bound_scope':'zone_membership',
-              'snap_connector_model':'not_required_zone_arrival','osm_data_status':'not_required',
-              'search_pending':False,'search_exhausted':False,'search_strategy':'not_required',
-              'traffic_status':'not_required' if any(self.physical_traffic()) else 'disabled'}
-        self.last_points=list(points)
-        self.last_accuracy=accuracy
-        self.last_compute=time.monotonic()
-        was_arrived=bool((self.last_result or {}).get('zone_arrived'))
-        self.last_result=data
-        if not was_arrived:
-            self.log('ZONE arrival radius_m=%.1f boundary_uncertain=%s; no map or traffic search',radius,uncertain)
-        return data
-
     def source_positions_unchanged(self,points,baseline):
         return (len(points)==len(baseline) and all(
             tuple(a)==tuple(b) if self.source_is_zone(i) else distance(a,b)<=self.settings['movement']
@@ -546,8 +473,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return (state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE),
                     attrs.get('latitude'), attrs.get('longitude'),
                     accuracy_value(attrs.get('gps_accuracy')),
-                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'),
-                    attrs.get('radius') if is_zone_source(event.data['entity_id']) else None)
+                    isinstance(attrs.get('latitude'), bool), isinstance(attrs.get('longitude'), bool), attrs.get('source'))
 
         before, after = signature(old), signature(new)
         if old is not None and new is not None and old.attributes.get('friendly_name')!=new.attributes.get('friendly_name'):
@@ -556,24 +482,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         waiting = (getattr(self, 'data', None) or {}).get('status') == 'waiting_for_gps'
         if before == after and not waiting:
             return
-        # Interrupt a long running network search as soon as the current
-        # valid fixes are all in the selected destination zone. The worker
-        # only sees a thread-safe cancellation event, not HA state objects.
-        cancel=getattr(self,'_search_cancel',None)
-        if cancel is not None and not cancel.is_set() and getattr(self,'_routing_context',None) is not None:
-            try:
-                states=[new if entity==event.data['entity_id'] else self.hass.states.get(entity)
-                        for entity in self.trackers]
-                current=[self.read_source(entity,state)[0] for entity,state in zip(self.trackers,states)]
-                if self.zone_arrival(current,self.model_speeds()) and self.gps_ready(event):
-                    self._zone_arrival_interrupt=True
-                    cancel.set()
-                    self.log('ZONE entered during network search; cancelling obsolete calculation')
-            except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
-                pass
         previous = self.last_result or {}
         stable = previous.get('calculation_mode') == 'co_located' or (
-            (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('traffic_geographic_sealed') or previous.get('search_exhausted')) and not previous.get('search_pending'))
+            (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('traffic_geographic_sealed') or previous.get('traffic_map_deferred') or previous.get('search_exhausted')) and not previous.get('search_pending'))
         stable = (stable and not previous.get('gps_snapshot_superseded')
                   and previous.get('uncertainty_status') != 'deferred_gps_change')
         if (before and after and not before[0] and not after[0]
@@ -586,12 +497,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 samples = [self.read_source(entity,state) for entity,state in zip(self.trackers,states)]
                 points, accuracies = map(list, zip(*samples))
                 speeds = self.model_speeds()
-                arrival=self.zone_arrival(points,speeds)
                 _, groups = self.make_groups(points, accuracies, speeds)
-                if (bool(arrival)==bool(previous.get('zone_arrived'))
-                        and (arrival is None or arrival[1]==previous.get('arrival_zone_radius_m'))
-                        and before[-1]==after[-1]
-                        and groups is not None and groups.members == self.previous_groups()
+                if (groups is not None and groups.members == self.previous_groups()
                         and previous.get('speeds_kmh') == list(speeds)
                         and accuracies == self.last_accuracy
                         and self.source_positions_unchanged(points,self.last_points)):
@@ -762,21 +669,27 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # region. A seed-only window is a hint: the ordinary snap/route
         # certificate may demand more cells. Never trim on every GPS tick.
         seeds={point_tile(p) for p in points}
+        prior=self.last_result or {}
+        marker=(tuple(self.physical_modes()),tuple(tuple(p) for p,m in zip(points,self.physical_modes()) if m=='stationary') or tuple(sorted(seeds)))
+        compact=(car and len(keys)>max(48,12*len(seeds)) and getattr(self,'_traffic_compaction_marker',None)!=marker
+                 and (prior.get('traffic_map_deferred') or (prior.get('search_exhausted') and prior.get('traffic_reason') in
+                     ('traffic_no_route','optimality_unproven','unobserved_or_ambiguous_path'))))
+        if compact:self._traffic_compaction_marker=marker
         short=span<=max(1000.,4*float(self.settings['max_snap']))
-        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted):
+        if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact):
             covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
             if all(covered):
                 self._local_window_anchor=tuple(points)
                 self._local_window_peak_span=span
                 self.log('TILE LOCAL WINDOW old=%d retained=%d reason=short_trip permanent_cache_unchanged=True',len(keys),len(seeds))
                 return seeds
-        if not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
+        if not compact and not mode_changed and old is not None and len(old)==len(points) and max(distance(a,b) for a,b in zip(old,points))<1500.:
             return set(keys)
         # Mere translation of the starts is not evidence that a car route
         # needs fewer tiles. Only a substantial contraction of trip scale
         # justifies a live trim (half the peak span, at least 3 km shorter).
         # Cold starts, distant teleports and hard area caps remain separate.
-        if not mode_changed and old is not None and car and not contracted:
+        if not compact and not mode_changed and old is not None and car and not contracted:
             return set(keys)
         self._local_window_anchor=tuple(points)
         corridor=set(self.local_corridor(points))|seeds
@@ -1009,8 +922,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     @logged_phase("tile_request")
     async def download_tile(self,b):
-        if getattr(self,'_zone_arrival_interrupt',False):
-            raise SearchSuperseded('Destination zone reached')
         self._cached_tile_return=None
         completed=self.reap_http_task()
         key=point_tile(((b[0]+b[2])/2,(b[1]+b[3])/2))
@@ -1032,8 +943,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
                 prefer_old=local_stamp is None or local_stamp<old_stamp
             if not prefer_old:
-                if getattr(self,'_zone_arrival_interrupt',False):
-                    raise SearchSuperseded('Destination zone reached')
                 record=await self.hass.async_add_executor_job(provider.tile,b,self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
                 if record is not None:
                     version=getattr(self,'_pbf_version',None)
@@ -1064,8 +973,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if not getattr(self,'bookkeeping_loaded',True):
             try: await self.load_bookkeeping()
             except (OSError,ValueError,TypeError) as exc: raise FetchDeferred('Cannot read persistent Overpass budget') from exc
-        if getattr(self,'_zone_arrival_interrupt',False):
-            raise SearchSuperseded('Destination zone reached')
         if hasattr(self,'_http_task'):
             if self._http_task is not None:
                 raise FetchDeferred('Waiting for Overpass tile download')
@@ -1575,8 +1482,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._search_tile_memo=None
 
     def require_current_mode(self):
-        if getattr(self,'_zone_arrival_interrupt',False):
-            raise SearchSuperseded('Destination zone reached; recalculating arrival')
         generation=getattr(self,'_mode_generation_snapshot',None)
         if generation is not None and generation!=getattr(self,'_mode_generation',0):
             raise FetchDeferred('Travel mode changed; recalculating')
@@ -1902,11 +1807,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     map_downloaded=map_downloaded or bool(added)
                     if added: local_batches+=1;local_tiles_added+=added
             await self.activate(records)
-            self.require_current_mode()
             evaluations+=1
             coverage = self.coverage()
             candidates = await self.hass.async_add_executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self.hass.async_add_executor_job(coverage.candidates, points, self.routing_speeds(points))
-            self.require_current_mode()
             result, checked = None, False
             eligible = []
             self.boundary_details = None
@@ -1978,6 +1881,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self._repair_request_key=None
                 repair_reason = reason
                 self.detail('TILE REPAIR deferred key=%r reason=%s',key,reason)
+            if (result and result.get('traffic_map_deferred')) or (result is None and getattr(self,'_traffic_meta',{}).get('traffic_map_deferred')):
+                reason='Traffic matching limits local optimality; geographic alternatives not excluded' if result else 'No route in current traffic model; geographic alternatives not excluded'
+                break
             if result and (result['within_tolerance'] or result.get('traffic_geographic_sealed')):
                 # Refresh a usable old tile only after boundary search has
                 # finished. No speculative expansion to refresh source age.
@@ -2180,11 +2086,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # describe the same downloaded snapshot; partial seeds remain on disk.
         active = self.coverage()
         requested = set(records) | seeds
-        if next_missing is not None and not (result and (result.get('within_tolerance') or result.get('traffic_geographic_sealed'))):
+        traffic_deferred=bool((result or {}).get('traffic_map_deferred') or (result is None and getattr(self,'_traffic_meta',{}).get('traffic_map_deferred')))
+        if next_missing is not None and not traffic_deferred and not (result and (result.get('within_tolerance') or result.get('traffic_geographic_sealed'))):
             requested.add(next_missing)
         # Reuse the actual area-filtered, ranked candidates from the final
         # evaluated snapshot. Maintenance after certification is not expansion.
-        next_candidate = (eligible[0] if eligible and not exhausted
+        next_candidate = (eligible[0] if eligible and not exhausted and not traffic_deferred
                           and not (result and (result['within_tolerance'] or result.get('traffic_geographic_sealed'))) else None)
         self.tile_progress = {
             'tiles_required': len(requested), 'tiles_cached': len(records),
@@ -2200,7 +2107,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'fixed_unreachable_sources': physical_unreachable(self._fixed_progress.get('unreachable', ()), members),
             'snap_failed_sources': physical_unreachable((failed_index,), members) if failed_index is not None else [],
             'snap_failure_reason': snap_failure_reason,
-            'search_pending': not exhausted and bool(result is None or not (result.get('within_tolerance') or result.get('traffic_geographic_sealed')) or any(self.tile_expired(r,time.time()) for r in records.values()) or self.repair_pending()),
+            'search_pending': not exhausted and not traffic_deferred and bool(result is None or not (result.get('within_tolerance') or result.get('traffic_geographic_sealed')) or any(self.tile_expired(r,time.time()) for r in records.values()) or self.repair_pending()),
             'search_exhausted': exhausted,
             'search_strategy': 'local_batch_corridor' if local_batches else ('graph_ranked_frontier' if used_graph_priority else 'ellipse_frontier_best_first'),
             'local_search_batches':local_batches,'local_search_tiles_added':local_tiles_added,
@@ -2669,9 +2576,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def snapshot_changed(self, data, points, accuracy):
         original, original_accuracy = self._refresh_input
-        arrival=self.zone_arrival(points,self.model_speeds())
-        if bool(arrival)!=bool(data.get('zone_arrived')) or (arrival and arrival[1]!=data.get('arrival_zone_radius_m')):
-            return True
         if (len(points) != len(original) or tuple(accuracy) != original_accuracy):
             return True
         if tuple(points) == original:
@@ -2700,7 +2604,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
     async def _calculate_checked(self):
         """Revalidate GPS after awaited work; at most one cache-only retry."""
         self._uncertainty_elapsed = 0.
-        self._zone_arrival_interrupt=False
         published_previous = self.last_result
         try:
             for attempt in range(2):
@@ -2709,34 +2612,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._recheck_cache_only = bool(attempt)
                 try:
                     data = await self._calculate()
-                    if self._zone_arrival_interrupt:
-                        raise SearchSuperseded('Destination zone reached')
                 except SearchSuperseded:
                     self.restore_http_notices()
-                    generation=getattr(self,'_mode_generation_snapshot',None)
-                    if (not self._zone_arrival_interrupt or getattr(self,'_sources_stopped',False)
-                            or (generation is not None and generation!=getattr(self,'_mode_generation',0))):
-                        return self.pending_mode_data()
-                    self._zone_arrival_interrupt=False
-                    try:
-                        self._quiet_gps_read=True
-                        points=self.positions()
-                    except ValueError as exc:
-                        return {**self.invalidate_snapshot('waiting_for_gps',str(exc)),
-                                **self.gps_readiness(),'position_quality':'unknown'}
-                    finally:
-                        self._quiet_gps_read=False
-                    arrival=self.zone_arrival(points,self.model_speeds())
-                    if arrival:
-                        data=self.zone_arrival_result(points,arrival)
-                        return {**data,'position_quality':position_quality(self.gps_accuracy),'gps_snapshot_superseded':False}
-                    # The source left the zone again before cancellation
-                    # completed. Retry once, preserving the existing mode lease.
-                    cancel=getattr(self,'_search_cancel',None)
-                    if cancel is not None: cancel.clear()
-                    self.last_result=published_previous
-                    self.last_points=self.last_accuracy=None
-                    continue
+                    return self.pending_mode_data()
                 generation=getattr(self,'_mode_generation_snapshot',None)
                 if generation is not None and generation!=getattr(self,'_mode_generation',0):
                     self.restore_http_notices()
@@ -2757,13 +2635,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             **self.gps_readiness(), 'position_quality': 'unknown'}
                 finally:
                     self._quiet_gps_read = False
-                arrival=self.zone_arrival(points,self.model_speeds())
-                if arrival:
-                    # Arrival takes precedence over a stale network result
-                    # even when the movement is below the jitter threshold.
-                    if not data.get('zone_arrived'): self.restore_http_notices()
-                    data=self.zone_arrival_result(points,arrival)
-                    return {**data,'position_quality':position_quality(self.gps_accuracy),'gps_snapshot_superseded':False}
                 # For a large graph or an alternate snap the sensitivity
                 # calculation is intentionally unavailable. An accuracy-only
                 # update with unchanged grouping does not change nominal
@@ -2805,7 +2676,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.detail('GPS recheck changed: points=%r accuracy=%r', points, self.gps_accuracy)
                 fixed_changed=any(self.source_is_zone(i) and tuple(a)!=tuple(b)
                                   for i,(a,b) in enumerate(zip(points,original)))
-                if attempt and not fixed_changed and not data.get('zone_arrived') and plan_inputs(data) is not None:
+                if attempt and not fixed_changed and plan_inputs(data) is not None:
                     # A bounded retry is still useful while trackers move.
                     # Preserve its actual baseline, grouping and certificate;
                     # never claim that the latest (unrouted) GPS fix was used.
@@ -2824,7 +2695,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     'position_quality': 'unknown'}
         finally:
             self._refresh_input = None
-            self._zone_arrival_interrupt=False
             self._consumed_http_notices=None
             self._recheck_cache_only = False
             self._uncertainty_elapsed = 0.
@@ -3156,17 +3026,57 @@ class MeetingCoordinator(DataUpdateCoordinator):
             for i,g in enumerate(members):
                 if modes[i]!='car': continue
                 for target,values in ((False,history[2]),(True,history[3])):
+                    # Strict Car uses a deterministic finite attachment domain.
+                    # A former traffic-selected position must not add a candidate
+                    # to its static target model or invalidate its memo.
+                    if not self.physical_mixed_routing()[g[0]]: continue
                     if g[0]<len(values) and values[g[0]] is not None:
                         hints[i,target]=values[g[0]]
         mixed=tuple(self.physical_mixed_routing()[g[0]] for g in members)
         zone_target='stationary' in modes and self.source_is_zone(members[modes.index('stationary')][0])
+        zone_walking_graph=None
+        zone_approach_cache=None
+        if zone_target:
+            # Do not burden every car graph activation with a pedestrian
+            # profile. Only a selected zone needs the auxiliary walking graph.
+            # Reuse it and its reverse egress labels on the same OSM snapshot.
+            zone_key=(tuple(points[modes.index('stationary')]),normal,max(normal,float(self.settings.get('car_target_recovery_m',500))))
+            zone_memo=getattr(self,'_zone_walk_graph_memo',None)
+            if zone_memo is None or zone_memo[0] is not self.graph or zone_memo[3]!=zone_key:
+                if 'walking' in profiles:
+                    zone_walking_graph=profiles['walking'].graph
+                else:
+                    def build_zone_walk():
+                        from .zone_approach import get_approach
+                        target=points[modes.index('stationary')]
+                        key=point_tile(target)
+                        # Prefer a small target-local walking graph. Accept it
+                        # only when every normal and recovery-domain egress
+                        # label is proven independent of the discarded tiles.
+                        local_records={k:v for k,v in self.active_records.items()
+                                       if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
+                        if local_records and len(local_records)<len(self.active_records) and clean:
+                            local_coverage=TileCoverage(frozenset(local_records))
+                            raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
+                            walking=from_osm(raw,cancel=self.search_cancel_probe())
+                            cache={}
+                            domains={normal,max(normal,float(self.settings.get('car_target_recovery_m',500)))}
+                            approaches=[get_approach(profiles['car'],walking,target,r,cache,cancel=self.search_cancel_probe())
+                                        for r in sorted(domains)]
+                            if all(a.choices() and a.complete(local_coverage) for a in approaches):
+                                return walking,cache
+                        raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
+                        return from_osm(raw,cancel=self.search_cancel_probe()),{}
+                    zone_walking_graph,zone_approach_cache=await self.hass.async_add_executor_job(build_zone_walk)
+                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {},zone_key)
+            zone_walking_graph,zone_approach_cache=zone_memo[1:3]
         radii=tuple(normal for _ in points)
         # Expand only after no feasible normal-domain route. The configured
         # radius is never reduced. GPS uncertainty is not a free relocation.
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+(min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if mixed[i] else float(self.settings.get('car_gps_recovery_m',500))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
+        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         solve_started=time.monotonic()
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
@@ -3313,6 +3223,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     static_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
                     static_selected=select_time_result(static_exact,points,static_detail,self.tolerance_seconds(),speeds)
                 static_ready=static_selected is None or (clean and static_selected['within_tolerance'])
+                normal_static_ready=static_selected is not None and static_ready
                 if not static_ready and not self._traffic_run.snapshot:
                     # A cold cache cannot improve the map-first decision. Do not
                     # even construct a matcher while the graph is incomplete.
@@ -3353,26 +3264,38 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         self.detail('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
                     witness=getattr(self,'_traffic_witness',None)
-                    witness_key=(static_key,tuple(sorted(sources)),self.settings.get('traffic_strategy','hybrid'))
-                    prior_items=witness[4] if (static_reused and static_ready and clean and witness is not None
+                    witness_key=(tuple(modes),tuple(sorted(sources)),self.settings.get('traffic_strategy','hybrid'),tuple(points[speeds.index(0)]) if 0 in speeds else None)
+                    prior_items=witness[4] if (static_ready and clean and witness is not None
                         and witness[0] is profiles['car'] and witness[1] is index
                         and witness[2] is client and witness[3]==witness_key
-                        and (previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')) and previous.get('traffic_model_complete')) else ()
+                        and len(witness)>5 and len(witness[5])==len(points)
+                        and all(distance(a,b)<=1000. for a,b in zip(witness[5],points))) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:not getattr(self,'_zone_arrival_interrupt',False) and self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=static_reused and bool(previous.get('traffic_model_complete')) and bool(previous.get('within_tolerance') or previous.get('traffic_joint_model_within_tolerance') or previous.get('traffic_map_model_within_tolerance')),previous_witness=prior_items)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
-                    if exact is None and self._traffic_meta.get('traffic_reason')=='traffic_no_route' and not recovery and expanded!=radii:
+                    if (exact is None and (self._traffic_meta.get('traffic_reason')=='traffic_no_route' or
+                            (self._traffic_meta.get('traffic_closure_arcs',0)>0 and self._traffic_meta.get('traffic_reason')!='osm_first'))
+                            and not recovery and expanded!=radii):
                         # Confirmed closures can also disconnect the normal
                         # attachment domain. Re-use the same pinned Run and
                         # remaining quota; never silently ignore a closure.
                         solve_kwargs['snap_radii']=expanded
                         solve_kwargs['recover_car_start']=True
                         self._fixed_progress.clear()
-                        try:
-                            new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
-                        except SnapError:
-                            new_static=None;new_bounds={}
+                        recovery_key=(static_key,tuple(expanded))
+                        recovery_memo=getattr(self,'_static_recovery_memo',None)
+                        if clean and recovery_memo is not None and recovery_memo[0] is profiles['car'] and recovery_memo[1] is index and recovery_memo[2]==recovery_key:
+                            new_static,new_bounds,recovery_progress=deepcopy(recovery_memo[3])
+                            self._fixed_progress.update(recovery_progress)
+                            self.detail('CAR SNAP reuse static closure recovery')
+                        else:
+                            try:
+                                new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                            except SnapError:
+                                new_static=None;new_bounds={}
+                            if clean and new_static is not None and not new_static.get('gps_snap_network_pending'):
+                                self._static_recovery_memo=(profiles['car'],index,recovery_key,deepcopy((new_static,new_bounds,self._fixed_progress)))
                         if new_static is not None:
                             radii=expanded;recovery=True
                             static_exact,static_bounds=new_static,new_bounds
@@ -3392,7 +3315,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     self._fixed_progress['recovery_stage']=5 if recovery else 2
                     lower_result=bounds.get('traffic_lower_result')
                     lower_bounds=bounds.get('traffic_lower_bounds',{})
-                    if exact is None: bounds={'skip_reason':'traffic_no_route'}
+                    if exact is None:
+                        bounds={'skip_reason':'traffic_no_route'}
+                        # No finite traffic upper witness exists. Do not claim
+                        # global impossibility or grow the map without a bound
+                        # after the static attachment/corridor is already proven.
+                        if (normal_static_ready and clean and full_snap_coverage
+                                and self._traffic_meta.get('traffic_reason')=='traffic_no_route'):
+                            self._traffic_meta['traffic_map_deferred']=True
                     elif (self._traffic_meta.get('traffic_snap_changed') or exact.get('snap_strategy') not in ('nearest','time_optimized')) and not (self._traffic_meta.get('traffic_incumbent_seconds') is not None and not self._traffic_meta.get('traffic_snap_relaxed') and full_snap_coverage):
                         # Nominal raster estimates or dynamic snap changes cannot
                         # justify an exact attachment certificate. Keep OSM geometric
@@ -3466,24 +3396,34 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     relaxed_args={**solve_kwargs,'alternative':True,'optimistic_boundary':True,
                                   'preferred':None,'preference_extra_seconds':0.,'fixed_progress':None,
                                   'fixed_proof_horizon':upper}
-                    try:
-                        _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
-                        if (outside_bounds.get('snap_domain')=='full_radius'
-                                and 'source_bounds' in outside_bounds):
-                            outside=max(outside,min(outside_bounds['source_bounds']))
-                    except SnapError:
-                        pass
+                    outside_key=(static_key,tuple(radii))
+                    outside_memo=getattr(self,'_static_outside_memo',None)
+                    if (outside_memo is not None and outside_memo[0] is profiles['car'] and outside_memo[1] is index
+                            and outside_memo[2]==outside_key and outside_memo[3]>=upper):
+                        outside=max(outside,outside_memo[4])
+                    elif not (static_selected is not None and static_ready and selected.get('traffic_path_model_complete')):
+                        try:
+                            _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
+                            if (outside_bounds.get('snap_domain')=='full_radius' and 'source_bounds' in outside_bounds):
+                                static_outside=min(outside_bounds['source_bounds'])
+                                self._static_outside_memo=(profiles['car'],index,outside_key,upper,static_outside)
+                                outside=max(outside,static_outside)
+                        except SnapError:
+                            pass
                 safety=SAFETY_M/min(v for v in speeds if v)
                 outside=max(0.,outside-safety)
                 sealed=outside>=upper-self.tolerance_seconds()
                 selected.update(traffic_outside_lower_seconds=outside,traffic_geographic_sealed=sealed)
+                if not sealed and static_selected is not None and static_ready and selected.get('traffic_path_model_complete'):
+                    # A residual local evidence gap cannot be closed by arbitrary
+                    # map downloads. This is a scheduling stop, NOT a global proof.
+                    selected['traffic_map_deferred']=True
                 self.detail('TRAFFIC geographic lower=%.3f local gap=%.3f incumbent=%.3f sealed=%s',outside,local_gap,upper,sealed)
         if sources:
             run=getattr(self,'_traffic_run',None)
             items=getattr(run,'witness_items',())
-            if (selected and selected.get('within_tolerance') and selected.get('traffic_model_complete')
-                    and selected.get('traffic_joint_model_within_tolerance') and clean and items and witness_key is not None):
-                self._traffic_witness=(profiles['car'],index,client,witness_key,items)
+            if (selected and clean and items and witness_key is not None):
+                self._traffic_witness=(profiles['car'],index,client,witness_key,items,tuple(map(tuple,points)))
             else:
                 self._traffic_witness=None
         return selected,checked
@@ -3582,7 +3522,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
                 proof_payload=None;zone_domain=None;zone_missing=()
                 try:
-                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
+                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                     error=None
                 except SnapError as exc:
                     error=exc
@@ -3608,7 +3548,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     try:
                         exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,
                             normal,extended,start_choices=plan,progress=self._fixed_progress,
-                            boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
+                            boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                         error=None
                     except SnapError as exc:error=exc
                     if exact is None:graph_bounds={'skip_reason':'walking_recovery_route_unproven'}
@@ -3727,6 +3667,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if result.get('gps_snap_network_pending'):
                 data.update(uncertainty_status='incomplete_scenarios',uncertainty_method='gps_mixed_static_scenarios')
                 return data
+            zone_memo=getattr(self,'_zone_walk_graph_memo',None)
+            zone_graph=zone_memo[1] if result.get('zone_target_mixed') and zone_memo is not None and zone_memo[0] is self.graph else None
+            zone_cache=zone_memo[2] if zone_graph is not None else None
             traffic_model=getattr(self,'_gps_traffic_sensitivity',None) if traffic else None
             # Do not reuse a cost overlay for a different car graph.
             if traffic_model is not None and traffic_model[0] is not profiles[1]['car']:
@@ -3749,7 +3692,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')
@@ -3847,9 +3790,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         original_speeds = self.model_speeds()
         if len(original_points) != len(original_speeds) or len(self.gps_accuracy) != len(original_points):
             raise ValueError('Physical source count mismatch')
-        arrival=self.zone_arrival(original_points,original_speeds)
-        if arrival:
-            return self.zone_arrival_result(original_points,arrival)
         proximity, groups = self.make_groups(original_points,self.gps_accuracy,original_speeds)
         if groups is None:
             self.reset_search_progress()
@@ -3881,7 +3821,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.detail('PROXIMITY mode=%s physical_groups=%r max_pair_m=%.3f effective_accuracy=%r',
                  groups.mode, group_meta['routing_groups'], groups.diameter_m, groups.accuracy)
         movement = [distance(a, b) for a, b in zip(original_points, self.last_points)] if self.last_points is not None else None
-        unchanged = movement is not None and self.source_positions_unchanged(original_points,self.last_points) and not (self.last_result or {}).get('zone_arrived')
+        unchanged = movement is not None and self.source_positions_unchanged(original_points,self.last_points)
         accuracy_changed = self.gps_accuracy != self.last_accuracy
         same_groups = groups.members == self.previous_groups()
         same_speeds = ((self.last_result or {}).get('speeds_kmh') == list(original_speeds) and
@@ -3900,7 +3840,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._traffic_pause=bool(unchanged and same_speeds and same_groups
                                      and not self.settings.get('traffic_refresh_stationary',False)
                                      and (getattr(self,'_traffic_was_paused',False) or settled))
-            if due:
+            if due and not self._traffic_pause:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False
@@ -3989,7 +3929,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             index_wait_ended=index_wait_reason and not pending_index
             stable = (not expired and not repair_pending and not local_work and not old_exhausted
                       and not self.last_result.get('search_pending')
-                      and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('traffic_geographic_sealed') or self.last_result.get('search_exhausted')))
+                      and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('traffic_geographic_sealed') or self.last_result.get('traffic_map_deferred') or self.last_result.get('search_exhausted')))
             if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and not index_wait_ended and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
                 self.detail('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}
@@ -4002,6 +3942,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data['reason'] = 'Map cache expired; using stored snapshot'
                 # Retry a failed index write even when the route is reused.
                 await self.save_active()
+                if getattr(self,'_traffic_pause',False) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=self.traffic_clock():
+                    # No new calculation or stale live ETA while stationary.
+                    data.update(traffic_status='paused_or_cache_only',traffic_reason='cache_only',traffic_snapshot_expired=True,traffic_refresh_due=True)
                 self.last_result=data
                 return data
         self.last_points = original_points
@@ -4020,7 +3963,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 status = ('search_area_exhausted' if self.tile_progress.get('search_exhausted') and str(reason or '').startswith('Search area limit') else 'no_common_path')
                 reason = reason or 'No common reachable point in loaded network (search limited)'
                 if 'car' in self.physical_modes():
-                    if getattr(self,'_traffic_meta',{}).get('traffic_reason')=='traffic_no_route' and self.tile_progress.get('search_exhausted'):
+                    if getattr(self,'_traffic_meta',{}).get('traffic_reason')=='traffic_no_route' and (self.tile_progress.get('search_exhausted') or getattr(self,'_traffic_meta',{}).get('traffic_map_deferred')):
                         status='traffic_route_unavailable'
                     elif self.tile_progress.get('search_exhausted') and (self.tile_progress.get('snap_failed_sources') or self.tile_progress.get('gps_snap_network_pending')):
                         status='snap_unresolved'
@@ -4052,7 +3995,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['status']='provisional'
                     data['within_tolerance']=False
                     data['boundary_checked']=False
-                    data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,self.routing_speeds(points),result))
+                    air=geometric_lower_seconds(points,self.routing_speeds(points),result)
+                    rematch=data.get('traffic_rematch_lower_seconds')
+                    global_lower=max(air,rematch) if rematch is not None and isfinite(rematch) and rematch<=data['travel_seconds']+1e-8 else air
+                    data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
+                    joint=data.get('traffic_joint_lower_seconds')
+                    local=data.get('traffic_local_lower_seconds')
+                    chosen=max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
+                    data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
+                    data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
                     data['reason']=reason or 'Traffic estimates; live optimality not certified'
                     data['held_previous_point']=False

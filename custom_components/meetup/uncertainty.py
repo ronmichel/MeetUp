@@ -73,7 +73,7 @@ def empty_estimate(accuracy, *, fixed=False):
           'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_recovered_scenarios':0,'uncertainty_status':'unknown'}
 
 
-def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None):
+def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None,prefer_nearest_target=False):
     """Batch all scenario starts sharing an exact zone into one reverse search."""
     anchor=speeds.index(0)
     batches={}
@@ -90,7 +90,8 @@ def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=
                 answers[target]={target:(0.,0.,0.)}
             else:
                 try:
-                    result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel)
+                    result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel,
+                        prefer_nearest_target=prefer_nearest_target,allow_target_recovery=False)
                 except SnapError:
                     result=None
                 answers[target]=None if result is None else {p:(result['individual_m'][i],result['snap_m'][i] if i else 0.,
@@ -181,7 +182,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
     kw={'cancel':cancel} if cancel is not None else {}
     # Use the nominal zone's attachment domain for the fast reverse batch.
     # An expanded nominal radius is not a recovered GPS sample.
-    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,**kw)
+    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw)
                      if zone else fixed_scenario_costs(graph,cases,speeds,max_snap,**kw)) if fixed else None
     recovered=0
     # Recovery is intentionally offline: use exactly the nominal routing
@@ -194,7 +195,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
                      snap_choices=choices,**kw)
     def zone_sample(q,radius):
         try:
-            return solve_zone(graph,q,speeds,max_snap,radius,**kw)
+            return solve_zone(graph,q,speeds,max_snap,radius,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw)
         except SnapError as exc:
             # The normal zone strategy widens only the target radius.
             if exc.index!=speeds.index(0): raise
@@ -215,7 +216,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
                        target=q[anchor],target_radius=extended_radius,**kw)
             if pending or not plan:
                 return None,'network_pending' if pending else 'no_alternative'
-            return solve_zone(graph,q,speeds,max_snap,extended_radius,start_choices=plan,**kw),'alternative_local'
+            return solve_zone(graph,q,speeds,max_snap,extended_radius,start_choices=plan,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw),'alternative_local'
         recovery=recover_local_snap(graph,coverage,q,speeds,max_snap,**kw)
         if recovery.pending or recovery.choices is None:
             return None,'network_pending' if recovery.pending else 'no_alternative'
@@ -291,6 +292,14 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
 # car maps spend seconds on every GPS sample merely to estimate uncertainty.
 MIXED_SCENARIO_WORK=160_000
 
+def fixed_car_batch_eligible(accuracy,selected,modes,speeds):
+    return (0 in speeds and accuracy[speeds.index(0)]==0
+            and selected.get('zone_target_mixed') and selected.get('snap_strategy')=='time_optimized'
+            and all(m in ('car','stationary') for m in modes)
+            and len(selected.get('car_start_walk_enabled',()))==len(modes)
+            and not any(selected['car_start_walk_enabled']))
+
+
 def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     """Cheap eligibility check shared by the solver and coordinator retry."""
     fixed=0 in speeds
@@ -302,14 +311,14 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
         base['uncertainty_status']='gps_accuracy_too_large';return base
     if fixed: base['meeting_accuracy_m']=ceil(accuracy[speeds.index(0)])
     edges=sum(len(profiles[m].graph.edges) for m in set(modes) if m!='stationary')
-    if edges*scenario_count(len(points))*len(points)>MIXED_SCENARIO_WORK:
+    if not fixed_car_batch_eligible(accuracy,selected,modes,speeds) and edges*scenario_count(len(points))*len(points)>MIXED_SCENARIO_WORK:
         base['uncertainty_status']='graph_too_large';return base
     if selected.get('snap_strategy')=='alternative_local':
         base['uncertainty_status']='alternative_snap';return base
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=()):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=(),zone_walking_graph=None,zone_approach_cache=None):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
@@ -319,12 +328,33 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     fixed=0 in speeds
     cases=list(scenarios(points,accuracy))
     base['uncertainty_scenarios_planned']=len(cases)
-    unique={tuple(p) for q in cases for p in q}
-    required=max(snap_radii or (max_snap,))
-    invalid={p for p in unique if not coverage.contains(p) or coverage.clearance(p)<=required+2}
+    radii=tuple(snap_radii or (max_snap,)*len(points))
+    unique={(i,tuple(p)) for q in cases for i,p in enumerate(q)}
+    clearance={p:coverage.clearance(p) if coverage.contains(p) else 0. for _,p in unique}
+    invalid={(i,p) for i,p in unique if clearance[p]<=radii[i]+2}
     if invalid:
         base['uncertainty_status']='incomplete_scenarios'
-        base['uncertainty_failed_scenarios']=sum(any(tuple(p) in invalid for p in q) for q in cases)
+        base['uncertainty_failed_scenarios']=sum(any((i,tuple(p)) in invalid for i,p in enumerate(q)) for q in cases)
+        return base
+    if fixed_car_batch_eligible(accuracy,selected,modes,speeds):
+        from .fixed_car_sensitivity import fixed_car_batch
+        foot=tuple(connector_speeds or (5./3.6,)*len(points))
+        batch,work,status=fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radii,foot,cases,
+            traffic_overlay=traffic_overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_walking_graph,
+            zone_approach_cache=zone_approach_cache,cancel=cancel)
+        base.update(uncertainty_solver='batched_fixed_car_reverse',uncertainty_work=work,uncertainty_status=status)
+        if batch is None:
+            base['uncertainty_failed_scenarios']=len(cases)
+            return base
+        centre,values=batch
+        if not traffic_reference and abs(centre-selected['travel_seconds'])>1e-5:
+            base.update(uncertainty_status='incomplete_scenarios',uncertainty_failed_scenarios=len(cases))
+            return base
+        deltas=[v-centre for v in values]
+        ref=selected['travel_seconds'];eta=[max(0.,ref+d) for d in deltas]+[ref]
+        delta=ceil(max(map(abs,deltas),default=0.))
+        base.update(uncertainty_scenarios=len(cases),time_uncertainty_seconds=delta,optimal_time_uncertainty_seconds=delta,
+                    sampled_earliest_seconds=round(min(eta),2),sampled_latest_seconds=round(max(eta),2))
         return base
     point=(selected['latitude'],selected['longitude'])
     ref=selected['travel_seconds'];exact=selected['optimal_travel_seconds']
@@ -333,7 +363,8 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     kwargs=({'cancel':cancel} if cancel is not None else {})
     if optimize_car_snaps:
         kwargs.update(optimize_car_snaps=True,connector_speeds=connector_speeds,snap_radii=snap_radii,
-                      car_start_walk=car_start_walk,recover_car_start=recover_car_start,optimize_zone_target=optimize_zone_target)
+                      car_start_walk=car_start_walk,recover_car_start=recover_car_start,optimize_zone_target=optimize_zone_target,
+                      zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         if car_start_walk is not None and any(m=='car' and not enabled for m,enabled in zip(modes,car_start_walk)):
             kwargs['coverage']=coverage
     if traffic_overlay is not None:

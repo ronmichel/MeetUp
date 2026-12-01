@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.1 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.2 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -57,17 +57,6 @@ https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
 Taxi now optimizes a pedestrian-network access leg, a directed car leg and a pedestrian-network egress leg jointly, and may choose a walking-only itinerary. Longer walks can be preferable when they save more driving time. The existing walking-only and strict Car-only solvers are retained. The layered model uses finite legal transfer candidates and continuous terminal optimization where supported, with staged GPS recovery, frozen traffic observations, adaptive coverage and GPS sensitivity. Unverified traffic estimates remain provisional or hidden; local traffic optimality does not imply a globally certified optimum under map rematching. No public transit routing is included yet. This release is intended for controlled Home Assistant field testing. See [development notes](docs/multimodal-development.md) and [release notes](RELEASE_NOTES_0.5.0.md).
 
 The following older snap-recovery section describes the pre-0.5.0 Taxi model and remains relevant to legacy strict Car behavior where applicable.
-
-## Arrival at a selected Home Assistant zone
-
-For a single selected zone and mobile participants, all reported GPS positions
-inside the configured zone radius mean the trip has ended. Remaining time
-and distance are zero, no map or traffic search is needed, and an obsolete
-in-flight search is cancelled cooperatively. GPS uncertainty overlapping the
-boundary is reported separately. Outside the zone, routing still targets its
-exact configured centre; this change does not claim optimal routing to the
-entire geofence boundary. Multiple stationary targets retain their existing
-compatibility rules.
 
 ## Time-optimized car snap recovery (0.3.32)
 
@@ -1702,3 +1691,7 @@ source no longer matches the applied source. Source changes show one continuous
 initializing status until the new calculation publishes. The source catalog is
 started before entity setup; source identity changes reset local PBF window hints,
 not the graph or permanent cache. Walking speed edits do not reset those hints.
+
+### v0.5.2: Car routing audit
+
+The geographic centre of a selected zone is the destination. Its Home Assistant radius does not terminate routing. Strict Car starts retain uncharged GPS correction; at the destination, actual directed pedestrian egress and the final safe pedestrian snap are included in time and route geometry. Walking-only zone routing prefers the nearest safe pedestrian attachment before explicit recovery. Traffic evidence and global geographic bounds are separate; an incomplete local traffic model may defer map expansion without claiming global optimality. No migration or cache deletion is required for this patch.

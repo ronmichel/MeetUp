@@ -6,6 +6,7 @@ explicit relaxation budget is exhausted. No traffic requests are performed.
 """
 from heapq import heappop, heappush
 from math import inf,isfinite
+from time import monotonic
 from .cancellation import check_cancelled
 from .driving import strict_gps_choices,position_allowed,target_attachment_choices
 from .routing import distance
@@ -13,7 +14,7 @@ from .search import strictly_covered
 
 
 def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=None,
-                  work_limit=240_000, immediate=None):
+                  work_limit=240_000, immediate=None, deadline=inf, clock=monotonic):
     """Return exact costs for legal strict GPS projections, or a work blocker."""
     starts=tuple(starts);targets=tuple(targets)
     if not starts:return {},0,'estimated'
@@ -49,6 +50,7 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
         if not isfinite(value) or state in done or value>=pending.get(state,inf):return
         pending[state]=value;heappush(queue,(value+h(state[0]),value,state))
     for j,t,d in targets:
+        if clock()>=deadline:return {},0,'time_limit'
         by_edge.setdefault(j,[]).append((t,d))
         e=profile.graph.edges[j];cost=d/speed
         if t<=1e-9:
@@ -75,7 +77,9 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
                 if isfinite(c):roots.setdefault(profile.state(a.v,a.way,a.u),[]).append((i,c))
     work=0
     while queue:
-        if len(done)&255==0:check_cancelled(cancel)
+        if len(done)&63==0:
+            check_cancelled(cancel)
+            if clock()>=deadline:return {},work,'time_limit'
         priority,d,state=heappop(queue)
         if state in done or d!=pending[state]:continue
         if priority>=max(best):break
@@ -97,8 +101,10 @@ def reverse_costs(profile, starts, targets, speed, cap, *, overlay=None, cancel=
 def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radii,
                     connector_speeds,cases,*,traffic_overlay=None,traffic_sources=(),
                     zone_walking_graph=None,zone_approach_cache=None,cancel=None,
-                    work_limit=240_000):
+                    work_limit=None,time_budget=.5,index=None,clock=monotonic):
     """Share one reverse search across equal target/foot/traffic models."""
+    deadline=clock()+time_budget
+    if work_limit is None:work_limit=40_000 if traffic_sources else 100_000
     car=profiles['car'];anchor=speeds.index(0);target=points[anchor]
     groups={};starts_by_source={};open_components={}
     for i,m in enumerate(modes):
@@ -106,6 +112,7 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
         found={}
         for p in dict.fromkeys([tuple(points[i]),*(tuple(q[i]) for q in cases)]):
             check_cancelled(cancel)
+            if clock()>=deadline:return None,0,'time_limit'
             if p==tuple(target):
                 found[p]=None;continue
             choices,competing=strict_gps_choices(car,p,radii[i])
@@ -115,10 +122,16 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
                 components,_=car.gps_components
                 unknown=set(competing)-open_components.keys()
                 if unknown:
-                    boxes={}
-                    for n,(node,label) in enumerate(components.items()):
-                        if n&255==0:check_cancelled(cancel)
-                        if label in unknown and not strictly_covered(car.graph.nodes[node],coverage.keys,boxes):
+                    if index is None:
+                        # Without the current graph's open-node index we
+                        # cannot cheaply establish competing component closure.
+                        return None,0,'incomplete_scenarios'
+                    for n,(node,_) in enumerate(index.nodes):
+                        if n&63==0:
+                            check_cancelled(cancel)
+                            if clock()>=deadline:return None,0,'time_limit'
+                        label=components.get(node)
+                        if label in unknown:
                             open_components[label]=True;unknown.remove(label)
                             if not unknown:break
                     open_components.update((label,False) for label in unknown)
@@ -129,6 +142,7 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
         groups.setdefault(key,[]).append(i)
     costs={};work=0
     for (foot,cap,active),sources in groups.items():
+        if clock()>=deadline:return None,work,'time_limit'
         overlay=traffic_overlay if active else None
         position_filter=None
         if overlay is not None and any(t==inf for t in overlay.times.values()):
@@ -143,7 +157,7 @@ def fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radi
             approach=get_approach(car,zone_walking_graph,target,radii[anchor],zone_approach_cache,cancel=cancel)
             immediate={s:approach.immediate_cost(s[0],s[1])/foot for s in starts}
         result,spent,status=reverse_costs(car,starts,targets,foot,cap,
-            overlay=overlay,cancel=cancel,work_limit=max(0,work_limit-work),immediate=immediate)
+            overlay=overlay,cancel=cancel,work_limit=max(0,work_limit-work),immediate=immediate,deadline=deadline,clock=clock)
         work+=spent
         if status!='estimated':return None,work,status
         for i in sources:

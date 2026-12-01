@@ -127,7 +127,7 @@ class PiecewiseTests(unittest.TestCase):
         middle=lambda x,y:((x[0]+y[0])/2,(x[1]+y[1])/2)
         obs,_,_,_=m.observations({xyz(a):Tile((Feature((middle(a,c),middle(b,d)),'residential',0.,0.,True,True),),time.monotonic()+100)},{})
         self.assertEqual(obs[0,True].state,'ambiguous');self.assertEqual(obs[1,True].state,'ambiguous');self.assertTrue(math.isfinite(obs[0,True].estimate))
-    def test_closure_endpoint_sliver_is_ambiguous_not_hard_block(self):
+    def test_closure_endpoint_sliver_at_confirmed_junction_is_not_a_block(self):
         a,b,c=BASE,east(BASE,100),east(BASE,200)
         car=profiles(raw([a,b,c],[((1,2),{}),((2,3),{})]))['car']
         for overhang in (.05,4.):
@@ -137,10 +137,20 @@ class PiecewiseTests(unittest.TestCase):
             obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
             self.assertEqual(obs[0,True].estimate,math.inf)
             if overhang<3.:
-                self.assertEqual(obs[1,True].state,'ambiguous')
+                self.assertEqual(obs[1,True].state,'unmonitored')
                 self.assertTrue(math.isfinite(obs[1,True].estimate))
-                self.assertEqual(obs[1,True].hi,math.inf)
+                self.assertTrue(math.isfinite(obs[1,True].hi))
+                from tile_test.traffic.optimization import known_arc
+                self.assertTrue(known_arc(obs[1,True]))
             else:self.assertEqual(obs[1,True].estimate,math.inf)
+
+    def test_isolated_endpoint_closure_sliver_stays_uncertain(self):
+        a,b=BASE,east(BASE,100)
+        car=profiles(raw([a,b],[((1,2),{})]))['car']
+        feature=Feature((a,east(a,1)),'residential',0.,0.,True,False)
+        obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
+        self.assertEqual(obs[0,True].state,'ambiguous')
+        self.assertEqual(obs[0,True].hi,math.inf)
 
     def test_real_short_interior_closure_is_not_filtered(self):
         a,b=BASE,east(BASE,100)

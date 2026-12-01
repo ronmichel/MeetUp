@@ -339,7 +339,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # tiles first. Never skip the final proof for the pinned data.
             defer=False
             if (vector_tiles and not raster_tiles and obs and result is not None
-                    and not any(o.estimate==inf for o in obs.values()) and not cache_only
+                    and not cache_only
                     and allow_network() and not client.disabled and run.requests<run.max_requests
                     and run.iterations<run.max_iterations and run.remaining>0.):
                 nominal_tiles,_=await execute(needed,profile,matcher,result,sources,obs)

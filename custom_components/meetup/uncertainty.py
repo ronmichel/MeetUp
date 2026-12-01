@@ -320,7 +320,7 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=(),zone_walking_graph=None,zone_approach_cache=None):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=(),zone_walking_graph=None,zone_approach_cache=None,open_node_index=None):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
@@ -343,7 +343,7 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
         foot=tuple(connector_speeds or (5./3.6,)*len(points))
         batch,work,status=fixed_car_batch(profiles,coverage,points,accuracy,selected,modes,speeds,radii,foot,cases,
             traffic_overlay=traffic_overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_walking_graph,
-            zone_approach_cache=zone_approach_cache,cancel=cancel)
+            zone_approach_cache=zone_approach_cache,cancel=cancel,index=open_node_index)
         base.update(uncertainty_solver='batched_fixed_car_reverse',uncertainty_work=work,uncertainty_status=status)
         if batch is None:
             base['uncertainty_failed_scenarios']=len(cases)

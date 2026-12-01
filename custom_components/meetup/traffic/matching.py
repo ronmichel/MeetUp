@@ -476,19 +476,37 @@ class Matcher:
                 # Combine contiguous contributions from the entire feature
                 # before rejecting tiny endpoint overhangs. Keep genuine
                 # interior intervals and short fully covered OSM segments.
+                merged_hits={}
                 for key,rows in closure_hits.items():
                     merged=[]
                     for lo,hi,error in sorted(rows):
                         if merged and lo<=merged[-1][1]+1e-9:
                             a,b,err=merged[-1];merged[-1]=(a,max(b,hi),max(err,error))
                         else:merged.append((lo,hi,error))
-                    length=self.profile.graph.edges[key[0]].length
-                    for lo,hi,error in merged:
-                        if (lo<=1e-9 or hi>=1.-1e-9) and (hi-lo)*length<min(3.,.5*length):
-                            # Ambiguous evidence: do not hard-close the
-                            # adjacent road, nor certify it as known open.
-                            ambiguous[key]=inf
-                            if trace:rejected.add(key)
+                    merged_hits[key]=merged
+                # A tiny endpoint overlap is a junction drawing artefact
+                # when the same directed feature already covers a genuine
+                # adjacent interval reaching that exact shared node.
+                # Preserve uncertainty for unsupported isolated slivers.
+                g=self.profile.graph
+                regular_nodes=defaultdict(set)
+                def sliver(key,lo,hi):
+                    return (lo<=1e-9 or hi>=1.-1e-9) and (hi-lo)*g.edges[key[0]].length<min(3.,.5*g.edges[key[0]].length)
+                for key,rows in merged_hits.items():
+                    e=g.edges[key[0]]
+                    for lo,hi,_ in rows:
+                        if sliver(key,lo,hi):continue
+                        if lo<=1e-9:regular_nodes[e.u].add(key[0])
+                        if hi>=1.-1e-9:regular_nodes[e.v].add(key[0])
+                for key,rows in merged_hits.items():
+                    e=g.edges[key[0]]
+                    for lo,hi,error in rows:
+                        if sliver(key,lo,hi):
+                            adjacent=bool((lo<=1e-9 and regular_nodes[e.u]-{key[0]}) or
+                                          (hi>=1.-1e-9 and regular_nodes[e.v]-{key[0]}))
+                            if not adjacent:
+                                ambiguous[key]=inf
+                                if trace:rejected.add(key)
                             continue
                         intervals[key].append((lo,hi,inf))
                         if trace:accepted.add(key);max_error=max(max_error,error)

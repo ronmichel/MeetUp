@@ -187,3 +187,85 @@ class FixedZoneAudit(unittest.TestCase):
             lambda j,f:known_open(obs,car,j,f),lambda a,f:known_departure_open(obs,a,f))
         self.assertIsNotNone(candidate)
         self.assertGreater(candidate[2],.01)
+
+    def test_zone_approach_closed_local_island_does_not_invalidate_proof(self):
+        from tile_test.zone_approach import ZoneApproach
+        from tile_test.search import TileCoverage,point_tile
+        from tile_test.tile_grid import pixel_to_latlon,xyz
+        tile=xyz(BASE);a=pixel_to_latlon(*tile,2048,2048)
+        b=east(a,60);c=north(a,40);d=east(c,20)
+        # Separate local road/foot island, no directed route to the zone.
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{})]))
+        approach=ZoneApproach(pp['car'],pp['walking'].graph,b,150)
+        coverage=TileCoverage(frozenset({point_tile(a)}))
+        self.assertTrue(any(u not in approach.labels for u in approach.nodes))
+        self.assertTrue(approach.complete(coverage))
+
+    def test_recovered_nearest_foot_island_can_be_sealed(self):
+        from tile_test.zone_approach import ZoneApproach
+        from tile_test.search import TileCoverage,point_tile
+        from tile_test.tile_grid import pixel_to_latlon,xyz
+        tile=xyz(BASE);a=pixel_to_latlon(*tile,2048,2048)
+        b=east(a,50);c=north(b,20);d=east(c,10)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((3,4),{'highway':'footway'})]))
+        approach=ZoneApproach(pp['car'],pp['walking'].graph,c,100)
+        self.assertTrue(approach.recovered)
+        self.assertTrue(approach.complete(TileCoverage(frozenset({point_tile(a)}))))
+
+    def test_downstream_closure_reports_block_after_direct_egress_attempt(self):
+        a=BASE;b=east(a,400);start=interpolate(a,b,.3)
+        pp=profiles(raw([a,b],[((1,2),{'oneway':'yes','maxspeed':'36'})]))
+        car=pp['car'];base=car.base_times[0,True]
+        kw=dict(car_times={(0,True):math.inf},car_pieces={(0,True):((0.,.6,base),(.6,1.,math.inf))})
+        result,bounds=solve(pp,start,b,radius=30,**kw)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'traffic_strict_start_blocked')
+        self.assertAlmostEqual(bounds['traffic_blocked_start'][2],.3,places=5)
+        # Wider zone attachment domain admits the same drive-to-boundary
+        # route, rather than forcing an unnecessary alternative GPS snap.
+        result,_=solve(pp,start,b,radius=200,**kw)
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result['car_drive_seconds'][0],distance(a,b)*.3/10.,places=5)
+        self.assertAlmostEqual(result['car_target_walk_seconds'][0],distance(a,b)*.4/FOOT,places=5)
+
+    def test_fully_closed_mobile_start_reports_block_without_other_graph_search(self):
+        a=BASE;b=east(a,100);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{}),((2,3,4),{})]))
+        car=pp['car'];times={k:math.inf for k in car.arc_by_key if k[0]==0}
+        start=interpolate(a,b,.5)
+        r,bb=solve_profiles(pp,[start,d],['car','walking'],[CAP,FOOT],100,
+            optimize_car_snaps=True,car_start_walk=(False,False),car_times=times,traffic_sources={0})
+        self.assertIsNone(r)
+        self.assertEqual(bb['skip_reason'],'traffic_strict_start_blocked')
+        self.assertIsNone(bb['traffic_blocked_start_target_m'])
+
+    def test_downstream_closure_at_junction_keeps_partial_target_on_other_edge(self):
+        a=BASE;b=east(a,100);c=north(b,200)
+        pp=profiles(raw([a,b,c],[((1,2),{'oneway':'yes','maxspeed':'36'}),((2,3),{'oneway':'yes','maxspeed':'36'})]))
+        car=pp['car'];base=car.base_times[1,True]
+        result,_=solve(pp,b,c,radius=100,car_times={(1,True):math.inf},
+                       car_pieces={(1,True):((0.,.75,base),(.75,1.,math.inf))})
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result['car_drive_seconds'][0],distance(b,c)*.75/10.,places=5)
+        self.assertAlmostEqual(result['car_target_walk_seconds'][0],distance(b,c)*.25/FOOT,places=5)
+
+    def test_reverse_sensitivity_deadline_returns_no_partial_estimate(self):
+        a=BASE;b=east(a,100)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        car=pp['car']
+        costs,work,status=reverse_costs(car,[(0,.2,0.)],[(0,.8,0.)],FOOT,CAP,
+                                         deadline=1.,clock=lambda:2.)
+        self.assertEqual(status,'time_limit')
+        self.assertEqual(costs,{})
+        self.assertEqual(work,0)
+
+    def test_fixed_batch_budget_expiry_keeps_nominal_route(self):
+        from tile_test.fixed_car_sensitivity import fixed_car_batch
+        a=BASE;b=east(a,100)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        result,_=solve(pp,a,b)
+        batch,work,status=fixed_car_batch(pp,None,[a,b],[5.,0.],result,['car','stationary'],
+                  [CAP,0.],(100.,100.),(FOOT,0.),[[east(a,5),b]],time_budget=0.)
+        self.assertIsNone(batch)
+        self.assertEqual(status,'time_limit')
+        self.assertGreater(result['travel_seconds'],0.)

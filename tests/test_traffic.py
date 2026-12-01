@@ -127,7 +127,7 @@ class PiecewiseTests(unittest.TestCase):
         middle=lambda x,y:((x[0]+y[0])/2,(x[1]+y[1])/2)
         obs,_,_,_=m.observations({xyz(a):Tile((Feature((middle(a,c),middle(b,d)),'residential',0.,0.,True,True),),time.monotonic()+100)},{})
         self.assertEqual(obs[0,True].state,'ambiguous');self.assertEqual(obs[1,True].state,'ambiguous');self.assertTrue(math.isfinite(obs[0,True].estimate))
-    def test_closure_endpoint_sliver_is_ambiguous_not_hard_block(self):
+    def test_closure_endpoint_sliver_at_confirmed_junction_is_not_a_block(self):
         a,b,c=BASE,east(BASE,100),east(BASE,200)
         car=profiles(raw([a,b,c],[((1,2),{}),((2,3),{})]))['car']
         for overhang in (.05,4.):
@@ -137,10 +137,20 @@ class PiecewiseTests(unittest.TestCase):
             obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
             self.assertEqual(obs[0,True].estimate,math.inf)
             if overhang<3.:
-                self.assertEqual(obs[1,True].state,'ambiguous')
+                self.assertEqual(obs[1,True].state,'unmonitored')
                 self.assertTrue(math.isfinite(obs[1,True].estimate))
-                self.assertEqual(obs[1,True].hi,math.inf)
+                self.assertTrue(math.isfinite(obs[1,True].hi))
+                from tile_test.traffic.optimization import known_arc
+                self.assertTrue(known_arc(obs[1,True]))
             else:self.assertEqual(obs[1,True].estimate,math.inf)
+
+    def test_isolated_endpoint_closure_sliver_stays_uncertain(self):
+        a,b=BASE,east(BASE,100)
+        car=profiles(raw([a,b],[((1,2),{})]))['car']
+        feature=Feature((a,east(a,1)),'residential',0.,0.,True,False)
+        obs,_,_,_=Matcher(car).observations({xyz(a):Tile((feature,),time.monotonic()+100)},{})
+        self.assertEqual(obs[0,True].state,'ambiguous')
+        self.assertEqual(obs[0,True].hi,math.inf)
 
     def test_real_short_interior_closure_is_not_filtered(self):
         a,b=BASE,east(BASE,100)
@@ -283,6 +293,24 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r['car_drive_seconds'][0],0.)
         self.assertAlmostEqual(r['travel_seconds'],distance(start,zone)/(5/3.6),places=5)
         self.assertEqual(r['snap_domain_m'],[100,500.])
+
+    async def test_mobile_target_can_recover_blocked_strict_car_start(self):
+        from test_car_snap_recovery_0332 import north
+        a=BASE;b=east(a,100);c=north(a,25);d=north(b,25);start=interpolate(a,b,.5)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((1,3,4,2),{'maxspeed':'36'})]))
+        args=dict(profiles=pp,points=[start,d],modes=['car','walking'],speeds=[CAP,5/3.6],max_snap=100,
+                  optimize_car_snaps=True,car_start_walk=(False,False),connector_speeds=(5/3.6,5/3.6))
+        initial,bounds=solve_profiles(**args)
+        self.assertIsNotNone(initial)
+        features=(Feature((a,b),'residential',0.,0.,True,True),Feature((b,a),'residential',0.,0.,True,True))
+        client=FakeClient({})
+        for tile in {xyz(a),xyz(b)}:client.cache['vector',tile]=Tile(features,time.monotonic()+120)
+        r,bb,meta,_=await route(client,{},Run.start(),Matcher(pp['car']),self.execute,args,initial,bounds,{0},
+                full_snap_coverage=True,gps_accuracy=(60.,0.))
+        self.assertIsNotNone(r)
+        self.assertTrue(r['traffic_gps_recovery_assumed'])
+        self.assertFalse(meta['traffic_model_complete'])
+        self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
 
     async def test_unmonitored_cached_no_extra_fetch_and_no_requests_in_retry(self):
         a,b=BASE,east(BASE,200);p=profiles(raw([a,b],[((1,2),{})]));args=dict(profiles=p,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)

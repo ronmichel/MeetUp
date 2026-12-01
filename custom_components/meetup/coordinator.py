@@ -376,6 +376,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._gps_traffic_sensitivity=None
         self._static_mixed_memo=None
         self._traffic_witness=None
+        self._clear_car_graph_memos()
+        self._zone_local_walk_memo=None
+
+    def _clear_car_graph_memos(self):
+        self._zone_walk_graph_memo=None
+        self._static_recovery_memo=None
+        self._static_outside_memo=None
 
     def apply_source_settings(self):
         """Called under the maintenance lock, before taking a new snapshot."""
@@ -1327,6 +1334,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.uncertainty_key=None
         self.uncertainty_result=None
         self.cache, self.graph = cache, graph
+        self._clear_car_graph_memos()
         self._layered_static_memo=None
         self._layered_uncertainty_context=None
         self._static_mixed_memo=None
@@ -1415,6 +1423,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._walking_search_memo={}
         self._static_mixed_memo=None
         self._traffic_witness=None
+        self._clear_car_graph_memos()
+        self._zone_local_walk_memo=None
         self.graph=saved['graph'];self._graph_kind=saved['kind']
         self.cache=saved['cache'];self.active_records=dict(saved['records'])
         self.protect_active_tiles()
@@ -3043,6 +3053,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         zone_target='stationary' in modes and self.source_is_zone(members[modes.index('stationary')][0])
         zone_walking_graph=None
         zone_approach_cache=None
+        if not zone_target:
+            self._zone_walk_graph_memo=None
+            self._zone_local_walk_memo=None
         if zone_target:
             # Do not burden every car graph activation with a pedestrian
             # profile. Only a selected zone needs the auxiliary walking graph.
@@ -3064,13 +3077,19 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                        if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
                         if local_records and len(local_records)<len(self.active_records) and clean:
                             local_coverage=TileCoverage(frozenset(local_records))
-                            raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
-                            walking=from_osm(raw,cancel=self.search_cancel_probe())
+                            local_memo=getattr(self,'_zone_local_walk_memo',None)
+                            if (local_memo is not None and local_memo[0]==zone_key and local_memo[1].keys()==local_records.keys()
+                                    and all(local_memo[1][k] is r or local_memo[1][k]==r for k,r in local_records.items())):
+                                walking=local_memo[2]
+                            else:
+                                raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
+                                walking=from_osm(raw,cancel=self.search_cancel_probe())
+                                self._zone_local_walk_memo=(zone_key,dict(local_records),walking)
                             cache={}
                             domains={normal,max(normal,float(self.settings.get('car_target_recovery_m',500)))}
                             approaches=[get_approach(profiles['car'],walking,target,r,cache,cancel=self.search_cancel_probe())
                                         for r in sorted(domains)]
-                            if all(a.choices() and a.complete(local_coverage) for a in approaches):
+                            if all(a.choices() and a.complete(local_coverage,cancel=self.search_cancel_probe()) for a in approaches):
                                 return walking,cache
                         raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
                         return from_osm(raw,cancel=self.search_cancel_probe()),{}
@@ -3276,7 +3295,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and witness[0] is profiles['car'] and witness[1] is index
                         and witness[2] is client and witness[3]==witness_key
                         and len(witness)>5 and len(witness[5])==len(points)
-                        and all(distance(a,b)<=1000. for a,b in zip(witness[5],points))) else ()
+                        and all(distance(a,b)<=3000. for a,b in zip(witness[5],points))) else ()
                     async def evaluate_traffic():
                         return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy,zone_recovery_radius=expanded[modes.index('stationary')] if zone_target else None)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
@@ -3708,7 +3727,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache,open_node_index=profiles[2]),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')

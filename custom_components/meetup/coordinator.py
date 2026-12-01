@@ -3028,13 +3028,30 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         hints[i,target]=values[g[0]]
         mixed=tuple(self.physical_mixed_routing()[g[0]] for g in members)
         zone_target='stationary' in modes and self.source_is_zone(members[modes.index('stationary')][0])
+        zone_walking_graph=None
+        zone_approach_cache=None
+        if zone_target:
+            # Do not burden every car graph activation with a pedestrian
+            # profile. Only a selected zone needs the auxiliary walking graph.
+            # Reuse it and its reverse egress labels on the same OSM snapshot.
+            zone_memo=getattr(self,'_zone_walk_graph_memo',None)
+            if zone_memo is None or zone_memo[0] is not self.graph:
+                if 'walking' in profiles:
+                    zone_walking_graph=profiles['walking'].graph
+                else:
+                    def build_zone_walk():
+                        raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
+                        return from_osm(raw,cancel=self.search_cancel_probe())
+                    zone_walking_graph=await self.hass.async_add_executor_job(build_zone_walk)
+                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,{})
+            zone_walking_graph,zone_approach_cache=zone_memo[1:]
         radii=tuple(normal for _ in points)
         # Expand only after no feasible normal-domain route. The configured
         # radius is never reduced. GPS uncertainty is not a free relocation.
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+(min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if mixed[i] else float(self.settings.get('car_gps_recovery_m',500))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target)
+        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         solve_started=time.monotonic()
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
@@ -3606,6 +3623,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if result.get('gps_snap_network_pending'):
                 data.update(uncertainty_status='incomplete_scenarios',uncertainty_method='gps_mixed_static_scenarios')
                 return data
+            zone_memo=getattr(self,'_zone_walk_graph_memo',None)
+            zone_graph=zone_memo[1] if result.get('zone_target_mixed') and zone_memo is not None and zone_memo[0] is self.graph else None
+            zone_cache=zone_memo[2] if zone_graph is not None else None
             traffic_model=getattr(self,'_gps_traffic_sensitivity',None) if traffic else None
             # Do not reuse a cost overlay for a different car graph.
             if traffic_model is not None and traffic_model[0] is not profiles[1]['car']:
@@ -3628,7 +3648,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')

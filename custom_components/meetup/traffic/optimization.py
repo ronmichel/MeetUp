@@ -12,7 +12,7 @@ import logging,time
 from ..logutil import DetailLogger
 _LOG=DetailLogger(__name__)
 from .matching import Observation
-from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices
+from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices
 from ..routing import SnapError, radius_snaps
 
 
@@ -121,7 +121,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     for target,slot in [(False,i)]+([(True,anchor)] if anchor is not None else []):
                         mixed=(args.get('car_start_walk') or (True,)*len(args['points']))[i]
                         if target or mixed:
-                            options=car_attachment_choices(profile,args['points'][slot],radii[slot],target=target,position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
+                            if target:
+                                options=target_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)),zone_walking_graph=args.get('zone_walking_graph'),zone_approach_cache=args.get('zone_approach_cache'),cancel=args.get('cancel'))
+                            else:
+                                options=car_attachment_choices(profile,args['points'][slot],radii[slot],position_filter=eligibility,hint=(args.get('snap_hints') or {}).get((i,target)))
                         else:
                             options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
                         upper_args['snap_options'][i,target]=[v for v in options if known_open(obs,profile,v[0],v[1])]
@@ -181,9 +184,12 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                     continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.
-                snap_options[i,target]=car_attachment_choices(profile,p,radius,target=target,
-                    position_filter=position_allowed(profile,lower_costs,lower_pieces) if lower_pieces else None,
+                options=dict(position_filter=position_allowed(profile,lower_costs,lower_pieces) if lower_pieces else None,
                     extra_fractions=getattr(eligible,'boundaries',None),hint=(args.get('snap_hints') or {}).get((i,target)))
+                if target:
+                    snap_options[i,target]=target_attachment_choices(profile,p,radius,**options,zone_walking_graph=args.get('zone_walking_graph'),zone_approach_cache=args.get('zone_approach_cache'),cancel=args.get('cancel'))
+                else:
+                    snap_options[i,target]=car_attachment_choices(profile,p,radius,**options)
                 continue
             try: current=choices(profile,p,radius,target=target,position_filter=eligible,endpoint_edges=closed)
             except ValueError: current=[]

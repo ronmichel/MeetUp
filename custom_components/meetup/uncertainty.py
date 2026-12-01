@@ -309,7 +309,7 @@ def mixed_preflight(profiles,points,accuracy,selected,modes,speeds):
     return base
 
 
-def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=()):
+def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_snap, *, cancel=None,optimize_car_snaps=False,connector_speeds=None,snap_radii=None,car_start_walk=None,recover_car_start=False,optimize_zone_target=False,traffic_reference=False,traffic_overlay=None,traffic_sources=(),zone_walking_graph=None,zone_approach_cache=None):
     check_cancelled(cancel)
     from .driving import solve_profiles
     base=mixed_preflight(profiles,points,accuracy,selected,modes,speeds)
@@ -333,7 +333,8 @@ def estimate_mixed(profiles,coverage,points,accuracy,selected,modes,speeds,max_s
     kwargs=({'cancel':cancel} if cancel is not None else {})
     if optimize_car_snaps:
         kwargs.update(optimize_car_snaps=True,connector_speeds=connector_speeds,snap_radii=snap_radii,
-                      car_start_walk=car_start_walk,recover_car_start=recover_car_start,optimize_zone_target=optimize_zone_target)
+                      car_start_walk=car_start_walk,recover_car_start=recover_car_start,optimize_zone_target=optimize_zone_target,
+                      zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         if car_start_walk is not None and any(m=='car' and not enabled for m,enabled in zip(modes,car_start_walk)):
             kwargs['coverage']=coverage
     if traffic_overlay is not None:

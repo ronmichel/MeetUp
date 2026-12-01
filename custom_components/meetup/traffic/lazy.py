@@ -232,6 +232,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     while True:
         check_cancelled(cancel)
         gate_preapproved=False
+        gate_rejected=False
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
@@ -285,6 +286,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 if defer and before_fetch is not None:
                     defer=await before_fetch(result,bounds,obs,raster_tiles)
                     gate_preapproved=defer
+                    gate_rejected=not defer
             if defer:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
                 proof_pending=True;proof_deferred+=1
@@ -303,6 +305,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         if local_gap is not None and local_gap<=tolerance+1e-8:
             _DETAIL.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
             break
+        if gate_rejected:
+            blocked='osm_first';break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
         query_result=optimistic if optimistic is not None and (incumbent is not None or result is None) else result or incumbent

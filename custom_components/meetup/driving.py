@@ -421,6 +421,14 @@ def car_attachment_choices(profile,p,radius,*,target=False,position_filter=None,
                    position_filter=position_filter,extra_fractions=fractions)
 
 
+def target_attachment_choices(profile,p,radius,*,position_filter=None,extra_fractions=None,hint=None,zone_walking_graph=None,zone_approach_cache=None,cancel=None):
+    if zone_walking_graph is None:
+        return car_attachment_choices(profile,p,radius,target=True,position_filter=position_filter,extra_fractions=extra_fractions,hint=hint)
+    from .zone_approach import get_approach
+    approach=get_approach(profile,zone_walking_graph,p,radius,zone_approach_cache,cancel=cancel)
+    return approach.choices(position_filter,extra_fractions or getattr(position_filter,'boundaries',None),cancel=cancel)
+
+
 class CostOverlay:
     """Validated, immutable costs scoped to exactly one car profile.
 
@@ -519,7 +527,7 @@ def minimax_fractions(lines):
     return fractions
 
 
-def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False):
+def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, coverage=None, candidates=None, alternative=False, car_times=None, traffic_sources=None, car_pieces=None, fixed_progress=None, preferred=None, preference_extra_seconds=0., snap_options=None, allowed_arcs=None, verified_stop_edges=None, verified_stop_filter=None, optimistic_boundary=False, fixed_astar=True, fixed_two_sided=True, fixed_proof_horizon=0., overlay=None, cancel=None, optimize_car_snaps=False, connector_speeds=None, snap_radii=None, snap_hints=None, car_start_walk=None, recover_car_start=False, optimize_zone_target=False, walking_start_choices=None, capture_route=False, zone_walking_graph=None, zone_approach_cache=None):
     """Exact shared local-road minimax on frozen directed profile costs.
 
     Turn-restricted state is distinct from physical arrival at a candidate.
@@ -667,6 +675,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     gps_network_pending=False
     gps_frontier=set()
     gps_diagnostics={}
+    if zone_approach_cache is None: zone_approach_cache={}
+    zone_approaches={}
     def attachment_options(i,target,position_filter,endpoint_edges):
         nonlocal gps_network_pending
         slot=anchor if target else i
@@ -704,6 +714,12 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                 # another. The optimistic lower solve uses the same snap.
                 found=[c for c in found if c in snap_options[key]]
             return found
+        if target and optimized(i) and optimize_zone_target and zone_walking_graph is not None:
+            from .zone_approach import get_approach
+            approach=get_approach(profile,zone_walking_graph,points[slot],radii[slot],zone_approach_cache,cancel=cancel)
+            zone_approaches[i]=approach
+            if key in snap_options:return snap_options[key]
+            return approach.choices(position_filter,getattr(position_filter,'boundaries',None),cancel=cancel)
         if key in snap_options: return snap_options[key]
         if not target and modes[i]=='walking' and walking_start_choices and i in walking_start_choices:
             return [walking_start_choices[i]]
@@ -953,6 +969,12 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             network=[graph.nodes[state[0]]]
         if not network and tuple(points[i])!=tuple(destination):
             return None  # do not invent a route without a witness
+        if i in zone_approaches and anchor is not None:
+            target=final_snaps.get(i,(None,None))[1]
+            if target is None:return [] if tuple(points[i])==tuple(destination) else None
+            foot_path=zone_approaches[i].geometry(*target)
+            if foot_path is None:return None
+            return route_features(points[i],destination,network,'car',strict=strict_gps(i),fixed=False)+foot_path
         return route_features(points[i],destination,network,'car' if modes[i]=='car' else 'foot',
                               strict=strict_gps(i),fixed=anchor is not None)
     if pos is not None:
@@ -977,7 +999,9 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
         result['car_connector_speed_kmh']=[v*3.6 if m=='car' else None for m,v in zip(modes,foot)]
         result['snap_candidate_counts']=candidate_counts
         result['snap_target_candidate_counts']=target_counts
-        result['snap_connector_model']='mapped_obstacle_filtered_straight_walk'
+        result['snap_connector_model']='mapped_walking_zone_egress' if zone_approaches else 'mapped_obstacle_filtered_straight_walk'
+        if zone_approaches:
+            result['zone_walking_recovered']=any(a.recovered for a in zone_approaches.values())
         if anchor is not None or best_arrivals is not None:
             starts=[None]*n;targets=[None]*n;walk_start=[0.]*n;walk_end=[0.]*n;correction=[0.]*n
             for k,i in enumerate(mobile):
@@ -1047,7 +1071,10 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     bounds={'skip_reason':'not_evaluated'}
     if gps_network_pending:
         bounds={'skip_reason':'gps_public_network_incomplete'}
-    if not gps_network_pending and index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (optimize_car_snaps or not alternative or result is None))):
+    zone_complete=not zone_approaches or all(a.complete(coverage,max(fixed_proof_horizon,result['individual_seconds'][i] if result is not None else inf)*foot[i]) for i,a in zone_approaches.items())
+    if not zone_complete and not gps_network_pending:
+        bounds={'skip_reason':'zone_walking_domain_incomplete'}
+    if zone_complete and not gps_network_pending and index is not None and allowed_arcs is None and (optimistic_boundary or (not snap_options and (optimize_car_snaps or not alternative or result is None))):
         clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf) if coverage.contains(p) else 0. for i,p in enumerate(points))
         if all(d>o+SAFETY_M for d,o in zip(clearance,(radii if optimize_car_snaps or alternative or snap_options or optimistic_boundary else offsets))):
             scores={c.key:[inf]*n for c in candidates if c.key is not None}

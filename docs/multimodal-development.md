@@ -75,3 +75,11 @@ with two open original endpoints and includes a conservative geometric lower
 bound for each taxi source. Its premises (clean additive topology, full-way
 query completeness, sealed snaps, complete frontier, valid relaxed costs) still
 need to be checked by the real coordinator before passing bounds to certification.
+
+Geographic integration gate: geographic_proof computes a static local / outside
+lower bound independently of any nominal or pessimistic traffic ETA, verifies the
+full attachment radii and clean map, and weakens the outside bound for unknown
+interior incidence on overhanging ways. Strict Car mixed cases deliberately use
+only a global geometric lower bound until main-component stability is proven.
+This is a conditional finite-transfer-model bound, not a proof of arbitrary
+unmodeled transitions or incomplete OSM data.

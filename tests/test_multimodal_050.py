@@ -397,3 +397,26 @@ class LayeredTests(unittest.TestCase):
         self.assertEqual(layered_attachment_lower({'walking':w},sealed_end,(p,p),(1.,10.),
                           taxi_indices=(1,),sealed=True),
                          first_attachment_lower(sealed_end,(p,p),(1.,10.),sealed=True))
+
+
+    def test_geographic_proof_keeps_static_lower_separate_from_traffic_upper(self):
+        from tile_test.multimodal_adapters import LocalProblem,geographic_proof
+        from tile_test.search import Candidate
+        from types import SimpleNamespace
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        origins=(w.graph.nodes[1],w.graph.nodes[2])
+        sources=(Source('taxi',1.,(at(w,1),)),Source('taxi',1.,(at(w,2),)))
+        problem=LocalProblem(sources,origins,None,None,(frozenset(),)*2)
+        static=problem.solve(profiles)
+        from tile_test.search import TileCoverage,point_tile
+        coverage=TileCoverage(frozenset(point_tile(p) for p in origins))
+        candidates=(Candidate(None,1000.,(500.,500.)),)
+        proof=geographic_proof(profiles,problem,static,coverage,candidates,(10.,10.),(5.,5.),
+                               clean=True,upper_seconds=static.travel_seconds+100.)
+        self.assertTrue(proof.snap_covered)
+        self.assertLessEqual(proof.lower_seconds,static.travel_seconds+1e-8)
+        bad=geographic_proof(profiles,problem,static,coverage,candidates,(10.,10.),(5.,5.),clean=False)
+        self.assertFalse(bad.snap_covered)
+        self.assertEqual(bad.outside_seconds,0.)

@@ -269,3 +269,113 @@ def layered_attachment_lower(profiles,result,origins,speed_caps,*,taxi_indices,
                                       for j in range(len(origins)) if j!=i))
                 values[i]=min(values[i],bound)
     return tuple(values)
+
+
+
+@dataclass(frozen=True,slots=True)
+class GeographicProof:
+    """Conservative bounds in the stated local transfer/OSM model."""
+    lower_seconds: float
+    outside_seconds: float
+    snap_covered: bool
+    frontier_pending: bool
+    reason: str
+
+
+def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap_radii,
+                     *,clean,upper_seconds=inf,cancel=None):
+    """Combine static local and geographic bounds; never certify nominal traffic.
+
+    All radii are full modeled domains, including the fixed target if present.
+    The existing tile bounds use full geometric speed caps and an explicit
+    uncharged correction radius for strict Car. Interior first attachments
+    on overhanging ways can bypass a tile boundary: include them separately,
+    even for a newly eligible meeting edge of a non-taxi participant.
+    """
+    from .bounds import geometric_lower_seconds
+    from .search import SAFETY_M,strictly_covered
+    check_cancelled(cancel)
+    sources=problem.sources
+    points=problem.origins+(() if problem.target_point is None else (problem.target_point,))
+    speeds=tuple(speed_caps)+(() if problem.target_point is None else (0.,))
+    radii=tuple(snap_radii)
+    if len(radii)!=len(points) or len(speeds)!=len(points):
+        raise ValueError('Invalid proof dimension')
+    if any(not isfinite(r) or r<0 for r in radii) or any(not isfinite(v) or v<=0 for v in speed_caps):
+        raise ValueError('Invalid proof domain')
+    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
+    free_full=free+(() if problem.target_point is None else (0.,))
+    free_seconds=tuple(r/v for r,v in zip(free,speed_caps))
+    air=geometric_lower_seconds(points,speeds,{'gps_free_snap_m':free_full})
+    clearance=tuple(min((c.clearance_m[i] for c in candidates),default=inf)
+                    if coverage.contains(p) else 0. for i,p in enumerate(points))
+    sealed=clean and all(d>r+SAFETY_M for d,r in zip(clearance,radii))
+    boxes={}
+    car=profiles.get('car')
+    pending=False
+    if car is not None:
+        # A competing public component may connect to the main network as
+        # new ways arrive. A larger newly discovered main component is also
+        # possible: do not certify strict snaps while the current main
+        # component has an open node (or any competing snap exists).
+        components,main=car.gps_components if any(s.mode=='car' for s in sources) else ({},None)
+        if main is not None:
+            wanted={main}
+            for c in problem.competing_components:wanted.update(c)
+            for n,(node,component) in enumerate(components.items()):
+                if n&255==0:check_cancelled(cancel)
+                if component in wanted and not strictly_covered(car.graph.nodes[node],coverage.keys,boxes):
+                    pending=True;break
+        # Strict main-network ranking also depends on undiscovered remote
+        # components. Without a sealed full graph this remains conditional;
+        # use only the global geometric bound for strict Car mixed problems.
+        if any(s.mode=='car' for s in sources):sealed=False
+    if not sealed or pending:
+        return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed')
+    safety=SAFETY_M/min(speed_caps)
+    if problem.target_point is None:
+        escape=max(0.,min((c.lower_cost for c in candidates),default=inf)-max(free_seconds,default=0.)-safety)
+        outside=[escape]*len(sources)
+    else:
+        if any(len(c.source_lower_seconds)!=len(points) for c in candidates):
+            return GeographicProof(min(upper_seconds,air),0.,True,False,'missing_fixed_frontier')
+        outside=[max(0.,min((c.source_lower_seconds[i] for c in candidates),default=inf)-free_seconds[i]-safety)
+                 for i in range(len(sources))]
+    # A full way may extend outside the loaded cells. Unknown parallel
+    # incidence on an old segment can permit a new interior transfer or
+    # meeting point without visiting an old open node first. Use a purely
+    # geometric box bound for all sources on such segments, independent
+    # of uncertain turn/restriction topology.
+    from .routing import unit_vector
+    from .graph_bounds import _arc_box,_box_distance
+    vectors=tuple(unit_vector(p) for p in problem.origins)
+    target=unit_vector(problem.target_point) if problem.target_point is not None else None
+    seen=set()
+    for profile in profiles.values():
+        g=profile.graph
+        for n,e in enumerate(g.edges):
+            if n&255==0:check_cancelled(cancel)
+            a,b=g.nodes[e.u],g.nodes[e.v]
+            if strictly_covered(a,coverage.keys,boxes) or strictly_covered(b,coverage.keys,boxes):continue
+            key=tuple(sorted((a,b)))
+            if key in seen:continue
+            seen.add(key)
+            box=_arc_box(unit_vector(a),unit_vector(b))
+            ds=tuple(max(0.,_box_distance(v,box)-r) for v,r in zip(vectors,free))
+            for i,cap in enumerate(speed_caps):
+                prefix=ds[i]/cap
+                bound=(prefix+_box_distance(target,box)/cap if target is not None else
+                       max(prefix,*((ds[i]+ds[j])/(cap+speed_caps[j])
+                                   for j in range(len(ds)) if j!=i)))
+                outside[i]=min(outside[i],max(0.,bound-safety))
+    # No-route local cases cannot establish a finite incumbent; outside
+    # estimates are still useful but never infer global infeasibility here.
+    if not static.routes:
+        return GeographicProof(min(upper_seconds,air),min(outside,default=0.),True,False,'no_local_witness')
+    local=static.individual_seconds
+    if problem.target_point is not None:
+        lower=max(min(t,b) for t,b in zip(local,outside))
+    else:
+        lower=min(static.travel_seconds,min(outside))
+    return GeographicProof(min(upper_seconds,max(air,lower)),min(outside),True,False,
+                           'conditional_static_transfer_model')

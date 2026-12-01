@@ -26,3 +26,11 @@ Next integration gates (not implemented by this milestone):
 4. Only then change the release version, merge and publish.
 
 The old engine is unchanged; no production result uses the new solver.
+
+Second milestone: explicit stopping intervals are intersected with continuous
+arrival envelopes; route witnesses include car stop support and per-layer
+GeoJSON. A conditional local frozen lower/upper pair validates pointwise cost
+ordering. First-attachment prefix labels include DRIVE, even when it is not a
+legal terminal layer; conservative cutoffs are retained when pruning. These
+adapters are not yet wired to actual OSM coverage and TomTom observation
+certificates. No production dispatch or release version change.

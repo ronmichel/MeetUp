@@ -76,7 +76,7 @@ class LayeredTests(unittest.TestCase):
         result=fixed(profiles,s,3,overlay=overlay)
         self.assertEqual(result.travel_seconds,200.)
         self.assertFalse(any(isinstance(x,Transfer) for x in result.routes[0].steps))
-        result=fixed(profiles,s,3,allowed_arcs=set(),verified_stop=lambda j,f:False)
+        result=fixed(profiles,s,3,allowed_arcs=set(),stop_ranges={})
         self.assertEqual(result.travel_seconds,200.)
 
     def test_interior_meeting_with_direct_start(self):
@@ -128,3 +128,60 @@ class LayeredTests(unittest.TestCase):
     def test_cancel_before_search(self):
         with self.assertRaises(SearchSuperseded):
             solve_local({},(),cancel=lambda:True)
+
+
+    def test_verified_car_stop_interval_is_part_of_minimax_domain(self):
+        w=profile([(1,2,100,True,True)])
+        c=profile([(1,2,100,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        r=solve_local(profiles,(Source('walking',1.,(at(w,1),)),
+                                 Source('car',1.,(at(c,2),),traffic=True)),
+                      stop_ranges={0:((.4,.6),)})
+        self.assertAlmostEqual(r.travel_seconds,40.)
+        self.assertAlmostEqual(r.routes[1].car_stop[1],.4)
+
+    def test_boundary_labels_include_nonterminal_drive_and_safe_cutoff(self):
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        # Upper restriction permits boarding at node 2 only, so the drive
+        # arrival at 3 cannot be used as a legal pedestrian terminal.
+        r=solve_local(profiles,(Source('taxi',1.,(at(w,1),),traffic=True),),
+                      target_point=w.graph.nodes[4],target_attachments=((at(w,4),),),
+                      stop_ranges={0:((0.,0.),)},open_nodes=((3,w.graph.nodes[3]),))
+        self.assertAlmostEqual(r.travel_seconds,2150.)
+        self.assertAlmostEqual(r.boundary[0][2][0],300.)
+        self.assertAlmostEqual(r.cutoff[0],2150.)
+
+
+    def test_frozen_local_pair_and_route_geometry(self):
+        from tile_test.multimodal_adapters import frozen_pair,route_features
+        # Realistic geometry for the path witness; synthetic distances
+        # are still used by the independent time oracle.
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        source=Source('taxi',1.,(at(w,1),),traffic=True)
+        kwargs=dict(target_point=w.graph.nodes[4],target_attachments=((at(w,4),),))
+        pair=frozen_pair(profiles,(source,),upper_allowed_arcs={(0,True),(0,False)},
+                         upper_overlay=CostOverlay(c,{(0,True):500.}),**kwargs)
+        self.assertAlmostEqual(pair.lower.travel_seconds,350.)
+        self.assertAlmostEqual(pair.upper.travel_seconds,650.)
+        self.assertAlmostEqual(pair.local_gap,300.)
+        features=route_features(profiles,source,pair.upper.routes[0],w.graph.nodes[1],w.graph.nodes[4])
+        self.assertEqual([x['properties']['mode'] for x in features],['foot','car','foot'])
+        self.assertEqual([x['properties']['purpose'] for x in features],['walking_access','driving','walking_egress'])
+        no_traffic=frozen_pair(profiles,(source,),upper_allowed_arcs=set(),**kwargs)
+        self.assertAlmostEqual(no_traffic.upper.travel_seconds,2150.)
+        with self.assertRaises(ValueError):
+            frozen_pair(profiles,(source,),lower_overlay=CostOverlay(c,{(0,True):600.}),
+                        upper_overlay=CostOverlay(c,{(0,True):500.}),upper_allowed_arcs={(0,True)},**kwargs)
+
+    def test_geographic_first_attachment_bound_is_explicitly_conditional(self):
+        from tile_test.multimodal import LocalResult
+        from tile_test.multimodal_adapters import first_attachment_lower
+        p=(48.,11.)
+        result=LocalResult(None,(),0,(10.,20.),((1,p,(10.,20.)),))
+        self.assertIsNone(first_attachment_lower(result,(p,p),(1.,2.)))
+        self.assertEqual(first_attachment_lower(result,(p,p),(1.,2.),sealed=True),(10.,20.))
+        self.assertEqual(first_attachment_lower(result,(p,),(1.,),sealed=True,fixed_target=p),(10.,))

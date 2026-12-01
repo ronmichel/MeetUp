@@ -242,12 +242,15 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
                   optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)
         initial,bounds=solve_profiles(**args)
         self.assertIsNotNone(initial)
-        feature=Feature((a,b),'residential',0.,0.,True,True)
+        # TomTom direction is determined by the feature orientation;
+        # two_way describes the underlying road, not both observations.
+        features=(Feature((a,b),'residential',0.,0.,True,True),
+                  Feature((b,a),'residential',0.,0.,True,True))
         for accuracy in (5.,60.):
-            client=FakeClient({('vector',xyz(a)):(feature,),('vector',xyz(b)):(feature,)})
+            client=FakeClient({('vector',xyz(a)):features,('vector',xyz(b)):features})
             # Pin the closure before evaluating to isolate the recovery.
-            client.cache['vector',xyz(a)]=Tile((feature,),time.monotonic()+120)
-            client.cache['vector',xyz(b)]=Tile((feature,),time.monotonic()+120)
+            client.cache['vector',xyz(a)]=Tile(features,time.monotonic()+120)
+            client.cache['vector',xyz(b)]=Tile(features,time.monotonic()+120)
             r,bb,meta,_=await route(client,{},Run.start(),Matcher(pp['car']),self.execute,args,initial,bounds,{0},
                 full_snap_coverage=True,gps_accuracy=(accuracy,0.))
             self.assertTrue(meta['traffic_start_blocked_confirmed'])

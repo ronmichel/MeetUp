@@ -73,7 +73,7 @@ def empty_estimate(accuracy, *, fixed=False):
           'uncertainty_scenarios_planned':0,'uncertainty_scenarios':0,'uncertainty_failed_scenarios':0,'uncertainty_recovered_scenarios':0,'uncertainty_status':'unknown'}
 
 
-def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None):
+def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=False,cancel=None,prefer_nearest_target=False):
     """Batch all scenario starts sharing an exact zone into one reverse search."""
     anchor=speeds.index(0)
     batches={}
@@ -90,7 +90,8 @@ def zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,*,alternative=
                 answers[target]={target:(0.,0.,0.)}
             else:
                 try:
-                    result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel)
+                    result=solve_zone(graph,positions,[0.]+[1.]*(len(positions)-1),max_snap,target_radius,alternative=alternative,cancel=cancel,
+                        prefer_nearest_target=prefer_nearest_target,allow_target_recovery=False)
                 except SnapError:
                     result=None
                 answers[target]=None if result is None else {p:(result['individual_m'][i],result['snap_m'][i] if i else 0.,
@@ -181,7 +182,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
     kw={'cancel':cancel} if cancel is not None else {}
     # Use the nominal zone's attachment domain for the fast reverse batch.
     # An expanded nominal radius is not a recovered GPS sample.
-    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,**kw)
+    fixed_results = (zone_scenario_costs(graph,cases,speeds,max_snap,target_radius,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw)
                      if zone else fixed_scenario_costs(graph,cases,speeds,max_snap,**kw)) if fixed else None
     recovered=0
     # Recovery is intentionally offline: use exactly the nominal routing
@@ -194,7 +195,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
                      snap_choices=choices,**kw)
     def zone_sample(q,radius):
         try:
-            return solve_zone(graph,q,speeds,max_snap,radius,**kw)
+            return solve_zone(graph,q,speeds,max_snap,radius,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw)
         except SnapError as exc:
             # The normal zone strategy widens only the target radius.
             if exc.index!=speeds.index(0): raise
@@ -215,7 +216,7 @@ def estimate(graph, coverage, points, accuracy, selected, speeds, max_snap, *, c
                        target=q[anchor],target_radius=extended_radius,**kw)
             if pending or not plan:
                 return None,'network_pending' if pending else 'no_alternative'
-            return solve_zone(graph,q,speeds,max_snap,extended_radius,start_choices=plan,**kw),'alternative_local'
+            return solve_zone(graph,q,speeds,max_snap,extended_radius,start_choices=plan,prefer_nearest_target=bool(selected.get('zone_prefer_nearest_target')),**kw),'alternative_local'
         recovery=recover_local_snap(graph,coverage,q,speeds,max_snap,**kw)
         if recovery.pending or recovery.choices is None:
             return None,'network_pending' if recovery.pending else 'no_alternative'

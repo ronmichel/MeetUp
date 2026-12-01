@@ -670,7 +670,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # certificate may demand more cells. Never trim on every GPS tick.
         seeds={point_tile(p) for p in points}
         prior=self.last_result or {}
-        marker=(tuple(self.physical_modes()),tuple(sorted(seeds)))
+        marker=(tuple(self.physical_modes()),tuple(tuple(p) for p,m in zip(points,self.physical_modes()) if m=='stationary') or tuple(sorted(seeds)))
         compact=(car and len(keys)>max(48,12*len(seeds)) and getattr(self,'_traffic_compaction_marker',None)!=marker
                  and (prior.get('traffic_map_deferred') or (prior.get('search_exhausted') and prior.get('traffic_reason') in
                      ('traffic_no_route','optimality_unproven','unobserved_or_ambiguous_path'))))
@@ -3040,8 +3040,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # Do not burden every car graph activation with a pedestrian
             # profile. Only a selected zone needs the auxiliary walking graph.
             # Reuse it and its reverse egress labels on the same OSM snapshot.
+            zone_key=(tuple(points[modes.index('stationary')]),normal,max(normal,float(self.settings.get('car_target_recovery_m',500))))
             zone_memo=getattr(self,'_zone_walk_graph_memo',None)
-            if zone_memo is None or zone_memo[0] is not self.graph:
+            if zone_memo is None or zone_memo[0] is not self.graph or zone_memo[3]!=zone_key:
                 if 'walking' in profiles:
                     zone_walking_graph=profiles['walking'].graph
                 else:
@@ -3067,8 +3068,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
                         return from_osm(raw,cancel=self.search_cancel_probe()),{}
                     zone_walking_graph,zone_approach_cache=await self.hass.async_add_executor_job(build_zone_walk)
-                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {})
-            zone_walking_graph,zone_approach_cache=zone_memo[1:]
+                zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {},zone_key)
+            zone_walking_graph,zone_approach_cache=zone_memo[1:3]
         radii=tuple(normal for _ in points)
         # Expand only after no feasible normal-domain route. The configured
         # radius is never reduced. GPS uncertainty is not a free relocation.
@@ -3519,7 +3520,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
                 proof_payload=None;zone_domain=None;zone_missing=()
                 try:
-                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
+                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                     error=None
                 except SnapError as exc:
                     error=exc
@@ -3545,7 +3546,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     try:
                         exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,
                             normal,extended,start_choices=plan,progress=self._fixed_progress,
-                            boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True))
+                            boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                         error=None
                     except SnapError as exc:error=exc
                     if exact is None:graph_bounds={'skip_reason':'walking_recovery_route_unproven'}

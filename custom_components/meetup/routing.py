@@ -802,7 +802,7 @@ def reverse_distances(g, target, wanted, cancel=None):
     return settled
 
 
-def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, start_choices=None, progress=None, boundary_probe=None, cancel=None, capture_route=False):
+def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=False, start_choices=None, progress=None, boundary_probe=None, cancel=None, capture_route=False, prefer_nearest_target=False, allow_target_recovery=True):
     """Exact finite-domain pedestrian routes to one fixed zone.
 
     Seed the reversed graph with every admissible destination attachment
@@ -826,6 +826,9 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
                 **({'route_geometry':[[] for _ in points]} if capture_route else {})}
     targets=radius_snaps(graph,target,target_radius,directed_endpoints=True,endpoint_edges=range(len(graph.edges)))
     if not targets: raise SnapError(anchor,'No accessible zone target attachment within configured radius')
+    all_targets=targets
+    if prefer_nearest_target:
+        targets=tuple(c for c in targets if c[2]<=targets[0][2]+.01)
     locations=[target]*len(targets)
     options=list(targets)
     start_slots={}
@@ -880,6 +883,12 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
                 pending[v]=nd;end_offsets[v]=end_offsets[u]
                 heappush(heap,(nd,v))
     missing=tuple(i for i in mobile if i not in chosen)
+    if missing and prefer_nearest_target and allow_target_recovery and len(targets)<len(all_targets):
+        recovered=solve_zone(graph,points,speeds,max_snap,target_radius,alternative=alternative,
+            start_choices=start_choices,progress=progress,boundary_probe=boundary_probe,cancel=cancel,capture_route=capture_route)
+        if recovered is not None:
+            recovered.update(zone_prefer_nearest_target=True,zone_target_snap_recovered=True)
+        return recovered
     if progress is not None:
         progress.update(unreachable=missing,zone_target_candidates=len(targets))
     if boundary_probe is not None:
@@ -904,6 +913,7 @@ def solve_zone(graph, points, speeds, max_snap, target_radius, *, alternative=Fa
             'snap_m':actual,'settled':len(settled),'snap_domain_m':list(radii),
             'snap_strategy':'zone_target_optimized','zone_target_mixed':True,
             'zone_target_candidates':len(targets),'zone_target_walk_seconds':final_walk,
+            'zone_prefer_nearest_target':prefer_nearest_target,
             'zone_start_alternative':bool(alternative or start_choices),
             'walking_snap_recovered':bool(start_choices)}
 

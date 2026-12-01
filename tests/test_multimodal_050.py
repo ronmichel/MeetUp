@@ -511,3 +511,36 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r.feasible)
         self.assertTrue(r.pending)
         self.assertEqual(r.radii,(5.,5.))
+
+
+class LayeredUncertaintyTests(unittest.TestCase):
+    def test_fixed_zero_accuracy_uses_same_frozen_model(self):
+        from tile_test.multimodal_uncertainty import estimate
+        from tile_test.multimodal_recovery import recover
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        nominal=recover(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,5.),target_point=coords[3])
+        self.assertTrue(nominal.feasible)
+        result=estimate(graph,coverage,(p,),('taxi',),(1.,),(0.,0.),coords[3],
+                        nominal.result.travel_seconds,(5.,5.),(5.,5.),target_point=coords[3])
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertEqual(result['uncertainty_scenarios'],32)
+        self.assertEqual(result['time_uncertainty_seconds'],0)
+        self.assertEqual(result['meeting_accuracy_m'],0)
+
+    def test_uncovered_scenario_does_not_report_numeric_uncertainty(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_uncertainty import estimate
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        profiles={'walking':w,'car':c}
+        p,q=w.graph.nodes.values()
+        coverage=SimpleNamespace(contains=lambda p:False,clearance=lambda p:0.)
+        result=estimate(profiles,coverage,(p,q),('taxi','walking'),(1.,1.),(10.,10.),p,100.,
+                        (5.,5.),(10.,5.))
+        self.assertEqual(result['uncertainty_status'],'incomplete_scenarios')
+        self.assertIsNone(result['time_uncertainty_seconds'])
+        self.assertEqual(result['uncertainty_scenarios'],0)

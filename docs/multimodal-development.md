@@ -98,3 +98,10 @@ and fixed-target domains. Strict Car retains a valid normal public snap and
 never charges its GPS correction. Open components and incomplete attachment
 radii remain pending. Recovery is conservative and does not claim that a
 feasible alternative certifies the original nearest-snap policy globally.
+
+Uncertainty milestone: deterministic GPS offset sampling uses staged recovery
+and the exact same frozen cost model. Mobile meetings are reevaluated both
+at their exact selected network point and at the reoptimized point. Fixed
+anchor scenarios are included, repeated cases deduplicated and work bounded.
+Incomplete coverage, failed recovery or unavailable selected routes yield
+unknown time uncertainty, not a misleading partial range.

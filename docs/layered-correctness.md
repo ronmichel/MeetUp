@@ -121,3 +121,90 @@ This establishes the geographic radius boundaries, not yet the full
 continuous transfer theorem (in particular coupled boarding/alighting
 and all endpoint/eligibility cases). It does not upgrade the global
 optimality scope.
+
+## Continuous transfer theorem and exact small-cell oracle (AP11)
+
+### Model and theorem
+
+Fix a graph generation, a conditional recovery domain and an immutable
+road overlay. A *template* specifies a directed access walk, at most
+one ride, a directed egress walk and one common terminal segment, or a
+fixed explicit target. Every variable endpoint is in a homogeneous
+closed interval of the corresponding physical segment. All turn states,
+stopping, access and zero-length transition rules must be verified for
+the whole template, including its boundary. Distinct ways are not
+identified just because their coordinates coincide.
+
+Let z contain the zero, one or two transfer fractions and x denote the
+canonical terminal fraction (a constant for a fixed target). Within a
+template the cost is affine:
+
+    C(z,x) = b + a_0*z_0 + a_1*z_1 + m*x.
+
+The feasible set is defined by interval bounds and coordinate-order
+inequalities. An order can only compare fractions on the same canonical
+physical segment. Reverse traversal reverses that order. In particular
+boarding and alighting on a single directed subsegment require the
+appropriate order, and alighting followed by walking to a variable
+terminal can couple the alighting position to x.
+
+For fixed x the feasible transfer polytope is compact. A linear optimum
+exists at a vertex. At any vertex, every connected equality block of
+transfer coordinates is pinned to at least one interval endpoint or
+to x. Otherwise the entire block could be shifted in either direction
+without violating any constraint, contradicting extremality. Therefore
+a fixed-target optimum is attained at interval endpoints, including
+coincident transfer coordinates where allowed. A moving-target optimum
+requires in addition the assignments z_i = x. Enumerating all such
+vertex assignments and intersecting their feasible x intervals gives
+affine arrival lines with actual transfer witnesses. Their lower
+envelope is exactly the optimum for the closed template.
+
+For multiple participants, first form each source's lower envelope over
+its feasible templates, then minimize the maximum of those envelopes.
+On intervals between endpoints and pairwise line intersections the
+active affine functions are constant in identity, so a minimax optimum
+is at an endpoint or intersection. The common x need not be a fixed
+transfer cut. Isolated feasible points are retained.
+
+### Reference implementation and limits
+
+`multimodal_continuous.arrival_lines` implements this elimination for
+at most two transfers; there are at most five assignments per variable
+(four interval endpoints plus x), hence at most 25 assignments per
+template. `exact_minimax` provides a small independent reference oracle
+using rational arithmetic on the supplied numerical coefficients and
+domains. It retains equalities, zero slopes, tiny distinct slopes and
+closed singleton domains. It reconstructs the actual transfer fractions.
+It does not round roots to a grid.
+
+The theorem is conditional: the caller must partition at all cost,
+attachment, stop and legality changes, and validate boundary witnesses.
+A strictly positive ride cannot be replaced by a forbidden zero-length
+ride. A prohibited boundary or an uncertain connector is not made legal
+by taking the closure of a cell. Inward floating-point radius brackets
+from AP10 are valid candidates, not an outward proof of the real domain.
+Non-affine costs, timetables, open boundaries and incomplete topology
+need separate admissible relaxations and verified upper witnesses.
+
+### AP12 integration plan
+
+1. Extract relevant directed cell templates from settled access/drive
+   labels and mapped egress, not all OSM edge pairs.
+2. Prove endpoints and actual transfer states; distinguish zero ride,
+   boundary closure and turn-state semantics. For moving targets include
+   the variable-terminal lines (alighting at x and any coupled cases).
+3. Reuse the production piecewise-affine envelope where equivalent;
+   keep the rational oracle in tests and diagnostics, off the hot path.
+4. When a closed homogeneous reduction is not proved, retain a cell
+   lower bound and feasible sampled witnesses, refine only if the cell
+   can improve the incumbent. Budget exhaustion retains its gap.
+5. Compare against exhaustive tiny directed graphs, LP/oracle cases,
+   closure and reversal cases; reconstruct original edge witnesses.
+6. Only AP13 can combine these bounds across recovery, map coverage and
+   the same pinned traffic model. Do not promote the current finite
+   model's certificate based solely on AP11.
+
+The production solver and its current proof scope are unchanged by this
+reference implementation. AP11 is not a claim of graph-wide continuous
+optimality.

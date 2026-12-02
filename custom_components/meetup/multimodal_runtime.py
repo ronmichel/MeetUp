@@ -381,7 +381,7 @@ async def estimate_layered(c,points,result,accuracy):
     ctx=getattr(c,'_layered_uncertainty_context',None)
     base=empty_estimate(accuracy,fixed=0 in c.routing_speeds(points))
     base['uncertainty_method']='gps_layered_static_scenarios'
-    if ctx is None or ctx[0] is not c._profiles_cache[1]:
+    if ctx is None or c._profiles_cache is None or ctx[0] is not c._profiles_cache[1]:
         base['uncertainty_status']='incomplete_scenarios';return base
     profiles,inp,overlay,allowed,stops,selected,seconds,verified=ctx
     if (inp.points!=tuple(map(tuple,points)) or selected!=(result['latitude'],result['longitude'])
@@ -391,7 +391,7 @@ async def estimate_layered(c,points,result,accuracy):
         # A coincident mobile start was omitted from the zero-length nominal
         # route. Perturbing it needs a separate scenario dimension.
         base['uncertainty_status']='incomplete_scenarios';return base
-    key=('layered',inp,tuple(accuracy),selected,seconds,overlay,allowed)
+    key=('layered',inp,tuple(accuracy),selected,seconds,overlay,allowed,stops)
     if c.uncertainty_key is not None and c.uncertainty_key[0] is c.graph and c.uncertainty_key[1]==key:
         return c.uncertainty_result
     if getattr(c,'_recheck_cache_only',False):
@@ -410,5 +410,6 @@ async def estimate_layered(c,points,result,accuracy):
         data=base;data['uncertainty_status']='error'
     data['input_gps_accuracy_m']=list(accuracy)
     c._uncertainty_elapsed=time.monotonic()-started
-    c.uncertainty_key=(c.graph,key);c.uncertainty_result=data
+    if data['uncertainty_status']!='time_limit':
+        c.uncertainty_key=(c.graph,key);c.uncertainty_result=data
     return data

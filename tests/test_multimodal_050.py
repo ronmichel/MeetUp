@@ -851,3 +851,46 @@ class TaxiTrafficSchedulerTests(unittest.IsolatedAsyncioTestCase):
         async def gate(candidate):return False
         r=await refine(Client(),{'traffic_strategy':'vector'},Run.start(),Matcher(),execute,p,pp,before_fetch=gate)
         self.assertEqual(r.reason,'osm_first')
+
+
+class LayeredSensitivityBudgetTests(unittest.TestCase):
+    def test_exact_anchor_reuses_independent_normal_stage(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        pts=((48.,11.),(48.,11.001),(48.,11.002))
+        target=(48.,11.003)
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        def recover(*args,**kwargs):
+            self.assertEqual(len(args[2]),1)
+            t=10.+abs(args[2][0][1]-11.)*1000
+            return SimpleNamespace(feasible=True,stage=1,pending=False,result=SimpleNamespace(travel_seconds=t))
+        with patch.object(m,'recover',side_effect=recover) as mock:
+            r=m.estimate(pp,cov,pts,('taxi',)*3,(1.,)*3,(5.,5.,5.,0.),target,12.,
+                         (100.,)*4,(500.,)*4,target_point=target,clock=lambda:0.)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['uncertainty_scenarios'],88)
+        self.assertEqual(mock.call_count,27)
+
+    def test_deadline_never_publishes_partial_sensitivity(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        pp={'walking':w,'car':w}
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        a,b=w.graph.nodes[1],w.graph.nodes[2]
+        now=[0.]
+        def recover(*args,**kwargs):
+            now[0]=1.
+            kwargs['cancel']()
+        with patch.object(m,'recover',side_effect=recover):
+            r=m.estimate(pp,cov,(a,),('taxi',),(1.,),(5.,0.),b,10.,
+                         (100.,100.),(500.,500.),target_point=b,clock=lambda:now[0])
+        self.assertEqual(r['uncertainty_status'],'time_limit')
+        self.assertIsNone(r['time_uncertainty_seconds'])
+        self.assertIsNone(r['sampled_latest_seconds'])
+        self.assertEqual(r['uncertainty_scenarios'],0)

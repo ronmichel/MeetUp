@@ -1,6 +1,7 @@
 """Deterministic layered GPS sensitivity on a frozen graph and cost model."""
 from dataclasses import replace
 from math import ceil,isfinite
+from time import monotonic
 from .cancellation import check_cancelled,SearchSuperseded
 from .driving import choices
 from .multimodal import Attachment
@@ -42,7 +43,30 @@ def exact_targets(profiles,modes,point):
     return tuple(tuple(row[key]) for row in rows)
 
 
-def estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
+class SensitivityBudgetExceeded(Exception):
+    """Optional sensitivity work exceeded its cooperative deadline."""
+
+
+def estimate(*args,time_budget=0.5,clock=monotonic,cancel=None,**kwargs):
+    deadline=clock()+max(0.,time_budget)
+    def budget_cancel():
+        check_cancelled(cancel)
+        if clock()>=deadline:raise SensitivityBudgetExceeded()
+        return False
+    try:
+        result=_estimate(*args,cancel=budget_cancel,**kwargs)
+        budget_cancel()
+        return result
+    except SensitivityBudgetExceeded:
+        accuracy=args[5] if len(args)>5 else kwargs['accuracy']
+        fixed=kwargs.get('target_point') is not None
+        result=empty_estimate(accuracy,fixed=fixed)
+        result['uncertainty_method']='gps_layered_pinned_scenarios' if kwargs.get('overlay') is not None else 'gps_layered_static_scenarios'
+        result['uncertainty_status']='time_limit'
+        return result
+
+
+def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
              normal_radii,expanded_radii,*,target_point=None,traffic_sources=(),overlay=None,
              allowed_arcs=None,stop_ranges=None,clean=True,candidates=(),cancel=None):
     """Sample GPS offsets with the same staged snap and layered routing.
@@ -65,7 +89,9 @@ def estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,
         base['uncertainty_status']='gps_accuracy_too_large';return base
     if fixed:base['meeting_accuracy_m']=ceil(accuracy[-1])
     edges=len(profiles['walking'].graph.edges)*2+len(profiles['car'].graph.edges)
-    work=edges*len(points)*scenario_count(len(all_points))*(1 if fixed else 2)
+    independent=fixed and accuracy[-1]==0
+    work=edges*(sum(1 if a==0 else 9 for a in accuracy[:-1]) if independent else
+                len(points)*scenario_count(len(all_points))*(1 if fixed else 2))
     if work>SCENARIO_WORK_BUDGET:
         base['uncertainty_status']='graph_too_large';return base
     cases=list(scenarios(all_points,accuracy))
@@ -74,19 +100,45 @@ def estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,
     # recovery radius must fit the current complete map, not just its start.
     if not clean:
         base['uncertainty_status']='incomplete_scenarios';return base
-    invalid=set()
+    invalid=set();checked=set()
     for q in cases:
+        check_cancelled(cancel)
         for i,p in enumerate(q):
             key=(i,tuple(p))
-            if key not in invalid and (not coverage.contains(p) or coverage.clearance(p)<=normal_radii[i]+SAFETY_M):
+            if key in checked:continue
+            checked.add(key)
+            if not coverage.contains(p) or coverage.clearance(p)<=normal_radii[i]+SAFETY_M:
                 invalid.add(key)
     if invalid:
         base.update(uncertainty_status='incomplete_scenarios',
                     uncertainty_failed_scenarios=sum(any((i,tuple(p)) in invalid for i,p in enumerate(q)) for q in cases))
         return base
     targets=None if fixed else exact_targets(profiles,modes,selected_point)
+    single={}
     def sample(q):
         check_cancelled(cancel)
+        if independent:
+            costs=[]
+            for i,p in enumerate(q[:-1]):
+                key=(i,tuple(p))
+                if key not in single:
+                    # Only combine stage-1 routes: a joint recovery can change
+                    # the attachment domain of otherwise feasible sources.
+                    radii=(normal_radii[i],normal_radii[-1])
+                    local_candidates=tuple(replace(c,clearance_m=(c.clearance_m[i],c.clearance_m[-1])) for c in candidates)
+                    r=recover(profiles,coverage,(p,),(modes[i],),(walking_mps[i],),radii,radii,
+                              target_point=q[-1],traffic_sources={0} if i in traffic_sources else (),
+                              candidates=local_candidates,clean=False,overlay=overlay,
+                              allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
+                    single[key]=r.result.travel_seconds if r.feasible and r.stage==1 and not r.pending else None
+                cost=single[key]
+                if cost is None:break
+                costs.append(cost)
+            if len(costs)==len(points):
+                cost=max(costs,default=0.)
+                return cost,cost,tuple(q[-1]),False
+            # Preserve the original joint recovery policy in exceptional cases.
+            # The cooperative deadline also applies to this fallback.
         target=q[-1] if fixed else None
         mobile=q[:-1] if fixed else q
         r=recover(profiles,coverage,mobile,modes,walking_mps,normal_radii,expanded_radii,

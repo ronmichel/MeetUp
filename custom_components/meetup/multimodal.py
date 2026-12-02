@@ -289,6 +289,11 @@ class _Search:
             if target is not None:car_stop=(target.edge,target.fraction)
             elif tail is not None:car_stop=(tail.edge,tail.end)
             elif state is not None:car_stop=self.costs.stop_support(state[1],state[1:])
+        elif self.drive_at_node is not None and target is None:
+            if isinstance(tail,tuple) and isinstance(tail[-1],Transfer):
+                car_stop=(tail[-1].car_edge,tail[-1].fraction)
+            elif state is not None and state[0]==Layer.DRIVE:
+                car_stop=self.costs.stop_support(state[1],state[1:])
         if state is not None:root=self.roots[state]
         while state is not None:
             if len(steps)&255==0:check_cancelled(cancel)
@@ -331,8 +336,9 @@ class _Search:
 
     def terminal_node(self, state):
         layer,node,*_=state
+        if layer==Layer.DRIVE and (layer in self.terminal or self.drive_at_node is not None):
+            return self.costs.stop_support(node,state[1:]) is not None
         if layer not in self.terminal:return False
-        if layer==Layer.DRIVE:return self.costs.stop_support(node,state[1:]) is not None
         return node in self.end_profile.stops
 
     def reached_segments(self,cancel):
@@ -350,18 +356,26 @@ class _Search:
             car=self.costs.profiles['car']
             for j in self.drive_direct:
                 e=car.graph.edges[j];key=tuple(sorted((e.u,e.v)))
-                if key in p.meeting_segments:keys.add(key)
+                if key in car.meeting_segments:keys.add(key)
             for n,node in enumerate(self.drive_at_node):
                 if n&255==0:check_cancelled(cancel)
                 for a in car.adjacency.get(node,()):
                     key=tuple(sorted((a.u,a.v)))
-                    if key in p.meeting_segments:keys.add(key)
+                    if key in car.meeting_segments:keys.add(key)
         return keys
 
-    def lines(self,key,best):
+    def meeting_geometry(self,key):
+        u,v=key
+        profiles=(self.end_profile,) if self.drive_at_node is None else (self.end_profile,self.costs.profiles['car'])
+        return {(p.graph.nodes[u],p.graph.nodes[v]) for p in profiles if key in p.meeting_segments}
+
+    def lines(self,key,best,geometry):
         p=self.end_profile
         lines=[]
-        for j in p.meeting_segments.get(key,()):
+        u,v=key
+        walk_matches=(u in p.graph.nodes and v in p.graph.nodes and
+                      (p.graph.nodes[u],p.graph.nodes[v])==geometry)
+        for j in p.meeting_segments.get(key,()) if walk_matches else ():
             e=p.graph.edges[j]
             canonical=e.u==key[0]
             for a in p.by_edge[j]:
@@ -377,7 +391,7 @@ class _Search:
             car=self.costs.profiles['car']
             u,v=key
             if (u in car.graph.nodes and v in car.graph.nodes and
-                    car.graph.nodes[u]==p.graph.nodes[u] and car.graph.nodes[v]==p.graph.nodes[v]):
+                    (car.graph.nodes[u],car.graph.nodes[v])==geometry):
                 for j in car.meeting_segments.get(key,()):
                     e=car.graph.edges[j]
                     canonical=e.u==u
@@ -519,18 +533,18 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
             s.at_node[node].append(state)
             if fixed:
                 for target in s.target_nodes.get(node,()):s.consider_target(target,state=state)
-            elif node not in s.arrivals and s.terminal_node(state):
-                s.arrivals[node]=state
-                counts[node]+=1
-                if counts[node]==len(sources):
-                    states=tuple(q.arrivals[node] for q in searches)
-                    pos=p.graph.nodes[node]
-                    if all(q.end_profile.graph.nodes[node]==pos for q in searches):
-                        times=tuple(q.settled[st] for q,st in zip(searches,states))
-                        candidate=(max(times),sum(times),pos)
-                        if score is None or candidate<score:
-                            score=candidate;best=candidate[0];point=pos
-                            chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
+        if not fixed and s.terminal_node(state):
+            pos=p.graph.nodes[node];meeting=(node,pos)
+            if meeting not in s.arrivals:
+                s.arrivals[meeting]=state
+                counts[meeting]+=1
+                if counts[meeting]==len(sources):
+                    states=tuple(q.arrivals[meeting] for q in searches)
+                    times=tuple(q.settled[st] for q,st in zip(searches,states))
+                    candidate=(max(times),sum(times),pos)
+                    if score is None or candidate<score:
+                        score=candidate;best=candidate[0];point=pos
+                        chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
         for transition,next_state in s.costs.transfers(layer,node,state):
             next_label=(transition.after,*next_state);nt=t+transition.seconds
             horizon=s.final[0] if fixed and s.final is not None else best
@@ -561,35 +575,33 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         seed=min(searches,key=lambda s:len(s.at_node)+len(s.direct)+len(s.drive_at_node or ()))
         for n,key in enumerate(sorted(seed.reached_segments(cancel))):
             if n&127==0:check_cancelled(cancel)
-            if not all(key in s.end_profile.meeting_segments for s in searches):continue
-            u,v=key
-            p=seed.end_profile.graph
-            if not all(s.end_profile.graph.nodes[u]==p.nodes[u] and s.end_profile.graph.nodes[v]==p.nodes[v] for s in searches):continue
-            groups=[s.lines(key,best) for s in searches]
-            if not all(groups):continue
-            for iteration,x in enumerate(sorted(minimax_fractions(groups))):
-                if iteration&255==0:check_cancelled(cancel)
-                if not 0.<x<1.:continue
-                arrivals=[]
-                for s,lines in zip(searches,groups):
-                    options=[]
-                    for k,l in enumerate(lines):
-                        b,m,lo,hi,st,root,layer,a,start,canonical=l
-                        f=x if canonical else 1.-x
-                        if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
-                            tail=_segment(a,layer,start,f)
-                            if layer==Layer.DRIVE and s.costs.source.mode=='taxi':
-                                tail=(tail,Transfer(Layer.DRIVE,Layer.WALK_EGRESS,None,a.edge,f,0.))
-                            options.append((max(0.,b+m*x),k,st,tail,root))
-                    if not options:break
-                    t,_,st,tail,root=min(options,key=lambda o:o[:2])
-                    arrivals.append((st,tail,root,t,None))
-                if len(arrivals)!=len(sources):continue
-                times=[a[3] for a in arrivals]
-                pos=interpolate(p.nodes[u],p.nodes[v],x)
-                candidate=(max(times),sum(times),pos)
-                if score is None or candidate<score:
-                    score=candidate;best=candidate[0];point=pos;chosen=tuple(arrivals)
+            geometries=set.intersection(*(s.meeting_geometry(key) for s in searches))
+            for geometry in sorted(geometries):
+                groups=[s.lines(key,best,geometry) for s in searches]
+                if not all(groups):continue
+                for iteration,x in enumerate(sorted(minimax_fractions(groups))):
+                    if iteration&255==0:check_cancelled(cancel)
+                    if not 0.<x<1.:continue
+                    arrivals=[]
+                    for s,lines in zip(searches,groups):
+                        options=[]
+                        for k,l in enumerate(lines):
+                            b,m,lo,hi,st,root,layer,a,start,canonical=l
+                            f=x if canonical else 1.-x
+                            if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
+                                tail=_segment(a,layer,start,f)
+                                if layer==Layer.DRIVE and s.costs.source.mode=='taxi':
+                                    tail=(tail,Transfer(Layer.DRIVE,Layer.WALK_EGRESS,None,a.edge,f,0.))
+                                options.append((max(0.,b+m*x),k,st,tail,root))
+                        if not options:break
+                        t,_,st,tail,root=min(options,key=lambda o:o[:2])
+                        arrivals.append((st,tail,root,t,None))
+                    if len(arrivals)!=len(sources):continue
+                    times=[a[3] for a in arrivals]
+                    pos=interpolate(*geometry,x)
+                    candidate=(max(times),sum(times),pos)
+                    if score is None or candidate<score:
+                        score=candidate;best=candidate[0];point=pos;chosen=tuple(arrivals)
     check_cancelled(cancel)
     routes=() if chosen is None else tuple(s.route(st,tail,root,t,target,cancel=cancel) for s,(st,tail,root,t,target) in zip(searches,chosen))
     # Prefix labels use ALL layers, not only legal meeting layers. A driver

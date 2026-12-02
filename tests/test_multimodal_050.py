@@ -918,3 +918,32 @@ class LayeredSensitivityBudgetTests(unittest.TestCase):
                          (100.,)*3,(500.,)*3,target_point=b,clock=lambda:0.)
         self.assertEqual(r['uncertainty_status'],'estimated')
         self.assertEqual(calls,[1,1,2])
+
+
+class TaxiCarStopDominanceTests(unittest.TestCase):
+    def test_car_only_legal_stop_is_a_taxi_meeting(self):
+        from tile_test.multimodal_split import SplitTopology
+        from tile_test.multimodal_adapters import route_features
+        # Both endpoints have a footpath, but the road's interior is not
+        # a pedestrian segment. A legal vehicle stop remains a meeting.
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        car=tuple(Source('car',1.,(at(c,n),)) for n in (1,2))
+        taxi=tuple(Source('taxi',1.,(at(w,n),),car_starts=(Attachment(0,float(n-1),0.,Layer.DRIVE),)) for n in (1,2))
+        baseline=solve_local(pp,car)
+        r=SplitTopology(pp,{}).solve(taxi)
+        self.assertAlmostEqual(r.travel_seconds,50.)
+        self.assertAlmostEqual(r.travel_seconds,baseline.travel_seconds)
+        for i,route in enumerate(r.routes):
+            self.assertEqual(route.car_stop,(0,.5))
+            self.assertEqual(route_features(pp,taxi[i],route,w.graph.nodes[i+1],r.point)[-1]['properties']['mode'],'car')
+
+    def test_taxi_car_only_stop_requires_all_sources_to_reach_it(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        r=SplitTopology(pp,{}).solve((Source('taxi',1.,(at(w,1),)),Source('walking',1.,(at(w,2),))))
+        self.assertEqual(r.point,w.graph.nodes[2])
+        self.assertAlmostEqual(r.travel_seconds,100.)

@@ -108,6 +108,9 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
         travelled=(0. if direct_car else start_m)+end_m
         drive=0.;car_start=start if direct_car else None
         car_target=target if source.mode=='car' else None
+        if route.car_stop is not None and target is None:
+            j,f=route.car_stop;e=profiles['car'].graph.edges[j]
+            car_target=interpolate(profiles['car'].graph.nodes[e.u],profiles['car'].graph.nodes[e.v],f)
         car_steps=[];evidence=[]
         costs=_Costs(profiles,source,overlay,None,None)
         if direct_car:evidence.append((route.start.edge,route.start.fraction))

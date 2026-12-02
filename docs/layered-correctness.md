@@ -255,3 +255,45 @@ that exhaustive family. Do not mark the Coordinator's existing
 optimality scope as continuous based on this engine. Rational
 arithmetic is limited to residual/reference work. Performance on a
 full regional OSM graph and real traffic must still be measured.
+
+### AP12.2: lower bound for unenumerated loaded-graph templates
+
+`multimodal_graph_relaxation.relaxed_graph_lower` gives a complementary
+bound that does not require enumerating individual templates. It is
+conditional on the same loaded physical graph and the supplied recovery
+roots. Relax both profiles to their undirected union metric graph;
+drop turn, mode, boarding and stopping restrictions, all snap costs
+and the partial distance along each root edge. Treat its two endpoints
+as zero-cost roots. A true continuous transfer at an unsplit shared
+physical segment maps to a path in that metric graph, with no greater
+length. Parallel edges may use the shorter length and matching node IDs
+are deliberately allowed to connect even in the relaxed model.
+
+For moving sources i and j, concatenate their true routes at the meeting
+point and reverse the second route. With admissible speed caps v_i and
+v_j, the relaxed shortest root-set distance D_ij is at most
+(v_i+v_j)*T. Thus max_ij D_ij/(v_i+v_j) is a lower bound. For fixed
+destinations, relax every terminal attachment to both endpoints. A
+possible mapped parking segment intersects the zone-radius ball only
+if each endpoint is within radius plus segment length. Include this
+outward superset (with the existing spatial safety margin) as well as
+all explicit mapped road edges, and drop pedestrian egress cost. This
+avoids relying on inward-rounded AP10 radius intersections as a proof.
+
+The bounded Dijkstra searches use existing indices and downward-rounded
+distance accumulation. If the work budget expires, the heap frontier
+is a lower bound for each target not yet reached; it is not infinity.
+Missing indices default to a zero bound, not a costly regional rebuild.
+Only explicit opt-in permits building indices outside the settled-state
+budget. The bound is for the local graph and finite **source** recovery
+hypotheses; unseen OSM edges and other GPS domains require their own
+bounds. Combine with the cell engine only with a common graph/cost
+scope. In particular a finite-domain shortest travel time is not a
+lower bound on unenumerated continuous routes.
+
+The six new unit tests and independent Floyd-Warshall comparisons on
+randomized small union graphs (300 draws, including budget-limited
+searches and fixed targets) pass with isolated graph interfaces.
+Integration into the production recovery/traffic/geometry ledger and
+benchmarks on full profiles remain open. This relaxation is not an
+exhaustive generator or verifier of the residual path templates.

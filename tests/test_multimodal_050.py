@@ -1032,3 +1032,27 @@ class LayeredReversePotentialTests(unittest.TestCase):
         c=profile([(1,2,100,True,True)],car=True)
         self.assertFalse(monotone_overlay(CostOverlay(c,{(0,True):5.})))
         self.assertTrue(monotone_overlay(CostOverlay(c,{(0,True):15.})))
+
+
+class EarlyInteriorMinimaxTests(unittest.TestCase):
+    def test_four_direct_interior_starts_bound_search_before_common_vertex(self):
+        w=profile([(1,2,10000,True,False)]+[(i,i+1,1000,True,True) for i in range(2,100)])
+        pp={'walking':w}
+        sources=tuple(Source('walking',1.,(Attachment(0,f),)) for f in (.1,.11,.12,.13))
+        a=solve_local(pp,sources,early_interior=False)
+        b=solve_local(pp,sources)
+        self.assertAlmostEqual(a.travel_seconds,300.)
+        self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+        self.assertEqual(a.point,b.point)
+        self.assertLess(b.settled,a.settled)
+
+    def test_early_incumbent_matches_full_envelopes_on_directed_graphs(self):
+        rng=random.Random(222)
+        for trial in range(60):
+            rows=[(i,i+1,rng.randint(10,100),True,rng.choice((True,False))) for i in range(1,8)]
+            w=profile(rows);c=profile(rows[::2],car=True);pp={'walking':w,'car':c}
+            sources=tuple(Source('taxi' if i%2 else 'walking',1.3,(Attachment(rng.randrange(7),rng.random()),)) for i in range(3+trial%2))
+            a=solve_local(pp,sources,early_interior=False,continuous_alight=True)
+            b=solve_local(pp,sources,continuous_alight=True)
+            self.assertEqual(bool(a.routes),bool(b.routes))
+            if a.routes:self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)

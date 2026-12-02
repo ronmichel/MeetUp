@@ -433,7 +433,7 @@ class _Search:
 
 def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
                 overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(),
-                continuous_alight=False, geometric=False, reverse_potential=True, cancel=None):
+                continuous_alight=False, geometric=False, reverse_potential=True, early_interior=True, cancel=None):
     """Synchronized label-setting search on explicit transfer layers.
 
     Moving: exact continuous minimax on shared terminal segments in the
@@ -529,6 +529,58 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     point=None
     counts=defaultdict(int)
     cutoff=[inf]*len(sources)
+    def consider_segment(key):
+        nonlocal best,score,point,chosen
+        geometries=set.intersection(*(s.meeting_geometry(key) for s in searches))
+        for geometry in sorted(geometries):
+            groups=[s.lines(key,best,geometry) for s in searches]
+            if not all(groups):continue
+            for iteration,x in enumerate(sorted(minimax_fractions(groups))):
+                if iteration&255==0:check_cancelled(cancel)
+                if not 0.<x<1.:continue
+                arrivals=[]
+                for s,lines in zip(searches,groups):
+                    options=[]
+                    for k,l in enumerate(lines):
+                        b,m,lo,hi,st,root,layer,a,start,canonical=l
+                        f=x if canonical else 1.-x
+                        if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
+                            tail=_segment(a,layer,start,f)
+                            if layer==Layer.DRIVE and s.costs.source.mode=='taxi':
+                                tail=(tail,Transfer(Layer.DRIVE,Layer.WALK_EGRESS,None,a.edge,f,0.))
+                            options.append((max(0.,b+m*x),k,st,tail,root))
+                    if not options:break
+                    t,_,st,tail,root=min(options,key=lambda o:o[:2])
+                    arrivals.append((st,tail,root,t,None))
+                if len(arrivals)!=len(sources):continue
+                times=[a[3] for a in arrivals]
+                pos=interpolate(*geometry,x)
+                candidate=(max(times),sum(times),pos)
+                if score is None or candidate<score:
+                    score=candidate;best=candidate[0];point=pos;chosen=tuple(arrivals)
+    # Find a feasible interior incumbent before the first common vertex.
+    # Bounded optional work only: the final exhaustive envelope pass still
+    # considers every relevant segment, including keys not tracked here.
+    early_seen=[set() for _ in sources]
+    early_counts=defaultdict(int)
+    early_probes=0
+    early_enabled=early_interior and not fixed
+    def early_key(i,key):
+        nonlocal early_probes,early_enabled
+        if not early_enabled or best<inf:return
+        if key not in early_seen[i]:
+            early_seen[i].add(key);early_counts[key]+=1
+            if len(early_counts)>4096:
+                early_enabled=False;early_counts.clear()
+                for seen in early_seen:seen.clear()
+                return
+        if early_counts[key]==len(sources):
+            early_probes+=1
+            consider_segment(key)
+            if early_probes>=64:early_enabled=False
+    if early_enabled:
+        for i,s in enumerate(searches):
+            for key in s.reached_segments(cancel):early_key(i,key)
     pops=0
     while heap:
         pops+=1
@@ -565,6 +617,10 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                     if score is None or candidate<score:
                         score=candidate;best=candidate[0];point=pos
                         chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
+        if early_enabled and best==inf and (layer in s.terminal or (layer==Layer.DRIVE and s.drive_at_node is not None)):
+            for arc in p.adjacency.get(node,()):
+                key=tuple(sorted((arc.u,arc.v)))
+                if key in p.meeting_segments:early_key(i,key)
         for transition,next_state in s.costs.transfers(layer,node,state):
             next_label=(transition.after,*next_state);nt=t+transition.seconds
             horizon=s.final[0] if fixed and s.final is not None else best
@@ -595,33 +651,7 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         seed=min(searches,key=lambda s:len(s.at_node)+len(s.direct)+len(s.drive_at_node or ()))
         for n,key in enumerate(sorted(seed.reached_segments(cancel))):
             if n&127==0:check_cancelled(cancel)
-            geometries=set.intersection(*(s.meeting_geometry(key) for s in searches))
-            for geometry in sorted(geometries):
-                groups=[s.lines(key,best,geometry) for s in searches]
-                if not all(groups):continue
-                for iteration,x in enumerate(sorted(minimax_fractions(groups))):
-                    if iteration&255==0:check_cancelled(cancel)
-                    if not 0.<x<1.:continue
-                    arrivals=[]
-                    for s,lines in zip(searches,groups):
-                        options=[]
-                        for k,l in enumerate(lines):
-                            b,m,lo,hi,st,root,layer,a,start,canonical=l
-                            f=x if canonical else 1.-x
-                            if lo<=x<=hi and (layer!=Layer.DRIVE or s.costs.stop(a.edge,f)):
-                                tail=_segment(a,layer,start,f)
-                                if layer==Layer.DRIVE and s.costs.source.mode=='taxi':
-                                    tail=(tail,Transfer(Layer.DRIVE,Layer.WALK_EGRESS,None,a.edge,f,0.))
-                                options.append((max(0.,b+m*x),k,st,tail,root))
-                        if not options:break
-                        t,_,st,tail,root=min(options,key=lambda o:o[:2])
-                        arrivals.append((st,tail,root,t,None))
-                    if len(arrivals)!=len(sources):continue
-                    times=[a[3] for a in arrivals]
-                    pos=interpolate(*geometry,x)
-                    candidate=(max(times),sum(times),pos)
-                    if score is None or candidate<score:
-                        score=candidate;best=candidate[0];point=pos;chosen=tuple(arrivals)
+            consider_segment(key)
     check_cancelled(cancel)
     routes=() if chosen is None else tuple(s.route(st,tail,root,t,target,cancel=cancel) for s,(st,tail,root,t,target) in zip(searches,chosen))
     # Prefix labels use ALL layers, not only legal meeting layers. A driver

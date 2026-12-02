@@ -14,6 +14,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from math import isfinite, pi, nextafter
+from .routing import R
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
@@ -219,6 +221,7 @@ def stream_pbf(path,kinds=None,cancel=None):
 
 DDL='''
 CREATE TABLE metadata (version TEXT PRIMARY KEY, timestamp TEXT, schema INTEGER NOT NULL);
+CREATE TABLE geometry_limits (max_segment_span_deg REAL NOT NULL);
 CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat INTEGER NOT NULL, lon INTEGER NOT NULL, tags TEXT);
 CREATE TABLE ways (id INTEGER PRIMARY KEY, refs BLOB NOT NULL, tags TEXT NOT NULL);
 CREATE VIRTUAL TABLE way_space USING rtree(id,s,n,w,e);
@@ -324,7 +327,7 @@ def build_index(path,target,version,cancel=None):
             flush_nodes()
             if not count and not way_count: raise ValueError('Empty PBF')
             db.execute('DROP TABLE needed')
-            good=[];bad=[];incomplete=0
+            good=[];bad=[];incomplete=0;max_segment_span=0.
             _LOGGER.info('PBF phase=spatial_index nodes=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
             indexed=0
             cursor=db.execute('SELECT id,refs FROM ways')
@@ -334,7 +337,9 @@ def build_index(path,target,version,cancel=None):
                 if time.monotonic()>=next_progress:
                     _LOGGER.info('PBF progress phase=spatial_index ways=%d/%d elapsed=%.1fs',indexed,way_count,time.monotonic()-started)
                     next_progress=time.monotonic()+30.
-                decoded=[(ident,set(unpack_refs(data))) for ident,data in batch]
+                # Preserve reference order: a way may contain thousands of
+                # short segments. Its whole bbox is not its longest segment.
+                decoded=[(ident,unpack_refs(data)) for ident,data in batch]
                 needed={ref for _,refs in decoded for ref in refs}
                 found={r[0]:r[1:3] for r in rows_for(db,'nodes',needed)}
                 for ident,refs in decoded:
@@ -348,11 +353,17 @@ def build_index(path,target,version,cancel=None):
                             bad.append((ident,-90.,90.,-180.,180.));incomplete+=1
                         else:
                             good.append((ident,min(lats),max(lats),min(lons),max(lons)))
+                            # Meridional + parallel travel is an upper bound
+                            # on the spherical minor arc. Store the maximum
+                            # in degrees; no per-segment trig or extra index.
+                            max_segment_span=max(max_segment_span,max((abs(a[0]-b[0])+abs(a[1]-b[1])
+                                for a,b in zip(coords,coords[1:])),default=0.))
                 if len(good)+len(bad)>=4096:
                     db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good);good.clear()
                     db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad);bad.clear()
             db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good)
             db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad)
+            db.execute('INSERT INTO geometry_limits VALUES (?)',(max_segment_span,))
             db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
             _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB elapsed=%.1fs',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576,time.monotonic()-started)
         final_stat=path.stat()
@@ -438,6 +449,7 @@ class PBFProvider:
         self._index_coverage_cache={}
         self._index_cache_key=None
         self._ready_cache=None
+        self._geometry_limit_cache=None
         self._probe_signature=None
         self._tile_failures={}
         self._warned_incomplete_version=None
@@ -535,6 +547,58 @@ class PBFProvider:
                         self._index_coverage_cache.update((b,known[b]) for b in missing)
                 return [bool(ok and known.get(b) and self._tile_failures.get(b,0)<=time.monotonic()) for b,ok in zip(boxes,allowed)]
         except (OSError,sqlite3.Error):return [False]*len(boxes)
+
+    def geometry_limit(self,version,*,cancel=None,legacy_seconds=.25):
+        """Conservative half-length of every selected segment in one PBF.
+
+        The index is read-only and version/epoch/file identity are checked
+        before AND after reading. Old schema-3 indices need no migration:
+        their outward-rounded whole-way R-tree extents supply a weaker
+        bound, with a bounded SQL scan. No result is safer than an
+        assumed maximum segment length. The limit covers THIS extract,
+        not ways omitted by a regional extract or future OSM updates.
+        """
+        check_cancelled(cancel)
+        if not version or self.probe()!=version or not self.ready() or self.status=='incomplete_extract':
+            return None
+        identity=self.index_identity()
+        with self._state_lock:
+            key=(version,self._index_epoch,identity)
+            if self._version!=version or identity is None:return None
+            if self._geometry_limit_cache is not None and self._geometry_limit_cache[0]==key:
+                return self._geometry_limit_cache[1]
+        result=None
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                if db.execute('SELECT version,schema FROM metadata').fetchone()!=(version,INDEX_SCHEMA):return None
+                if db.execute('SELECT 1 FROM incomplete_space LIMIT 1').fetchone():return None
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='geometry_limits'").fetchone():
+                    rows=db.execute('SELECT max_segment_span_deg FROM geometry_limits LIMIT 2').fetchall()
+                    if len(rows)!=1:return None
+                    span=rows[0][0];kind='segment_span'
+                else:
+                    # SQLite R-tree rounds minimum coordinates down and
+                    # maximum coordinates up. A segment's coordinate
+                    # span cannot exceed that of its containing way.
+                    deadline=time.monotonic()+max(0.,legacy_seconds)
+                    db.set_progress_handler(lambda:int(time.monotonic()>=deadline or (cancel is not None and cancel())),1024)
+                    span=db.execute('SELECT MAX((n-s)+(e-w)) FROM way_space').fetchone()[0]
+                    span=0. if span is None else span
+                    kind='legacy_way_span'
+                if type(span) not in (int,float) or not isfinite(span) or not 0<=span<=541:return None
+                # Outward rounding and 1 cm margin on the angular bound.
+                half_m=nextafter(min(pi*R/2,span*pi*R/360)+.01,float('inf'))
+                result=(half_m,kind)
+        except (OSError,sqlite3.Error,TypeError,ValueError):
+            # A bounded legacy scan may be interrupted. Cache unavailable
+            # for this immutable index, rather than retrying every refresh.
+            result=None
+        check_cancelled(cancel)
+        if self.probe()!=version:return None
+        with self._state_lock:
+            if key!=(self._version,self._index_epoch,self.index_identity()):return None
+            self._geometry_limit_cache=(key,result)
+        return result
 
     def snapshot_timestamp(self):
         """Actual OSM timestamp of the current ready index, or None."""

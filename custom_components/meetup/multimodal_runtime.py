@@ -12,11 +12,12 @@ import time
 from .bounds import geometric_lower_seconds
 from .cancellation import check_cancelled,SearchSuperseded
 from .const import DEFAULT_SPEED
-from .driving import CostOverlay
+from .driving import CAR_CAP_KMH,CostOverlay
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
 from .multimodal_domain_bounds import continuous_domain_bounds
+from .multimodal_snapshot_bounds import snapshot_lower_bound
 from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
 from .routing import distance,interpolate,SnapError
 from .search import SAFETY_M
@@ -241,7 +242,14 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 refinement_budget[k]=max(0,refinement_budget[k]-v)
     refinement_enabled=bool(full_snap_coverage and not getattr(c,'_defer_wide_snap',False)
         and not getattr(c,'_recheck_cache_only',False) and not getattr(c,'_traffic_pause',False))
-    key=(inp,coverage.keys,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
+    provider=getattr(c,'pbf_provider',None)
+    records=getattr(c,'active_records',{})
+    version_for=getattr(c,'local_snapshot_version',None)
+    source_version=(version_for(records) if clean and provider is not None and
+        hasattr(provider,'geometry_limit') and version_for is not None and
+        records.keys()==coverage.keys else None)
+    # A proof from another source/version cannot follow a cached graph.
+    key=(inp,coverage.keys,clean,source_version,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
     def refine_static(p):
         return refine_candidates(profiles,
             (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible),
@@ -269,7 +277,21 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
-            p=replace(p,continuous_bounds=bounds)
+            source_bound=None
+            if source_version is not None:
+                limit=provider.geometry_limit(source_version,cancel=cancel)
+                modes=inp.mobile_values(inp.modes);foot=inp.mobile_values(inp.foot)
+                physical_caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6*(1.+1e-9))
+                                    for m,v in zip(modes,foot))
+                physical_free=tuple(r if m in ('car','taxi') else 0.
+                                    for m,r in zip(inp.modes,radii))
+                source_bound=snapshot_lower_bound(coverage,inp.mobile_values(inp.points),
+                    physical_caps,inp.ordered(radii),inp.mobile_values(physical_free),
+                    bounds,limit,target=inp.target,clean=clean,cancel=cancel)
+                if source_bound.lower_seconds>p.best.lifted.result.travel_seconds+1e-6:
+                    source_bound=replace(source_bound,lower_seconds=bounds.global_seconds,
+                                         escape_seconds=0.,reason='inconsistent_with_witness')
+            p=replace(p,continuous_bounds=bounds,snapshot_bounds=source_bound)
             return p if inp.traffic else replace(p,static_refinement=refine_static(p))
         plan=await execute(build_plan)
         check_cancelled(cancel)
@@ -502,6 +524,23 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     multimodal_known_start_outside_lower_seconds=continuous.outside_seconds if isfinite(continuous.outside_seconds) else None,
                     multimodal_known_start_outside_infinite=continuous.outside_seconds==inf,
                     multimodal_known_start_outside_reason=continuous.outside_reason)
+    source_bound=plan.snapshot_bounds
+    if source_bound is not None:
+        # Even a complete finite-source lower bound is not an upper
+        # witness after GPS main-network remapping, or a proof about
+        # OSM ways absent from this regional extract. No global pruning
+        # or within_tolerance flag may consume this diagnostic.
+        consistent=source_bound.lower_seconds<=selected.travel_seconds+1e-6
+        data.update(multimodal_pbf_source_scope='immutable_pbf_full_radius_routes',
+                    multimodal_pbf_source_lower_seconds=min(source_bound.lower_seconds,selected.travel_seconds) if consistent else None,
+                    multimodal_pbf_source_escape_lower_seconds=source_bound.escape_seconds if isfinite(source_bound.escape_seconds) else None,
+                    multimodal_pbf_source_half_segment_m=source_bound.half_segment_m,
+                    multimodal_pbf_source_frontier_samples=source_bound.samples,
+                    multimodal_pbf_source_root_edges_covered=source_bound.root_edges_covered,
+                    multimodal_pbf_source_bound_reason=source_bound.reason if consistent else 'inconsistent_with_witness',
+                    multimodal_pbf_source_recovery_stable=False)
+    else:
+        data['multimodal_pbf_source_bound_reason']='mixed_or_unavailable_source'
     data.update(optimal_travel_seconds=optimal_seconds,optimal_distance_m=optimal_distance,
                 optimal_latitude=optimal_point[0],optimal_longitude=optimal_point[1],
                 lower_bound_seconds=lower,upper_bound_seconds=selected.travel_seconds if verified else None,optimality_gap_seconds=gap,within_tolerance=within,

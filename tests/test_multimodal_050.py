@@ -780,6 +780,47 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['multimodal_refinement_improved'])
 
 
+    async def test_pbf_source_bound_remains_separate_and_invalidates_on_version_change(self):
+        import tempfile
+        from types import SimpleNamespace
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q=xy(-300),xy(300)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+            c.gps_accuracy=[5.,5.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            r=record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])
+            r=dict(r,source='pbf',pbf_version='fixture-v1')
+            calls=[]
+            def limit(version,**kw):
+                calls.append(version)
+                return (100.,'segment_span')
+            c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=limit)
+            c._pbf_version='fixture-v1';c._pbf_ready=True;c._pbf_source_available=True
+            await c.activate({KEY:r})
+            result,checked=await c.run_solver([p,q])
+            self.assertEqual(calls,['fixture-v1'])
+            self.assertTrue(result['multimodal_pbf_source_root_edges_covered'])
+            self.assertEqual(result['multimodal_pbf_source_scope'],'immutable_pbf_full_radius_routes')
+            self.assertFalse(result['multimodal_pbf_source_recovery_stable'])
+            self.assertGreater(result['multimodal_pbf_source_lower_seconds'],result['lower_bound_seconds'])
+            self.assertFalse(result['within_tolerance'])
+            self.assertFalse(checked)
+            again,_=await c.run_solver([p,q])
+            self.assertEqual(calls,['fixture-v1'])
+            self.assertEqual(again['multimodal_pbf_source_lower_seconds'],result['multimodal_pbf_source_lower_seconds'])
+            c._pbf_version='fixture-v2'
+            changed,_=await c.run_solver([p,q])
+            self.assertEqual(changed['multimodal_pbf_source_bound_reason'],'mixed_or_unavailable_source')
+            self.assertNotIn('multimodal_pbf_source_lower_seconds',changed)
+            self.assertEqual(calls,['fixture-v1'])
+
     async def test_coordinator_joint_recovery_selects_wider_car_reference(self):
         import tempfile
         from test_tiles import CoordinatorTests,record

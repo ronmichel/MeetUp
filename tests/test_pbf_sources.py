@@ -76,11 +76,18 @@ class LocalPbfTests(unittest.TestCase):
             with patch.object(pbf,'stream_pbf',pbf_binary.stream):
                 r=provider.tile(BOX,1_000_000)
             self.assertIsNotNone(r)
+            from tile_test.routing import distance
+            limit=provider.geometry_limit(r['pbf_version'])
+            self.assertIsNotNone(limit)
+            self.assertEqual(limit[1],'segment_span')
             got={(e['type'],e['id']):e for e in r['raw']['elements']}
             self.assertEqual(set(got),{('way',100),('way',101),('way',103),('relation',200),*(('node',i) for i in (1,2,3,4,6,7,8))})
             self.assertEqual(got['node',3]['tags'],{'barrier':'gate','name':'test'})
             self.assertNotIn('tags',got['node',1]);self.assertNotIn(('node',5),got)
             self.assertEqual(got['way',100]['nodes'],[1,2]);self.assertEqual(got['relation',200]['members'][1],{'type':'node','ref':3,'role':'via'})
+            a,b=(tuple(got['node',i][k] for k in ('lat','lon')) for i in (1,2))
+            self.assertGreaterEqual(limit[0],distance(a,b)/2)
+            self.assertIsNone(provider.geometry_limit('another-version'))
             self.assertIsNotNone(r['raw']['osm3s']['timestamp_osm_base'])
             # Compare to independent fixture for exact elements and both routing profiles.
             s,w,n,e=BOX; lat=(s+n)/2; lon=(w+e)/2
@@ -101,6 +108,26 @@ class LocalPbfTests(unittest.TestCase):
             self.assertIsNone(second.tile(BOX,10))
             self.assertIsNotNone(second.tile(BOX,1_000_000))
             self.assertIsNone(second.tile((1,1,1.01,1.01),1_000_000))
+
+    def test_legacy_geometry_limit_needs_no_rebuild_or_migration(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path)
+            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream):
+                r=provider.tile(BOX,1_000_000)
+            version=r['pbf_version']
+            new=provider.geometry_limit(version)
+            with sqlite3.connect(provider.index) as db:db.execute('DROP TABLE geometry_limits')
+            reopened=pbf.PBFProvider(path,provider.index)
+            original=provider.index.read_bytes()
+            with patch.object(pbf,'build_index',side_effect=AssertionError('no migration or rebuild')):
+                old=reopened.geometry_limit(version,legacy_seconds=10.)
+                self.assertEqual(old[1],'legacy_way_span')
+                self.assertGreaterEqual(old[0]+.01,new[0])
+                self.assertEqual(reopened.geometry_limit(version),old)
+            self.assertEqual(provider.index.read_bytes(),original)
+
     def test_version_change_rebuilds_and_invalid_blob_falls_back(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'bayern-latest.osm.pbf';fixture(path);provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
@@ -110,6 +137,8 @@ class LocalPbfTests(unittest.TestCase):
                 second=provider.tile(BOX,1_000_000)
                 self.assertNotEqual(first['pbf_version'],second['pbf_version'])
                 self.assertEqual(first['raw'],second['raw'])
+                self.assertIsNone(provider.geometry_limit(first['pbf_version']))
+                self.assertIsNotNone(provider.geometry_limit(second['pbf_version']))
                 path.write_bytes(b'corrupt')
                 self.assertIsNone(provider.tile(BOX,1_000_000))
                 self.assertEqual(provider.status,'index_failed')

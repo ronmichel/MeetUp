@@ -28,6 +28,7 @@ class ContinuousBounds:
     settled: int
     graph_reason: str
     outside_reason: str
+    full_radius_loaded_seconds: float = 0.
 
 
 def _air(points,caps,free):
@@ -242,4 +243,4 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
                                   clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel)
     return ContinuousBounds(global_floor,max(global_floor,actual_air,graph),graph,
                             max(global_floor,min(full_loaded,outside)),outside,road_cap,
-                            settled,reason,outside_reason)
+                            settled,reason,outside_reason,full_loaded)

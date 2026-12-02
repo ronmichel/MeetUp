@@ -505,3 +505,77 @@ it tests allocation, selected-domain identity, retaining the best
 verified witness and bound consistency, not physical OSM routing.
 The additional real stopping-domain test and Coordinator fast-path
 assertions require repository CI.
+
+### AP13.3c: padded geographic proof for one immutable source snapshot
+
+The earlier known-source-incidence bound does not cover an unseen OSM
+way which overhangs loaded cells with both endpoints outside. A local
+PBF tile uses a latitude/longitude chord intersection test; the routing
+metric uses spherical minor arcs. A polygon sidecar and successful
+tile extraction alone are therefore insufficient.
+
+During the existing PBF indexing pass record the maximum of
+`abs(delta_lat)+abs(delta_lon)` over **consecutive** OSM node pairs of
+all selected ways. Half that angular span times Earth radius is an
+outward bound H on half the spherical segment length (travel along a
+meridian and parallel is at least the shortest geodesic). Preserve
+ordered references including duplicates. A single optional metadata
+row adds no per-edge disk storage. Existing schema-3 indices remain
+read-only and compatible; a time-bounded SQL maximum of outward-rounded
+whole-way R-tree extents provides a conservative, generally weaker
+fallback. Incomplete ways, changed source/index identity or interrupted
+work cannot produce a finite source geometry certificate. Cache by
+source version, index epoch and file identity.
+
+**Proof.** Every selected way with a node in a successfully extracted
+tile is present as a full way. Consequently an unseen source segment
+has both endpoints outside the loaded union. Every point on its
+spherical arc lies within H of at least one endpoint. If that point
+lies inside the loaded union, the arc to the endpoint crosses the
+exposed frontier, so the point is within H of the frontier. Otherwise
+a continuous route starting inside the union must have crossed the
+frontier already. First establish that all possible source/target snap
+balls lie within the union eroded by H (with spatial safety margin).
+This avoids applying a paid-prefix inequality to an uncharged GPS
+connector. Any actual route using an unseen segment must then visit an
+H-neighborhood of the exposed boundary. Enclose sides, including holes
+and disconnected components, by sample balls with radius H plus half
+sample spacing; evaluate the geometric via-position lower bound in
+each ball, using physical speed caps and the FULL free GPS radii.
+The minimum is the outside floor. If the work cap is reached, discard
+the partial minimum and retain the physical floor.
+
+Any route using only loaded roads is bounded by the independent
+all-radius loaded relaxation, NOT by the currently selected strict
+GPS roots. Existing raw ways/nodes/tags are immutable in this source;
+added turn restrictions can remove but cannot create a faster
+traversal of an unchanged way. Combining the disjunction gives
+`max(global_geometry, min(all_radius_loaded, padded_escape))` as a
+lower bound on every route in the source snapshot, including
+unexamined recovery configurations and continuous transfers. The
+padded-root condition is sufficient, not necessary. The certificate
+is intentionally conservative at polar, long-edge and sparse frontiers.
+
+**Scope and remaining limitation.** This does not certify roads
+omitted by the regional extract, other Overpass snapshots, future
+rematching, or that a currently feasible strict-GPS witness remains
+feasible when the full source's public main component is recomputed.
+The sidecar is not evidence that no long road from outside the extract
+passes through it. Publish the PBF-source lower/escape bounds and
+root-edge coverage as separate diagnostics only; never promote them to
+the global `within_tolerance` flag, substitute for the global floor,
+or prune the global map search on their basis. Overpass/mixed sources
+have no source-wide segment-length bound and retain the physical
+floor. No cache migration or forced index rebuild is required.
+
+The padded snap clearance and escape calculation share one bounded
+frontier scan. A partial scan may not report root-edge coverage; if
+the physical floor already dominates the escape estimate, the rest
+of the scan still checks root clearance. Local verification uses the
+exact snapshot module and the five new geometry tests with isolated
+graph/coverage interfaces, plus 21,000 independently constructed
+spherical via-route comparisons and 10,000 long-arc half-bound checks.
+The actual geometry-limit method was exercised against a real SQLite
+R-tree with 5,000 extents, including version/identity changes,
+incomplete rows, read-only legacy fallback and interrupted scans.
+The binary PBF and full Coordinator regressions require repository CI.

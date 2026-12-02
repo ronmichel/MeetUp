@@ -36,7 +36,7 @@ from .snap_recovery import recover_local_snap, walking_start_recovery, car_stop_
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
-from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk
+from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk, record_fingerprint
 from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
@@ -3066,34 +3066,52 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if 'walking' in profiles:
                     zone_walking_graph=profiles['walking'].graph
                 else:
+                    # Capture immutable inputs in the event loop. The
+                    # worker returns its cache update instead of mutating
+                    # coordinator state while a calculation is in flight.
+                    active_records=dict(self.active_records)
+                    local_memo=getattr(self,'_zone_local_walk_memo',None)
+                    endpoint=self.settings['endpoint']
+                    cancel=self.search_cancel_probe()
                     def build_zone_walk():
-                        from .zone_approach import get_approach
-                        target=points[modes.index('stationary')]
+                        from .zone_approach import get_approach,ZoneWalkingGraphs
+                        target=zone_key[0]
                         key=point_tile(target)
-                        # Prefer a small target-local walking graph. Accept it
-                        # only when every normal and recovery-domain egress
-                        # label is proven independent of the discarded tiles.
-                        local_records={k:v for k,v in self.active_records.items()
+                        def build_full():
+                            check_cancelled(cancel)
+                            raw=merge_records(active_records,coverage.bbox,endpoint)['raw']
+                            return from_osm(raw,cancel=cancel)
+                        local_records={k:v for k,v in active_records.items()
                                        if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
-                        if local_records and len(local_records)<len(self.active_records) and clean:
+                        updated_memo=None
+                        if local_records and len(local_records)<len(active_records) and clean:
                             local_coverage=TileCoverage(frozenset(local_records))
-                            local_memo=getattr(self,'_zone_local_walk_memo',None)
-                            if (local_memo is not None and local_memo[0]==zone_key and local_memo[1].keys()==local_records.keys()
-                                    and all(local_memo[1][k] is r or local_memo[1][k]==r for k,r in local_records.items())):
+                            signature=tuple((k,record_fingerprint(r)) for k,r in sorted(local_records.items()))
+                            if local_memo is not None and local_memo[:2]==(zone_key,signature):
                                 walking=local_memo[2]
                             else:
-                                raw=merge_records(local_records,local_coverage.bbox,self.settings['endpoint'])['raw']
-                                walking=from_osm(raw,cancel=self.search_cancel_probe())
-                                self._zone_local_walk_memo=(zone_key,dict(local_records),walking)
+                                raw=merge_records(local_records,local_coverage.bbox,endpoint)['raw']
+                                walking=from_osm(raw,cancel=cancel)
+                            updated_memo=(zone_key,signature,walking)
                             cache={}
-                            domains={normal,max(normal,float(self.settings.get('car_target_recovery_m',500)))}
-                            approaches=[get_approach(profiles['car'],walking,target,r,cache,cancel=self.search_cancel_probe())
-                                        for r in sorted(domains)]
-                            if all(a.choices() and a.complete(local_coverage,cancel=self.search_cancel_probe()) for a in approaches):
-                                return walking,cache
-                        raw=merge_records(self.active_records,coverage.bbox,self.settings['endpoint'])['raw']
-                        return from_osm(raw,cancel=self.search_cancel_probe()),{}
-                    zone_walking_graph,zone_approach_cache=await self.hass.async_add_executor_job(build_zone_walk)
+                            # Normal routing does not require the recovery
+                            # radius to be covered. Prove each domain
+                            # separately. If a wider recovery is actually
+                            # attempted, construct its full graph then.
+                            proved=set()
+                            clearance=local_coverage.clearance(target)
+                            for radius in sorted({zone_key[1],zone_key[2]}):
+                                if clearance<=radius+SAFETY_M:continue
+                                approach=get_approach(profiles['car'],walking,target,radius,cache,cancel=cancel)
+                                if approach.choices(cancel=cancel) and approach.complete(local_coverage,cancel=cancel):
+                                    proved.add(radius)
+                            if normal in proved:
+                                graph=walking if proved=={zone_key[1],zone_key[2]} else ZoneWalkingGraphs(walking,proved,build_full)
+                                return graph,cache,updated_memo
+                        return build_full(),{},updated_memo
+                    zone_walking_graph,zone_approach_cache,new_local_memo=await self.hass.async_add_executor_job(build_zone_walk)
+                    check_cancelled(cancel)
+                    self._zone_local_walk_memo=new_local_memo
                 zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {},zone_key)
             zone_walking_graph,zone_approach_cache=zone_memo[1:3]
         radii=tuple(normal for _ in points)

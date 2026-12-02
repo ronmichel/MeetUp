@@ -690,3 +690,26 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(isinstance(v,Transfer) for v in result.upper.routes[0].steps))
         self.assertEqual(result.gap,0.)
         self.assertEqual(result.used_expiries,(300.,))
+
+
+class SparseSplitTests(unittest.TestCase):
+    def test_sparse_views_preserve_original_indexes(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        t=SplitTopology(pp,{(1,2):(.25,.5)})
+        v=t.profiles['car']
+        self.assertIs(v.graph.edges[1],c.graph.edges[1])
+        self.assertIs(v.arc_by_key[1,True],c.arc_by_key[1,True])
+        self.assertEqual(len(v.arcs),len(c.arcs)+4)
+        self.assertEqual(len(v.graph.edges),4)
+        self.assertEqual(c.adjacency[1][0].v,2)
+        self.assertNotEqual(v.adjacency[1][0].v,2)
+
+    def test_nearly_identical_reversed_fractions(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True)])
+        c=profile([(2,1,100,True,True)],car=True)
+        t=SplitTopology({'walking':w,'car':c},{(1,2):(1e-20,.25,math.nextafter(.25,1.))})
+        self.assertTrue(all(e.length>0 for p in t.profiles.values() for e in p.graph.edges))

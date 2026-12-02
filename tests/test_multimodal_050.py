@@ -1160,3 +1160,54 @@ class MappedImmediateEgressTests(unittest.TestCase):
         r=solve_local(pp,(source,),target_point=w.graph.nodes[3],target_attachments=((at(w,3),),),
                       overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf}))
         self.assertAlmostEqual(r.travel_seconds,1000.)
+
+
+class ExactLayeredReverseTests(unittest.TestCase):
+    def test_reverse_batch_matches_forward_with_turns_closure_and_splits(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.routing import interpolate
+        w=profile([(1,2,100,True,True),(2,3,200,True,True),(2,4,50,True,True),(4,3,60,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,200,True,False),(2,4,50,True,True),(4,3,60,True,True)],car=True)
+        c.rules={2:[(100,101,'no_straight_on')]}
+        pp={'walking':w,'car':c}
+        overlay=CostOverlay(c,{(1,True):math.inf},
+                            {(1,True):((0.,.4,20.),(.4,.6,math.inf),(.6,1.,20.))})
+        stops={0:((0.,1.),),1:((0.,.4),(.6,1.)),2:((0.,1.),),3:((0.,1.),)}
+        point=interpolate(w.graph.nodes[2],w.graph.nodes[3],.6)
+        for mode in ('walking','car','taxi'):
+            name='car' if mode=='car' else 'walking';profile_=pp[name]
+            targets=(Attachment(1,.6,3.),)
+            problems=[]
+            for n in (1,2,3,4):
+                source=Source(mode,1.2,(at(profile_,n),),traffic=mode!='walking',
+                    car_starts=(Attachment(at(c,n).edge,at(c,n).fraction,0.,Layer.DRIVE),) if mode=='taxi' else (),
+                    car_targets=(Attachment(1,.6,3.,Layer.DRIVE,True),) if mode=='taxi' else ())
+                problems.append(LocalProblem((source,),(profile_.graph.nodes[n],),point,(targets,),(frozenset(),)))
+            expected=tuple(p.solve(pp,overlay=overlay,stop_ranges=stops).travel_seconds for p in problems)
+            actual,work=solve_fixed_batch(pp,problems,overlay=overlay,stop_ranges=stops)
+            self.assertIsNotNone(actual)
+            for a,b in zip(actual,expected):
+                if math.isinf(b):self.assertEqual(a,b)
+                else:self.assertAlmostEqual(a,b,places=7)
+
+    def test_reverse_batch_refuses_different_interior_transfer_domains(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        w=profile([(1,2,100,True,True)]);c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        problems=tuple(LocalProblem((Source('taxi',1.,(Attachment(0,f),)),),(w.graph.nodes[1],),
+                       w.graph.nodes[2],((at(w,2),),),(frozenset(),)) for f in (.2,.4))
+        with self.assertRaises(ValueError):solve_fixed_batch(pp,problems)
+
+    def test_reverse_work_budget_is_not_a_certificate(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        p=LocalProblem((Source('taxi',1.,(at(w,1),)),),(w.graph.nodes[1],),w.graph.nodes[3],
+                       ((at(w,3),),),(frozenset(),))
+        result,work=solve_fixed_batch(pp,(p,),work_limit=0)
+        self.assertIsNone(result)
+        self.assertGreater(work,0)

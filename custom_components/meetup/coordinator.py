@@ -3273,7 +3273,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         # against the current traffic candidate before EACH batch.
                         # Raster estimates and changed snaps are not graph proofs.
                         static_ok=static_ready
-                        if not static_ok: self._map_priority_result=static_selected
+                        speculative=bool(candidate_bounds.get('traffic_gate_speculative'))
+                        recovery_gate=bool(candidate_bounds.get('traffic_gate_recovery'))
+                        if not static_ok and not speculative: self._map_priority_result=static_selected
+                        # Recovery is a conditional hypothesis, not a global
+                        # traffic proof. Once the static map and snap domain
+                        # are ready, complete its traffic evidence locally.
+                        if recovery_gate:
+                            self.detail('TRAFFIC scheduler recovery static_map_ok=%s speculative=%s',static_ok,speculative)
+                            return static_ok
                         stable_snaps=(candidate.get('traffic_snap_edges')==static_exact.get('traffic_snap_edges') and candidate.get('traffic_snap_positions')==static_exact.get('traffic_snap_positions') and candidate.get('snap_strategy') in ('nearest','time_optimized') and not any(o.estimate==inf for o in observations.values()))
                         verified_lower=candidate_bounds.get('traffic_optimistic_model') and full_snap_coverage
                         usable_bounds=candidate_bounds if verified_lower or (stable_snaps and not rasters) else None
@@ -3286,7 +3294,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,candidate,candidates,speeds=speeds,graph_bounds=usable_bounds))
                         current_selected=select_time_result(candidate,points,detail,self.tolerance_seconds(),speeds)
                         current_ok=current_selected['within_tolerance']
-                        if static_ok and not current_ok: self._map_priority_result=current_selected
+                        if static_ok and not current_ok and not speculative: self._map_priority_result=current_selected
                         self.detail('TRAFFIC scheduler static_map_ok=%s current_map_ok=%s action=%s',static_ok,current_ok,'traffic' if static_ok and current_ok else 'osm_first')
                         return static_ok and current_ok
                     witness=getattr(self,'_traffic_witness',None)
@@ -3386,7 +3394,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # The primary location/domain did not yield a route. Never
                 # promote a recovery hypothesis to a global certificate or
                 # expand arbitrary distant OSM tiles to certify it.
-                selected.update(within_tolerance=False,traffic_map_deferred=bool(clean and full_snap_coverage),
+                selected.update(within_tolerance=False,traffic_map_deferred=bool(clean and full_snap_coverage and static_ready and self._traffic_meta.get('traffic_reason')!='osm_first'),
                                 traffic_joint_model_within_tolerance=False,snap_recovery_uncertain=bool(selected.get('traffic_gps_recovery_assumed')))
                 checked=False
             if self._traffic_meta.get('traffic_reason')=='osm_first' or self._traffic_meta.get('traffic_static_map_pending'):

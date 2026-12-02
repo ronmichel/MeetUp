@@ -1087,3 +1087,23 @@ class TrafficZoneTargetDomainTests(unittest.TestCase):
         self.assertEqual(len(p.sources[0].car_targets),1)
         self.assertLessEqual(lower.travel_seconds,upper.travel_seconds+1e-8)
         self.assertLess(upper.travel_seconds,1000.)
+
+
+class TaxiExactTargetTests(unittest.TestCase):
+    def test_selected_car_only_interior_can_be_rechecked(self):
+        from tile_test.multimodal_uncertainty import exact_targets,at_exact_point
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.routing import interpolate,distance
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        point=interpolate(c.graph.nodes[1],c.graph.nodes[2],.5)
+        targets=exact_targets(pp,('taxi','car'),point)
+        self.assertTrue(all(targets))
+        self.assertEqual(targets[0][0].layer,Layer.DRIVE)
+        self.assertFalse(any(exact_targets(pp,('taxi','walking'),point)))
+        source=Source('taxi',1.,(at(w,1),),car_starts=(Attachment(0,0.,0.,Layer.DRIVE),))
+        p=LocalProblem((source,Source('car',1.,(at(c,2),))),(w.graph.nodes[1],c.graph.nodes[2]),None,None,(frozenset(),frozenset()))
+        r=at_exact_point(p,point,targets).solve(pp)
+        self.assertAlmostEqual(r.travel_seconds,50.,places=5)
+        self.assertLess(distance(r.point,point),.001)

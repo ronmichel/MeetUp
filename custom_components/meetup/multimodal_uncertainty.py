@@ -4,7 +4,7 @@ from math import ceil,isfinite
 from time import monotonic
 from .cancellation import check_cancelled,SearchSuperseded
 from .driving import choices
-from .multimodal import Attachment
+from .multimodal import Attachment,Layer
 from .multimodal_recovery import recover
 from .multimodal_split import candidate_transfers
 from .routing import distance
@@ -13,35 +13,44 @@ from .uncertainty import empty_estimate,scenarios,scenario_count,SCENARIO_WORK_B
 
 
 def exact_targets(profiles,modes,point):
-    """Only real terminal positions, not an artificial connector shortcut."""
-    # Every source must use the same physical node or segment identity.
-    # A nearby parallel but topologically unrelated path cannot be used as
-    # a free zero-length connector to a previous meeting point.
+    """Common real terminal identity, including legal taxi-only car stops."""
     rows=[]
     for mode in modes:
-        profile=profiles['car' if mode=='car' else 'walking']
-        found=choices(profile,point,.01,all_snaps=True,target=mode=='car')
+        names=('walking','car') if mode=='taxi' else ('car',) if mode=='car' else ('walking',)
         by_key={}
-        for j,f,d in found:
-            if d>.001:continue
-            e=profile.graph.edges[j]
-            if f<=1e-8 or f>=1.-1e-8:
-                node=e.u if f<=1e-8 else e.v
-                if node not in profile.stops:continue
-                key=('node',node)
-            else:
-                segment=tuple(sorted((e.u,e.v)))
-                if j not in profile.meeting_segments.get(segment,()):continue
-                key=('segment',*segment)
-            by_key.setdefault(key,[]).append(Attachment(j,f,0.))
+        for name in names:
+            profile=profiles[name]
+            try:found=choices(profile,point,.01,all_snaps=True,target=name=='car')
+            except ValueError:continue
+            for j,f,d in found:
+                if d>.001:continue
+                e=profile.graph.edges[j]
+                if f<=1e-8 or f>=1.-1e-8:
+                    node=e.u if f<=1e-8 else e.v
+                    if node not in profile.stops:continue
+                    key=('node',node,profile.graph.nodes[node])
+                else:
+                    u,v=sorted((e.u,e.v));segment=(u,v)
+                    if j not in profile.meeting_segments.get(segment,()):continue
+                    key=('segment',u,v,profile.graph.nodes[u],profile.graph.nodes[v])
+                layer=Layer.DRIVE if name=='car' and mode=='taxi' else None
+                by_key.setdefault(key,[]).append(Attachment(j,f,0.,layer))
         rows.append(by_key)
     common=set.intersection(*(set(row) for row in rows)) if rows else set()
     if not common:return tuple(() for _ in rows)
-    # A single common identity is required across ALL sources. Real
-    # junctions take precedence; distinct coincident segments are not
-    # merged into a fictitious inter-profile meeting domain.
+    # A single common OSM identity AND geometry across all participants.
+    # No free connection between unrelated coincident paths.
     key=min(common)
     return tuple(tuple(row[key]) for row in rows)
+
+
+def at_exact_point(problem,point,targets):
+    """Partition explicitly tagged vehicle targets into their own namespace."""
+    sources=tuple(replace(s,car_targets=tuple(a for a in aa if a.layer==Layer.DRIVE))
+                  if s.mode=='taxi' else s for s,aa in zip(problem.sources,targets))
+    walk=tuple(tuple(a for a in aa if a.layer!=Layer.DRIVE) if s.mode=='taxi' else aa
+               for s,aa in zip(sources,targets))
+    return replace(problem,sources=sources,target_point=tuple(point),target_attachments=walk,target_approaches=())
 
 
 class SensitivityBudgetExceeded(Exception):
@@ -164,7 +173,7 @@ def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point
         if not all(targets):return None
         # The same recovered GPS starts are used for both optimal and
         # selected-point costs; no independently optimized resnap.
-        local=replace(r.problem,target_point=tuple(selected_point),target_attachments=targets)
+        local=at_exact_point(r.problem,selected_point,targets)
         at_selected=local.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
                                 stop_ranges=stop_ranges,cancel=cancel)
         if not at_selected.routes:return None

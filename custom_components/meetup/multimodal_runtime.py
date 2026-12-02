@@ -324,10 +324,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         if old_point!=selected.point:
             def at_previous():
                 from dataclasses import replace
-                from .multimodal_uncertainty import exact_targets
+                from .multimodal_uncertainty import exact_targets,at_exact_point
                 targets=exact_targets(profiles,inp.mobile_values(inp.modes),old_point)
                 if not all(targets):return None
-                fixed=replace(problem,target_point=old_point,target_attachments=targets)
+                fixed=at_exact_point(problem,old_point,targets)
                 result=fixed.solve(profiles,cancel=cancel)
                 return result if result.routes else None
             preferred=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(at_previous)

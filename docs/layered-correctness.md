@@ -79,3 +79,25 @@ doing so, the branch manager must maintain admissible bounds over all
 unresolved domains and refine them against one pinned traffic snapshot.
 A locally feasible reference is not by itself a proof of its geographic
 or traffic recovery conditions.
+
+## Bounded joint reference ledger (AP9)
+
+`search_joint_recoveries` visits the native domain first, then orders
+reference configurations by an admissible geometric relaxation of the
+**lifted** Taxi model. A Walking reference still has Taxi's possible
+travel speed but no free GPS correction; a Car reference can have its
+configured recovery radius. A physical-geometry contract is explicit;
+otherwise the presolve lower bound is zero.
+
+Only a feasible witness in the same invocation may prune a branch.
+Budget-deferred, pruned and unresolved branches retain their lower
+bounds. A bounded exact-result cache shares solves only for identical
+sources, target attachments, target coordinate and geometric mode in
+the same frozen graph/overlay/stopping domain. Large boundary-label
+results are not retained in that cache.
+
+The ledger reports a local finite-domain gap. It is not a global map
+or future traffic certificate. The static incumbent must never prune
+a later traffic snapshot; each new model requires a fresh ledger.
+Coordinator/traffic integration still requires a shared provider
+refinement loop and global geographic/continuous-domain proof.

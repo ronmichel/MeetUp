@@ -542,6 +542,78 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(r[1]=='walking' and r[3]=='car' for r in rows))
         self.assertEqual(len(reference_configurations(('taxi',)*4)),81)
 
+    async def test_joint_bounds_budget_retains_every_unexamined_branch(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        args=(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,5.))
+        kw=dict(car_expanded_radii=(150.,),target_point=coords[2],physical_geometry=True)
+        exhaustive=search_joint_recoveries(*args,**kw)
+        self.assertEqual(len(exhaustive.evaluated)+len(exhaustive.pruned),3)
+        self.assertEqual(exhaustive.best.reference_modes,('car',))
+        self.assertLessEqual(exhaustive.lower_seconds,exhaustive.upper_seconds)
+        self.assertTrue(exhaustive.local_within_tolerance)
+        limited=search_joint_recoveries(*args,max_branches=1,**kw)
+        self.assertEqual(len(limited.evaluated),1)
+        self.assertEqual(set(limited.deferred),{('walking',),('car',)})
+        self.assertEqual(set(dict(limited.branch_bounds)),{('taxi',),('walking',),('car',)})
+        self.assertEqual(limited.lower_seconds,min(dict(limited.branch_bounds).values()))
+        self.assertLessEqual(limited.lower_seconds,exhaustive.upper_seconds)
+        self.assertGreater(limited.upper_seconds,exhaustive.upper_seconds)
+        self.assertFalse(limited.local_within_tolerance)
+        empty=search_joint_recoveries(*args,max_branches=0,**kw)
+        self.assertEqual(len(empty.deferred),3)
+        self.assertIsNone(empty.best)
+        self.assertFalse(empty.local_within_tolerance)
+        self.assertEqual(empty.solves,0)
+
+    async def test_joint_search_reuses_identical_lifted_problem(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        result=search_joint_recoveries(graph,coverage,(p,coords[1]),('taxi','walking'),(1.,1.),
+                     (5.,5.),(5.,5.),car_expanded_radii=(150.,5.),max_branches=2)
+        self.assertEqual([b.reference_modes for b in result.evaluated],
+                         [('taxi','walking'),('walking','walking')])
+        self.assertTrue(all(b.feasible for b in result.evaluated))
+        self.assertGreater(result.cache_hits,0)
+        self.assertIs(result.evaluated[0].lifted.result,result.evaluated[1].lifted.result)
+
+    async def test_joint_bounds_use_lifted_speed_and_only_legal_free_radius(self):
+        from tile_test.multimodal_joint_recovery import reference_lower_bounds
+        from test_car_profile import east
+        p=(48.,11.);q=east(p,1000)
+        bounds=reference_lower_bounds((p,),('taxi',),(1.,),(5.,5.),(30.,5.),
+                                      (150.,),target_point=q)
+        self.assertGreater(bounds['walking',],bounds['taxi',])
+        self.assertGreater(bounds['taxi',],bounds['car',])
+        self.assertLess(bounds['walking',],1000./10.)
+
+    async def test_joint_search_prunes_only_against_current_witness(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);q=east(p,100)
+        graph=profiles(raw([p,q],[((1,2),{'maxspeed':'36'})]))
+        coverage=TileCoverage(frozenset(point_tile(x) for x in (p,q)))
+        args=(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,5.))
+        kw=dict(car_expanded_radii=(150.,),target_point=q)
+        fast=search_joint_recoveries(*args,tolerance=100.,**kw)
+        self.assertEqual(len(fast.evaluated),1)
+        self.assertEqual(len(fast.pruned),2)
+        self.assertTrue(fast.local_within_tolerance)
+        self.assertEqual(fast.lower_seconds,0.)
+        full=search_joint_recoveries(*args,**kw)
+        self.assertEqual(len(full.evaluated),3)
+        self.assertLessEqual(full.upper_seconds,fast.upper_seconds)
+        self.assertTrue(full.local_within_tolerance)
+
     async def test_recovery_does_not_replace_open_component_or_shift_coordinates(self):
         from tile_test.multimodal_recovery import recover
         from types import SimpleNamespace

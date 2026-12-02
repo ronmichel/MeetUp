@@ -867,7 +867,8 @@ class LayeredSensitivityBudgetTests(unittest.TestCase):
         def recover(*args,**kwargs):
             self.assertEqual(len(args[2]),1)
             t=10.+abs(args[2][0][1]-11.)*1000
-            return SimpleNamespace(feasible=True,stage=1,pending=False,result=SimpleNamespace(travel_seconds=t))
+            part=SimpleNamespace(sources=(Source('taxi',1.,(at(w,1),)),),target_attachments=((at(w,2),),))
+            return SimpleNamespace(feasible=True,stage=1,pending=False,problem=part,result=SimpleNamespace(travel_seconds=t))
         with patch.object(m,'recover',side_effect=recover) as mock:
             r=m.estimate(pp,cov,pts,('taxi',)*3,(1.,)*3,(5.,5.,5.,0.),target,12.,
                          (100.,)*4,(500.,)*4,target_point=target,clock=lambda:0.)
@@ -894,3 +895,26 @@ class LayeredSensitivityBudgetTests(unittest.TestCase):
         self.assertIsNone(r['time_uncertainty_seconds'])
         self.assertIsNone(r['sampled_latest_seconds'])
         self.assertEqual(r['uncertainty_scenarios'],0)
+
+
+    def test_joint_transfer_cuts_force_joint_sensitivity(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        a,b=w.graph.nodes[1],w.graph.nodes[2]
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        calls=[]
+        def recover(*args,**kwargs):
+            n=len(args[2]);calls.append(n)
+            sources=tuple(Source('taxi',1.,(Attachment(0,.25 if p==a else .75),)) for p in args[2])
+            part=SimpleNamespace(sources=sources,target_attachments=((at(w,2),),)*n)
+            return SimpleNamespace(feasible=True,stage=1,pending=False,problem=part,
+                                   radii=(100.,)*(n+1),result=SimpleNamespace(travel_seconds=10. if n==1 else 8.,point=b))
+        with patch.object(m,'recover',side_effect=recover):
+            r=m.estimate(pp,cov,(a,b),('taxi','taxi'),(1.,1.),(0.,0.,0.),b,8.,
+                         (100.,)*3,(500.,)*3,target_point=b,clock=lambda:0.)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(calls,[1,1,2])

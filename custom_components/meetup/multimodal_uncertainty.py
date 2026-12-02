@@ -6,6 +6,7 @@ from .cancellation import check_cancelled,SearchSuperseded
 from .driving import choices
 from .multimodal import Attachment
 from .multimodal_recovery import recover
+from .multimodal_split import candidate_transfers
 from .routing import distance
 from .search import SAFETY_M
 from .uncertainty import empty_estimate,scenarios,scenario_count,SCENARIO_WORK_BUDGET
@@ -118,7 +119,7 @@ def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point
     def sample(q):
         check_cancelled(cancel)
         if independent:
-            costs=[]
+            costs=[];parts=[];cuts=[]
             for i,p in enumerate(q[:-1]):
                 key=(i,tuple(p))
                 if key not in single:
@@ -130,13 +131,25 @@ def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point
                               target_point=q[-1],traffic_sources={0} if i in traffic_sources else (),
                               candidates=local_candidates,clean=False,overlay=overlay,
                               allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
-                    single[key]=r.result.travel_seconds if r.feasible and r.stage==1 and not r.pending else None
-                cost=single[key]
-                if cost is None:break
-                costs.append(cost)
+                    if r.feasible and r.stage==1 and not r.pending:
+                        part=r.problem
+                        domain=candidate_transfers(profiles,part.sources,target_attachments=part.target_attachments,
+                                                   overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel)
+                        single[key]=(r.result.travel_seconds,part,domain)
+                    else:single[key]=None
+                item=single[key]
+                if item is None:break
+                cost,part,domain=item
+                costs.append(cost);parts.append(part);cuts.append(domain)
             if len(costs)==len(points):
-                cost=max(costs,default=0.)
-                return cost,cost,tuple(q[-1]),False
+                # Other sources can add legal interior boarding/alighting cuts.
+                # Separate solves are equivalent only on the same joint domain.
+                joint=candidate_transfers(profiles,tuple(p.sources[0] for p in parts),
+                            target_attachments=tuple(p.target_attachments[0] for p in parts),
+                            overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel)
+                if all(domain==joint for domain in cuts):
+                    cost=max(costs,default=0.)
+                    return cost,cost,tuple(q[-1]),False
             # Preserve the original joint recovery policy in exceptional cases.
             # The cooperative deadline also applies to this fallback.
         target=q[-1] if fixed else None

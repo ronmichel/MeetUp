@@ -208,3 +208,50 @@ need separate admissible relaxations and verified upper witnesses.
 The production solver and its current proof scope are unchanged by this
 reference implementation. AP11 is not a claim of graph-wide continuous
 optimality.
+
+## Residual continuous cell branch-and-bound (AP12 core)
+
+`multimodal_continuous_search.search_cells` implements a best-first
+search over an explicit finite family of joint route templates. Each
+root describes one common terminal domain, one template per source,
+at most two transfer fractions per source, and their direction/order
+constraints. The AP11 rational oracle minimizes the maximum of the
+affine relaxed costs over the closed cell. The real feasibility and
+actual costs are independently checked by a caller-owned verifier.
+The lower model need not be tight, but must be admissible everywhere
+in the real cell. An initial incumbent is revalidated through the
+same verifier, not accepted as a bare travel-time number.
+
+A feasible relaxed minimizer with matching objective closes a cell.
+A proven-empty relaxation or caller-proven empty domain can be
+excluded. Failure to verify a sampled point cannot exclude a cell.
+In particular, a forbidden zero-length ride or a forbidden boundary
+can be a valid lower witness without being an upper witness. Sample
+a relative interior point of the relaxation and, when needed, bisect
+the widest remaining coordinate interval into two closed children.
+The union covers the parent, including the split position. Each
+child inherits the parent's valid bound. All discarded-by-tolerance
+bounds, stalled singleton cells and budget-deferred cells are included
+in the reported minimum lower bound. No verified witness means an
+infinite upper bound, not a proof of infeasibility.
+
+The relaxation budget limits evaluated cells; root enumeration and
+the verifier's own work must also be budgeted by the caller.
+Cancellation propagates, and no search state is shared between
+different traffic/recovery generations. Eight regression tests plus
+250 independently computed affine intersections and 250 randomized
+unions of closed cells compared with SciPy/HiGHS (including 16
+infeasible unions and 250 budget-limited comparisons) pass locally.
+
+### Remaining integration work
+
+This is the continuous **cell engine**, not a graph-wide AP12 proof.
+The production graph must still supply an exhaustive, lazily generated
+family or a safe relaxation covering unenumerated path templates.
+It must implement a verifier from real directed route witnesses and
+use outward enclosures for any uncertain radius boundaries. The
+existing production finite-domain solution cannot by itself furnish
+that exhaustive family. Do not mark the Coordinator's existing
+optimality scope as continuous based on this engine. Rational
+arithmetic is limited to residual/reference work. Performance on a
+full regional OSM graph and real traffic must still be measured.

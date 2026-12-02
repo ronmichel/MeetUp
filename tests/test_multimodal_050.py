@@ -713,3 +713,28 @@ class SparseSplitTests(unittest.TestCase):
         c=profile([(2,1,100,True,True)],car=True)
         t=SplitTopology({'walking':w,'car':c},{(1,2):(1e-20,.25,math.nextafter(.25,1.))})
         self.assertTrue(all(e.length>0 for p in t.profiles.values() for e in p.graph.edges))
+
+
+class LayeredAStarTests(unittest.TestCase):
+    def test_astar_matches_dijkstra_on_metric_graph(self):
+        from tile_test.routing import distance
+        rng=random.Random(44)
+        for trial in range(50):
+            rows=[(i,i+1,distance((48.,11.+i*.001),(48.,11.+(i+1)*.001)),True,True) for i in range(1,8)]
+            rows.extend((i,j,distance((48.,11.+i*.001),(48.,11.+j*.001)),True,rng.choice((True,False)))
+                        for i,j in [(1,4),(2,6),(4,8)])
+            w=profile(rows);c=profile(rows[::2],car=True);pp={'walking':w,'car':c}
+            sources=tuple(Source('taxi' if i%2==0 else 'walking',rng.uniform(1.,2.),(at(w,n),)) for i,n in enumerate((1,8,3,6)[:2+trial%3]))
+            for fixed_target in (False,True):
+                kw=dict(target_point=w.graph.nodes[7],target_attachments=tuple((at(w,7),) for _ in sources)) if fixed_target else {}
+                a=solve_local(pp,sources,**kw);b=solve_local(pp,sources,geometric=True,**kw)
+                self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=6)
+
+    def test_astar_boundary_is_prefix_not_priority(self):
+        from tile_test.routing import distance
+        length=distance((48.,11.001),(48.,11.002))
+        w=profile([(1,2,length,True,True),(2,3,length,True,True)])
+        c=profile([(1,2,length,True,True)],car=True)
+        r=fixed({'walking':w,'car':c},Source('taxi',1.,(at(w,1),)),3,geometric=True,
+                open_nodes=((2,w.graph.nodes[2]),))
+        self.assertLessEqual(r.boundary[0][2][0],length/10+1e-7)

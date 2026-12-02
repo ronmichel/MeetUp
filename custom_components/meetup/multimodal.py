@@ -12,7 +12,8 @@ from math import inf, isfinite
 
 from .cancellation import check_cancelled
 from .driving import CostOverlay, minimax_fractions, open_at
-from .routing import interpolate
+from .routing import interpolate,distance
+from .driving import CAR_CAP_KMH
 
 
 class Layer(IntEnum):
@@ -224,6 +225,8 @@ class _Search:
         self.direct=defaultdict(list)
         self.target_nodes=defaultdict(list)
         self.final=None
+        self.priority=lambda state,t:t
+        self.access_times={}
         if self.targets is not None:
             for a in self.targets:
                 e=self.end_profile.graph.edges[a.edge]
@@ -242,7 +245,7 @@ class _Search:
             self.pending[state]=t
             self.parents[state]=(parent,step)
             self.roots[state]=root
-            heappush(heap,(t,i,state))
+            heappush(heap,(self.priority(state,t),t,i,state))
 
     def seed(self,heap,i,cancel):
         layer=self.initial
@@ -389,12 +392,12 @@ class _Search:
 
 def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
                 overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(),
-                continuous_alight=False, cancel=None):
+                continuous_alight=False, geometric=False, cancel=None):
     """Synchronized label-setting search on explicit transfer layers.
 
     Moving: exact continuous minimax on shared terminal segments in the
     finite node-transfer model. Fixed: exact shortest path to any explicit
-    target attachment per source. No heuristic or hidden walking limit.
+    target attachment per source. Optional metric A*; no walking limit.
     All source and target attachments must have been validated by the caller.
     A result is local only, NOT a global map or TomTom certificate.
     """
@@ -417,6 +420,46 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     open_nodes=tuple((n,tuple(p)) for n,p in open_nodes)
     searches=[_Search(profiles,s,overlay,allowed_arcs,stop_ranges,target_attachments[i] if fixed else None,continuous_alight)
               for i,s in enumerate(sources)]
+    # Synthetic callers may supply arbitrary edge lengths. Only callers
+    # with physical OSM distances and admissible connector costs opt in.
+    caps=tuple(max(s.walking_mps,CAR_CAP_KMH/3.6) if s.mode!='walking' else s.walking_mps for s in sources)
+    balls=[]
+    if geometric and not fixed:
+        for s in searches:
+            coords=[interpolate(s.start_profile.graph.nodes[s.start_profile.graph.edges[a.edge].u],
+                                s.start_profile.graph.nodes[s.start_profile.graph.edges[a.edge].v],a.fraction)
+                    for a in s.starts]
+            if not coords:balls.append(None);continue
+            center=coords[0]
+            balls.append((center,max(distance(center,p) for p in coords),min(a.seconds for a in s.starts)))
+    from functools import lru_cache
+    @lru_cache(maxsize=65536)
+    def remaining(p):
+        if fixed:return distance(p,target_point)*(1.-1e-9)
+        return tuple(max(0.,distance(p,b[0])-b[1])*(1.-1e-9) if b is not None else 0. for b in balls)
+    def f(i,layer,p,t):
+        if not geometric:return t
+        v=caps[i]
+        if fixed:
+            speed=sources[i].walking_mps if layer==Layer.WALK_EGRESS or sources[i].mode=='walking' else v
+            return t+remaining(p)/speed
+        ds=remaining(p)
+        return max(t,*( (v*t+caps[j]*ball[2]+ds[j])/(v+caps[j])
+                         for j,ball in enumerate(balls) if j!=i and ball is not None),0.)
+    def prefix_floor(i,p,priority):
+        # A* cutoff is a priority, not an arrival label. Invert the
+        # weakest possible priority constraint over all source layers.
+        if not geometric or not isfinite(priority):return priority
+        v=caps[i]
+        if fixed:
+            speed=min(v,sources[i].walking_mps) if sources[i].mode=='taxi' else v
+            return max(0.,priority-remaining(p)/speed)
+        ds=remaining(p)
+        return max(0.,min(priority,*( ((v+caps[j])*priority-caps[j]*ball[2]-ds[j])/v
+                        for j,ball in enumerate(balls) if j!=i and ball is not None),priority))
+    if geometric:
+        for i,s in enumerate(searches):
+            s.priority=lambda state,t,i=i,s=s:f(i,state[0],s.costs.profile(state[0]).graph.nodes[state[1]],t)
     heap=[]
     for i,s in enumerate(searches):
         s.seed(heap,i,cancel)
@@ -436,17 +479,19 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     while heap:
         pops+=1
         if pops&255==0:check_cancelled(cancel)
-        t,i,state=heappop(heap)
+        priority,t,i,state=heappop(heap)
         s=searches[i]
         if state in s.settled or t!=s.pending.get(state):continue
-        if not fixed and t>best:
+        if not fixed and priority>best:
             cutoff=[best]*len(sources)
             break
-        if fixed and s.final is not None and t>s.final[0]:
+        if fixed and s.final is not None and priority>s.final[0]:
             cutoff[i]=min(cutoff[i],s.final[0])
             continue
-        s.settled[state]=t
         layer,node,*_=state
+        if layer==Layer.WALK_EGRESS and t>=s.access_times.get(node,inf):continue
+        s.settled[state]=t
+        if layer==Layer.WALK_ACCESS:s.access_times[node]=t
         p=s.costs.profile(layer)
         if layer==Layer.DRIVE and s.drive_at_node is not None:s.drive_at_node[node].append(state)
         if layer in s.terminal:
@@ -466,14 +511,19 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                             score=candidate;best=candidate[0];point=pos
                             chosen=tuple((st,None,None,v,None) for st,v in zip(states,times))
         for transition,next_state in s.costs.transfers(layer,node,state):
-            s.offer(heap,i,(transition.after,*next_state),t+transition.seconds,state,transition,s.roots[state])
+            next_label=(transition.after,*next_state);nt=t+transition.seconds
+            horizon=s.final[0] if fixed and s.final is not None else best
+            if s.priority(next_label,nt)<=horizon:
+                s.offer(heap,i,next_label,nt,state,transition,s.roots[state])
         horizon=s.final[0] if fixed and s.final is not None else best
         for a in p.adjacency.get(node,()):
             if not p.allowed(state[1:],a):continue
             nd=t+s.costs.weight(layer,a)
             if nd<=horizon:
                 end=1. if a.forward else 0.
-                s.offer(heap,i,(layer,*s.arrive_state(p,a)),nd,state,_segment(a,layer,1.-end,end),s.roots[state])
+                label=(layer,*s.arrive_state(p,a))
+                if s.priority(label,nd)<=horizon:
+                    s.offer(heap,i,label,nd,state,_segment(a,layer,1.-end,end),s.roots[state])
     check_cancelled(cancel)
     # Even when the heap drains naturally, horizon pruning may have omitted
     # states. Never report infinity as a certified unvisited-state cutoff
@@ -532,6 +582,6 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                 layer,node,*_=state
                 key=(node,s.costs.profile(layer).graph.nodes[node])
                 if key in requested:labels[i][key]=min(t,labels[i].get(key,inf))
-    boundary=tuple((node,p,tuple(min(labels[i].get((node,p),inf),cutoff[i])
+    boundary=tuple((node,p,tuple(min(labels[i].get((node,p),inf),prefix_floor(i,p,cutoff[i]))
                                  for i in range(len(sources)))) for node,p in open_nodes)
     return LocalResult(point,routes,sum(len(s.settled) for s in searches),cutoff,boundary)

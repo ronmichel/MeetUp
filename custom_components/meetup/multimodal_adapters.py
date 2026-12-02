@@ -156,8 +156,10 @@ class LocalProblem:
     target_point: tuple | None
     target_attachments: tuple | None
     competing_components: tuple
+    geometric: bool = False
 
     def solve(self,profiles,*,overlay=None,interior_transfers=True,cancel=None,**kwargs):
+        kwargs.setdefault('geometric',self.geometric)
         if interior_transfers and any(s.mode=='taxi' for s in self.sources):
             from .multimodal_split import SplitTopology,candidate_transfers
             candidates=candidate_transfers(profiles,self.sources,target_attachments=self.target_attachments,
@@ -217,7 +219,7 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
             if not found:raise SnapError(len(points),'No admissible target projection')
             targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
-                        tuple(competing))
+                        tuple(competing),True)
 
 
 def layered_attachment_lower(profiles,result,origins,speed_caps,*,taxi_indices,

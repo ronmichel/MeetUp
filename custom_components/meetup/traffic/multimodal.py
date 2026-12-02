@@ -122,7 +122,8 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,green=False,canc
     candidates=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
                                   overlays=(nominal_overlay,lower,upper),stop_ranges=(stops,),cancel=cancel)
     topology=SplitTopology(profiles,candidates,cancel=cancel)
-    kwargs=dict(target_point=problem.target_point,target_attachments=problem.target_attachments,cancel=cancel)
+    kwargs=dict(target_point=problem.target_point,target_attachments=problem.target_attachments,
+                geometric=getattr(problem,'geometric',False),cancel=cancel)
     static=topology.solve(problem.sources,**kwargs)
     if static.routes and all(not source.traffic or (source.mode!='car' and
             not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))

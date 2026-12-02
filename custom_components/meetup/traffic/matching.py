@@ -9,7 +9,7 @@ import time
 from hashlib import sha256
 from struct import Struct
 from sys import getsizeof
-from ..logutil import DetailLogger
+from ..logutil import DetailLogger, run_debug, debug_enabled
 _LOG=DetailLogger(__name__)
 from dataclasses import dataclass
 from math import cos,radians, hypot,ceil,floor,inf,isfinite,asinh,tan,pi
@@ -342,7 +342,7 @@ class Matcher:
             target['vector_cells']=cells
             target['vector_oversized']=False
             reused+=1
-        _LOG.debug('TRAFFIC graph generation reused vector matches=%d',reused)
+        run_debug(_LOG,'TRAFFIC graph generation reused vector matches=%d',reused)
         return reused
 
     def edge_tiles(self,j):
@@ -389,7 +389,7 @@ class Matcher:
             if all(cell_equal((y,x)) for y in range(s,n+1) for x in range(w,e+1)):
                 self._cache_geometry(key,record)
         self.geometry_transferred=len(self.geometry_cache)
-        _LOG.debug('TRAFFIC geometry graph transfer reused_segments=%d',self.geometry_transferred)
+        run_debug(_LOG,'TRAFFIC geometry graph transfer reused_segments=%d',self.geometry_transferred)
 
     @staticmethod
     def segment_key(f,c,d):
@@ -452,7 +452,7 @@ class Matcher:
             closure_log_count=0
             for f in entry.data:
                 check_cancelled(cancel)
-                trace=f.closed and _LOG.isEnabledFor(logging.DEBUG) and closure_log_count<100
+                trace=f.closed and debug_enabled(_LOG) and closure_log_count<100
                 accepted=set();rejected=set();max_error=0.
                 closure_hits=defaultdict(list)
                 features+=1
@@ -513,7 +513,7 @@ class Matcher:
                 if trace:
                     closure_log_count+=1
                     ref=sha256(str(f.openlr).encode()).hexdigest()[:10] if f.openlr else None
-                    _LOG.debug('TRAFFIC closure feature tile=%s ref_hash=%s class=%s accepted_arcs=%d ambiguous_arcs=%d max_cross_track_m=%.2f',tile,ref,f.category,len(accepted),len(rejected),max_error)
+                    run_debug(_LOG,'TRAFFIC closure feature tile=%s ref_hash=%s class=%s accepted_arcs=%d ambiguous_arcs=%d max_cross_track_m=%.2f',tile,ref,f.category,len(accepted),len(rejected),max_error)
         return intervals,ambiguous,features
     def raster_clear(self,j,p,*,allow_junctions=False):
         """Nearby connected geometry is not a distinct parallel road.
@@ -572,7 +572,7 @@ class Matcher:
         owner=min(((e.expires,kind,t,e) for kind,ts in (('vector',vectors),('raster',rasters)) for t,e in ts.items()),default=(0,None,None,None))[3]
         shared=owner.derived.setdefault(self,{}) if owner is not None else {}
         if shared.get('overlay_signature')==signature:
-            _LOG.debug('TRAFFIC matching overlay hit tiles=%d elapsed=%.3fs',len(entries),time.monotonic()-start)
+            run_debug(_LOG,'TRAFFIC matching overlay hit tiles=%d elapsed=%.3fs',len(entries),time.monotonic()-start)
             return shared['overlay']
         hits=0;misses=0;features=0
         geometry_hits,geometry_misses,evictions=self.geometry_hits,self.geometry_misses,self.geometry_evictions
@@ -734,16 +734,16 @@ class Matcher:
                         relevant=all_relevant,output=output,incremental_edges=len(relevant) if incremental else None)
         if owner is not None:
             shared['overlay_signature']=signature;shared['overlay']=output
-        _LOG.debug('TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
-        _LOG.debug('TRAFFIC geometry cache hits=%d misses=%d entries=%d estimated_bytes=%d evictions=%d transferred=%d',self.geometry_hits-geometry_hits,self.geometry_misses-geometry_misses,len(self.geometry_cache),self.geometry_cache_bytes,self.geometry_evictions-evictions,self.geometry_transferred)
-        if _LOG.isEnabledFor(logging.DEBUG):
-            _LOG.debug('TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
+        run_debug(_LOG,'TRAFFIC matching tiles=%d hits=%d misses=%d match_s=%.3f overlay_s=%.3f',len(entries),hits,misses,matched-start,time.monotonic()-matched)
+        run_debug(_LOG,'TRAFFIC geometry cache hits=%d misses=%d entries=%d estimated_bytes=%d evictions=%d transferred=%d',self.geometry_hits-geometry_hits,self.geometry_misses-geometry_misses,len(self.geometry_cache),self.geometry_cache_bytes,self.geometry_evictions-evictions,self.geometry_transferred)
+        if debug_enabled(_LOG):
+            run_debug(_LOG,'TRAFFIC overlap resolution slower_wins=%d small_gap_osm_fallbacks=%d large_gap_osm_fallbacks=%d',overlap_conflicts,junction_fallbacks,large_fallbacks)
             logged=0;total_closed=sum(o.estimate==inf for o in obs.values())
             for (j,forward),o in obs.items():
                 if o.estimate==inf and logged<200:
                     logged+=1
                     arc=next(a for a in self.profile.by_edge[j] if a.forward==forward)
-                    _LOG.debug('TRAFFIC closure edge=%d way=%s forward=%s road=%s covered_fraction=%.4f',j,arc.way,forward,arc.road,
+                    run_debug(_LOG,'TRAFFIC closure edge=%d way=%s forward=%s road=%s covered_fraction=%.4f',j,arc.way,forward,arc.road,
                                sum(hi-lo for lo,hi in o.closed))
-            if total_closed>logged: _LOG.debug('TRAFFIC closure diagnostic truncated: %d of %d arcs logged',logged,total_closed)
+            if total_closed>logged: run_debug(_LOG,'TRAFFIC closure diagnostic truncated: %d of %d arcs logged',logged,total_closed)
         return output

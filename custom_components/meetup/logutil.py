@@ -5,6 +5,7 @@ import re
 import time
 from contextvars import ContextVar
 from functools import wraps
+from .slowlog import CAPTURE, active as capture_active, capture_message
 
 RUN_CONTEXT=ContextVar("meetup_log_run",default=None)
 ROOT_DETAIL=logging.getLogger(__package__+".detail")
@@ -13,13 +14,30 @@ SUMMARY_INTERVAL=60.
 SLOW_PHASE_SECONDS=2.
 
 
-def run_debug(logger,message,*args):
+def debug_enabled(logger):
+    return capture_active() or logger.isEnabledFor(logging.DEBUG)
+
+
+def run_debug(logger,message,*args,**kwargs):
     """Correlate ordinary module summaries with the originating refresh."""
     context=RUN_CONTEXT.get()
     if context is not None:
         message="[%s run=%04d] "+message
         args=(*context,*args)
-    logger.debug(message,*args)
+    capture_message(logger.name,message,*args)
+    logger.debug(message,*args,**kwargs)
+
+
+def captured_executor(execute,fn,*args):
+    """Explicitly propagate only the refresh trace across executor threads."""
+    if not capture_active():return execute(fn,*args)
+    capture=CAPTURE.get();context=RUN_CONTEXT.get()
+    def work():
+        a=CAPTURE.set(capture);b=RUN_CONTEXT.set(context)
+        try:return fn(*args)
+        finally:
+            RUN_CONTEXT.reset(b);CAPTURE.reset(a)
+    return execute(work)
 
 
 class DetailLogger:
@@ -34,16 +52,16 @@ class DetailLogger:
         return None
 
     def isEnabledFor(self,level):
-        return level==logging.DEBUG and self.target() is not None
+        return level==logging.DEBUG and (capture_active() or self.target() is not None)
 
     def debug(self,message,*args,**kwargs):
+        context=RUN_CONTEXT.get()
+        if context is not None:
+            message="[%s run=%04d] "+message
+            args=(*context,*args)
+        capture_message(self.logger.name,message,*args)
         logger=self.target()
-        if logger is not None:
-            context=RUN_CONTEXT.get()
-            if context is not None:
-                message="[%s run=%04d] "+message
-                args=(*context,*args)
-            logger.debug(message,*args,**kwargs)
+        if logger is not None:logger.debug(message,*args,**kwargs)
 
 
 class QuietCoordinatorRefresh(logging.Filter):
@@ -97,6 +115,7 @@ def logged_phase(name):
             trace.phase_started=time.monotonic()
             trace.child_seconds=0.
             outcome="ok"
+            capture_message(__name__,"PHASE begin %s",name)
             try:
                 return await fn(self,*args,**kwargs)
             except BaseException as exc:
@@ -109,6 +128,7 @@ def logged_phase(name):
                 trace.child_seconds+=elapsed
                 # Parent phase sums remain useful only when they add
                 # significant unaccounted work, or report an error.
+                capture_message(__name__,"PHASE end %s elapsed=%.3fs own_s=%.3fs outcome=%s",name,elapsed,own,outcome)
                 if elapsed>=SLOW_PHASE_SECONDS and (own>=SLOW_PHASE_SECONDS or outcome!="ok"):
                     self.log("PHASE %s elapsed=%.3fs own_s=%.3fs outcome=%s",name,elapsed,own,outcome)
         return wrapped

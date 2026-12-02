@@ -11,7 +11,8 @@ from copy import deepcopy
 from collections import OrderedDict
 from threading import Event
 from .cancellation import SearchSuperseded, check_cancelled, drain_owned_task
-from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due, install_quiet_refresh_filter
+from .logutil import DetailLogger, RUN_CONTEXT, RefreshTrace, logged_phase, refresh_summary_due, install_quiet_refresh_filter, captured_executor, debug_enabled, run_debug
+from .slowlog import CAPTURE, SlowRefreshCapture, save_slow_refresh, capture_message
 from pathlib import Path
 from hashlib import sha256
 from .pbf import PBFProvider
@@ -232,6 +233,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._quiet_gps_read = False
         self.run_number = 0
         self.entry_tag = entry.entry_id
+        self._slow_log_dirs=(Path('/media/meetup'),Path(hass.config.path('meetup','slow-logs')))
         self.log('INIT version=%s sources=%d',VERSION,len(self.trackers))
 
     def _init_modes(self):
@@ -259,11 +261,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._mode_generation = 0
         self._mode_generation_snapshot = None
 
+    def _executor_job(self,fn,*args):
+        return captured_executor(self.hass.async_add_executor_job,fn,*args)
+
     def log(self, message, *args):
-        if not _LOGGER.isEnabledFor(logging.DEBUG): return
+        if not debug_enabled(_LOGGER): return
         tag=getattr(self,'entry_tag','meetup')
         context=RUN_CONTEXT.get()
         run=context[1] if context is not None and context[0]==tag else self.run_number
+        capture_message(_LOGGER.name,'[%s run=%04d] '+message,tag,run,*args)
         _LOGGER.debug('[%s run=%04d] ' + message,tag,run,*args)
 
     def detail(self, message, *args):
@@ -614,7 +620,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Load lightweight persistent diagnostics without rebuilding a map."""
         if getattr(self, 'bookkeeping_loaded', False):
             return
-        self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
+        self.tile_stats = await self._executor_job(self.tile_disk.stats)
         raw = await self.budget_store.async_load()
         budget = sanitize_budget(raw)
         self.fetch_times = budget['fetch_times']
@@ -686,7 +692,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         oversized_short=short and len(keys)>max(16,4*len(seeds)) and getattr(self,'_short_compaction_marker',None)!=short_marker
         if not short:self._short_compaction_marker=None
         if short and len(keys)>max(4,4*len(seeds)) and (mode_changed or old is None or contracted or compact or oversized_short):
-            covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
+            covered=await self._executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
             if all(covered):
                 self._short_compaction_marker=short_marker
                 if compact:self._traffic_compaction_marker=marker
@@ -714,7 +720,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if len(keys)>=16 and len(kept)*2<=len(keys) and seeds<=kept:
             # Outside the extract (including border cells), retain the old
             # online warm start rather than speculate on local data.
-            covered=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
+            covered=await self._executor_job(provider.coverage_mask,[tile_bbox(k) for k in sorted(seeds)])
             if not all(covered): return set(keys)
             self._local_window_peak_span=span
             self.log('TILE LOCAL WINDOW old=%d retained=%d permanent_cache_unchanged=True',len(keys),len(kept))
@@ -795,11 +801,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
     @logged_phase("pbf_check")
     async def check_pbf_version(self):
         if getattr(self,'_pbf_provider_pending',False):
-            self.pbf_provider=await self.hass.async_add_executor_job(self.make_pbf_provider)
+            self.pbf_provider=await self._executor_job(self.make_pbf_provider)
             self._pbf_provider_pending=False
         provider=getattr(self,'pbf_provider',None)
         if provider is None: return False
-        version=await self.hass.async_add_executor_job(provider.probe)
+        version=await self._executor_job(provider.probe)
         self._pbf_source_available=bool(version)
         if not version:
             changed=getattr(self,'_pbf_ready',False)
@@ -812,8 +818,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._pbf_version=version
         if hasattr(self,'_pbf_task'):
             if not getattr(self,'_legacy_pbf_cleaned',False):
-                self._legacy_pbf_cleaned=await self.hass.async_add_executor_job(self._remove_legacy_pbf_index)
-            ready=await self.hass.async_add_executor_job(provider.ready)
+                self._legacy_pbf_cleaned=await self._executor_job(self._remove_legacy_pbf_index)
+            ready=await self._executor_job(provider.ready)
             changed=changed or ready!=self._pbf_ready
             self._pbf_ready=ready
             if ready and provider.status in ('available','not_checked','building_index','source_changed'):
@@ -849,7 +855,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     async def _prepare_pbf_index(self):
         cancel=self._pbf_cancel
-        worker=asyncio.ensure_future(self.hass.async_add_executor_job(self.pbf_provider.prepare,cancel.is_set))
+        worker=asyncio.ensure_future(self._executor_job(self.pbf_provider.prepare,cancel.is_set))
         if await drain_owned_task(worker,cancel.set):
             raise asyncio.CancelledError
 
@@ -940,22 +946,22 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if completed is not None and tuple(b)==completed[0]:
             _,fetched_at,_=completed
             if fetched_at is not None:
-                record=await self.hass.async_add_executor_job(self.tile_disk.read,key)
+                record=await self._executor_job(self.tile_disk.read,key)
                 if record is not None and record['timestamp']==fetched_at: return record
         provider=getattr(self,'pbf_provider',None)
         if provider is not None and not getattr(self,'_prefer_overpass_repair',False):
             active=getattr(self,'active_records',{})
             old=active.get(key)
             if old is None and hasattr(self,'tile_disk'):
-                old=await self.hass.async_add_executor_job(self.tile_disk.read,key)
+                old=await self._executor_job(self.tile_disk.read,key)
             old_stamp=stamp(old['raw'])[0] if old else None
             timestamp_reader=getattr(provider,'snapshot_timestamp',None)
             prefer_old=False
             if old is not None and old.get('source')!='pbf' and old_stamp is not None and timestamp_reader is not None:
-                local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
+                local_stamp=await self._executor_job(timestamp_reader)
                 prefer_old=local_stamp is None or local_stamp<old_stamp
             if not prefer_old:
-                record=await self.hass.async_add_executor_job(provider.tile,b,self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
+                record=await self._executor_job(provider.tile,b,self.settings.get('max_response_mib',DEFAULTS['max_response_mib'])*MIB,False)
                 if record is not None:
                     version=getattr(self,'_pbf_version',None)
                     if version and record.get('pbf_version')!=version:
@@ -1144,7 +1150,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         raise OSMResponseError('Map download exceeds remaining daily network budget')
             body_at=time.monotonic()
             stage='parse'
-            raw = await self.hass.async_add_executor_job(parse_map, body)
+            raw = await self._executor_job(parse_map, body)
             self.log('OSM HTTP done host=%s status=200 bytes=%d elements=%d headers_s=%.3f body_s=%.3f parse_s=%.3f total_s=%.3f',
                      host,len(body),len(raw['elements']),header_at-started,body_at-header_at,time.monotonic()-body_at,time.monotonic()-started)
         except asyncio.CancelledError:
@@ -1206,9 +1212,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             memo=getattr(self,'_search_tile_memo',None)
             read=getattr(self.tile_disk,'read_many_cached',None)
             if memo is not None and read is not None:
-                records.update(await self.hass.async_add_executor_job(read,sorted(missing),memo))
+                records.update(await self._executor_job(read,sorted(missing),memo))
             else:
-                records.update(await self.hass.async_add_executor_job(self.tile_disk.read_many, sorted(missing)))
+                records.update(await self._executor_job(self.tile_disk.read_many, sorted(missing)))
         return {k:r for k,r in records.items() if not self.obsolete_pbf(r)}
 
     def layered_taxi(self):
@@ -1268,7 +1274,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Exact content key and checksum cover the stored graph AND merge
         # metadata. A warm restart need not walk the entire raw element list.
         if disk is not None and (self.graph is None or (old_kind=='car')!=car_only):
-            saved=await self.hass.async_add_executor_job(partial(disk.load,records,desired,with_metadata=True))
+            saved=await self._executor_job(partial(disk.load,records,desired,with_metadata=True))
             if saved is not None:
                 restored=saved[:2];meta=saved[2]
                 required=('tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs')
@@ -1283,7 +1289,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             builder=getattr(self,"_merge_builder",None)
             if builder is None: builder=self._merge_builder=MergeBuilder()
             merge=partial(builder.merge,records,coverage.bbox,self.settings['endpoint'],cold_merge=merge_records)
-            cache=await self.hass.async_add_executor_job(merge)
+            cache=await self._executor_job(merge)
         check_cancelled(cancel)
         merged=time.monotonic()
         # Source labels alone do not establish append safety. Require clean
@@ -1300,7 +1306,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             old_state=getattr(previous_profiles['car'],'_osm_build_state',None)
         raw=cache.get('raw')
         if restored is None and old_state:
-            raw=await self.hass.async_add_executor_job(preserve_way_prefix,raw,old_state[1])
+            raw=await self._executor_job(preserve_way_prefix,raw,old_state[1])
         profiles_cache=None
         if restored is not None:
             graph,profiles=restored
@@ -1308,14 +1314,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if profiles is not None:
                 nodes={}
                 for profile in profiles.values(): nodes.update(profile.graph.nodes)
-                index=await self.hass.async_add_executor_job(OpenNodeIndex.build,SimpleNamespace(nodes=nodes),coverage)
+                index=await self._executor_job(OpenNodeIndex.build,SimpleNamespace(nodes=nodes),coverage)
                 profiles_cache=(graph,profiles,index)
             self.detail('GRAPH prepared disk snapshot restored kind=%s',desired)
         else:
-            graph=None if car_only else await self.hass.async_add_executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental,cancel=cancel))
+            graph=None if car_only else await self._executor_job(partial(from_osm,raw,self.graph if append and old_kind=='walking' else None,incremental,cancel=cancel))
             walked=time.monotonic()
             if 'car' in self.physical_modes():
-                profiles,index=await self.hass.async_add_executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only,cancel=cancel))
+                profiles,index=await self._executor_job(partial(self.build_profiles,raw,graph,coverage,previous_profiles,incremental,old_profiles[2] if previous_profiles else None,self._coverage,car_only=car_only,cancel=cancel))
                 if car_only: graph=profiles['car'].graph
                 profiles_cache=(graph,profiles,index)
         perf=getattr(self,'_search_perf',None)
@@ -1541,11 +1547,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # Current cached PBF records already passed the version check.
             phase=time.monotonic()
             needs_mask=[k for k in chunk if (found.get(k) or {}).get('source')!='pbf']
-            checked=await self.hass.async_add_executor_job(provider.coverage_mask,[tile_bbox(k) for k in needs_mask]) if needs_mask else []
+            checked=await self._executor_job(provider.coverage_mask,[tile_bbox(k) for k in needs_mask]) if needs_mask else []
             by_key=dict(zip(needs_mask,checked))
             mask=[by_key.get(k,False) for k in chunk]
             if timestamp_known and not timestamp_loaded and any(r.get('source')!='pbf' for r in found.values()):
-                local_stamp=await self.hass.async_add_executor_job(timestamp_reader)
+                local_stamp=await self._executor_job(timestamp_reader)
                 timestamp_loaded=True
             coverage_s+=time.monotonic()-phase
             phase=time.monotonic()
@@ -1575,7 +1581,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     if planned>=count-added: break
                 if prepared_keys:
                     self.require_current_mode()
-                    prepared=await self.hass.async_add_executor_job(many,[tile_bbox(k) for k in sorted(prepared_keys)],max_bytes)
+                    prepared=await self._executor_job(many,[tile_bbox(k) for k in sorted(prepared_keys)],max_bytes)
             for key,covered in zip(chunk,mask):
                 self.require_current_mode()
                 extra=bbox_area(tile_bbox(key))
@@ -1592,7 +1598,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         if key in prepared_keys:
                             local=prepared.get(tile_bbox(key))
                         else:
-                            local=await self.hass.async_add_executor_job(provider.tile,tile_bbox(key),max_bytes,False)
+                            local=await self._executor_job(provider.tile,tile_bbox(key),max_bytes,False)
                         if local is not None and not self.obsolete_pbf(local):
                             new_stamp=stamp(local['raw'])[0]
                             if old_stamp is not None and (new_stamp is None or new_stamp<old_stamp):
@@ -1824,7 +1830,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             await self.activate(records)
             evaluations+=1
             coverage = self.coverage()
-            candidates = await self.hass.async_add_executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self.hass.async_add_executor_job(coverage.candidates, points, self.routing_speeds(points))
+            candidates = await self._executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self._executor_job(coverage.candidates, points, self.routing_speeds(points))
             result, checked = None, False
             eligible = []
             self.boundary_details = None
@@ -1942,7 +1948,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                        and coverage.area+bbox_area(tile_bbox(c.key))<=limit+1e-8]
             if local_ready and potential:
                 boxes=[tile_bbox(c.key) for c in potential]
-                local_coverage=await self.hass.async_add_executor_job(provider.coverage_mask,boxes)
+                local_coverage=await self._executor_job(provider.coverage_mask,boxes)
                 eligible=[c for c,box,is_local in zip(potential,boxes,local_coverage)
                           if (is_local and c.key not in self._local_online_only) or online_area+bbox_area(box)<=online_limit+1e-8]
             else: eligible=potential
@@ -2158,9 +2164,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         cache_limit=self.settings.get('cache_max_mib',0)*MIB
         if cache_limit:
             protected=set(records)|seeds|(set(active.keys) if active else set())
-            removed=await self.hass.async_add_executor_job(self.tile_disk.prune,cache_limit,protected)
+            removed=await self._executor_job(self.tile_disk.prune,cache_limit,protected)
             if removed: self.log('TILE EVICT removed=%d limit_bytes=%d',removed,cache_limit)
-        self.tile_stats = await self.hass.async_add_executor_job(self.tile_disk.stats)
+        self.tile_stats = await self._executor_job(self.tile_disk.stats)
         if result is not None and result.get('within_tolerance') and not self.map_conflicting():
             self.remember_mode_window(active.keys)
             self.trim_build_state()
@@ -2202,7 +2208,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         if getattr(self,'_http_persisted',None)==(key,record['timestamp'],getattr(self,'_http_generation',0)):
             return record  # already committed by the background HTTP worker
         try:
-            stored=await self.hass.async_add_executor_job(self.tile_disk.write,key,record)
+            stored=await self._executor_job(self.tile_disk.write,key,record)
             self.detail('TILE SAVE key=%r permanent compressed cache',key)
             if record.get('source')=='pbf':
                 self.recent_http_errors().pop(key,None)
@@ -2227,7 +2233,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             keys.update(coverage.keys)
             keys.update(side.neighbor for side in coverage.frontier if side.neighbor is not None)
         boxes=[tile_bbox(k) for k in sorted(keys)]
-        return await self.hass.async_add_executor_job(lambda: any(covers(b) for b in boxes))
+        return await self._executor_job(lambda: any(covers(b) for b in boxes))
 
     def recent_conflict_attempts(self, now):
         """Retain cooldowns across regions, but discard expired entries."""
@@ -2404,7 +2410,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         records=dict(self.active_records);generation=disk.generation
         metadata=dict(getattr(self,'cache',None) or {}) or None
         async def save():
-            ok=await self.hass.async_add_executor_job(disk.save,records,kind,graph,profiles,generation,metadata)
+            ok=await self._executor_job(disk.save,records,kind,graph,profiles,generation,metadata)
             if disk.generation==generation:
                 self._prepared_last[kind]=(weakref_ref(graph),now,ok)
             self.log('GRAPH prepared disk snapshot kind=%s saved=%s',kind,ok)
@@ -2435,14 +2441,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._http_generation=getattr(self,'_http_generation',0)+1
             disk=getattr(self,'prepared_disk',None)
             if disk is not None:
-                await self.hass.async_add_executor_job(disk.clear)
+                await self._executor_job(disk.clear)
                 self._prepared_last={}
                 self._prepared_stable=None
             clear_for=getattr(self.tile_disk,"clear_for",None)
             if clear_for is not None:
-                await self.hass.async_add_executor_job(clear_for,self._tile_owner)
+                await self._executor_job(clear_for,self._tile_owner)
             else:
-                await self.hass.async_add_executor_job(self.tile_disk.clear)
+                await self._executor_job(self.tile_disk.clear)
             try:
                 await self.store.async_remove()
             finally:
@@ -2473,7 +2479,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress={}
                 self._snap_recovery=None
                 self.boundary_details=None
-                self.tile_stats=await self.hass.async_add_executor_job(self.tile_disk.stats)
+                self.tile_stats=await self._executor_job(self.tile_disk.stats)
         await self.async_request_refresh()
 
     async def _async_update_data(self):
@@ -2524,8 +2530,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self.run_number += 1
         start = time.monotonic()
         token=RUN_CONTEXT.set((getattr(self,'entry_tag','meetup'),self.run_number))
-        self._refresh_trace=RefreshTrace(self) if _LOGGER.isEnabledFor(logging.DEBUG) else None
-        self.detail('BEGIN refresh')
+        directories=getattr(self,'_slow_log_dirs',())
+        capture=SlowRefreshCapture(getattr(self,'entry_tag','meetup'),self.run_number,VERSION,started=start,
+                    secrets=(self.settings.get('traffic_api_key'),)) if directories else None
+        capture_token=CAPTURE.set(capture)
+        outcome='ok'
+        self._refresh_trace=RefreshTrace(self) if debug_enabled(_LOGGER) else None
+        self.detail('BEGIN refresh version=%s',VERSION)
         try:
             raw = await self._calculate_checked()
             if (getattr(self, '_mode_snapshot', None) is not None and
@@ -2537,6 +2548,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._traffic_snapshot = None
                 self.invalidate_snapshot('initializing', 'Travel mode changed; recalculating')
                 self._schedule_snapshot = None
+                outcome='superseded'
                 self.log('END refresh superseded elapsed=%.3fs reason=mode_changed',time.monotonic()-start)
                 return self.pending_mode_data()
             if any(self.physical_traffic()) and getattr(self,'_traffic_expiry',None) is not None and self._traffic_expiry<=self.traffic_clock() and raw.get('car_model')=='osm_traffic_estimate':
@@ -2561,7 +2573,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data = publication_data(data)
             self.queue_prepared_snapshot(data)
             elapsed=time.monotonic()-start
-            if _LOGGER.isEnabledFor(logging.DEBUG):
+            if debug_enabled(_LOGGER):
                 summary=refresh_summary_due(getattr(self,'_last_log_summary',None),data,elapsed,time.monotonic())
                 if summary is not None:
                     self._last_log_summary=summary
@@ -2573,15 +2585,28 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self.detail('RESULT data=%r', {k:v for k,v in data.items() if k!='route_geometry'})
             return data
         except asyncio.CancelledError:
+            outcome='cancelled'
             self.log('END refresh cancelled after %.3fs', time.monotonic()-start)
             raise
-        except Exception:
+        except Exception as exc:
+            outcome=type(exc).__name__
+            capture_message(_LOGGER.name,'Unexpected refresh failure: %s: %s',type(exc).__name__,exc,level='ERROR')
             _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs',getattr(self,'entry_tag','meetup'),self.run_number,time.monotonic()-start)
             raise
         finally:
             if self._refresh_trace is not None: self._refresh_trace.close()
             self._refresh_trace=None
+            elapsed=time.monotonic()-start
+            payload=capture.close(elapsed,outcome) if capture is not None else None
+            CAPTURE.reset(capture_token)
             RUN_CONTEXT.reset(token)
+            if payload is not None:
+                try:
+                    path=await self.hass.async_add_executor_job(save_slow_refresh,capture,payload,directories)
+                    _LOGGER.info('Slow MeetUp refresh (%.3fs) saved to %s',elapsed,path)
+                except Exception as exc:
+                    # No logging failure may invalidate a successful route.
+                    _LOGGER.warning('Could not save slow MeetUp refresh log (%s)',type(exc).__name__)
 
     def invalidate_snapshot(self, status, reason):
         """Discard a superseded plan, retaining durable maps and HTTP budget."""
@@ -2723,7 +2748,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             raise ValueError('No active tile coverage')
         speeds = self.routing_speeds(points)
         if candidates is None:
-            candidates = await self.hass.async_add_executor_job(coverage.candidates, points, speeds)
+            candidates = await self._executor_job(coverage.candidates, points, speeds)
         graph_bounds = graph_bounds or {'skip_reason': 'not_evaluated'}
         self._frontier_scores=graph_bounds.get('frontier_scores',{})
         graph_checked = 'source_bounds' in graph_bounds
@@ -2747,10 +2772,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                          graph_decisive=decisive, graph_avoids_expansion=decisive)
             self.detail('BOUNDARY no feasible result: %r', self.boundary_details)
             return False
-        geometric = await self.hass.async_add_executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds))
+        geometric = await self._executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds))
         detail = geometric
         if graph_checked:
-            detail = await self.hass.async_add_executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds, graph_bounds=graph_bounds))
+            detail = await self._executor_job(partial(coverage.certificate, points, result, candidates, speeds=speeds, graph_bounds=graph_bounds))
         # Detect both exact certification and tolerance-based early stopping.
         old = select_time_result(result, points, geometric, self.tolerance_seconds(), speeds)
         new = select_time_result(result, points, detail, self.tolerance_seconds(), speeds)
@@ -3010,12 +3035,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 state=getattr(self.graph,'_osm_build_state',None)
                 if state: raw=preserve_way_prefix(raw,state[1])
                 return self.build_profiles(raw,self.graph,coverage,None,bool(state),car_only=car_only,cancel=cancel)
-            profiles,index=await self.hass.async_add_executor_job(build)
+            profiles,index=await self._executor_job(build)
             self._profiles_cache=(self.graph,profiles,index)
         else:
             _,profiles,index=cached
         if candidates is None:
-            candidates=await self.hass.async_add_executor_job(coverage.candidates,points,speeds)
+            candidates=await self._executor_job(coverage.candidates,points,speeds)
         if self.layered_taxi():
             from .multimodal_runtime import run_layered
             return await run_layered(self,profiles,index,coverage,points,candidates)
@@ -3109,7 +3134,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                 graph=walking if proved=={zone_key[1],zone_key[2]} else ZoneWalkingGraphs(walking,proved,build_full)
                                 return graph,cache,updated_memo
                         return build_full(cancel),{},updated_memo
-                    zone_walking_graph,zone_approach_cache,new_local_memo=await self.hass.async_add_executor_job(build_zone_walk)
+                    zone_walking_graph,zone_approach_cache,new_local_memo=await self._executor_job(build_zone_walk)
                     check_cancelled(cancel)
                     self._zone_local_walk_memo=new_local_memo
                 zone_memo=self._zone_walk_graph_memo=(self.graph,zone_walking_graph,zone_approach_cache or {},zone_key)
@@ -3152,7 +3177,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress.clear()
                 solve_kwargs['snap_radii']=domain
                 try:
-                    exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                    exact,bounds=await self._executor_job(partial(solve_profiles,**solve_kwargs))
                     error=None
                 except SnapError as exc:
                     error=exc;exact=None;bounds={'skip_reason':'snap_failed','snap_domain_m':domain}
@@ -3173,10 +3198,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     slots=[i for i,m in enumerate(modes) if m=='walking' and (anchor is None or points[i]!=points[anchor])]
                     domain=solve_kwargs['snap_radii']
                     reach=self._fixed_progress.pop('walking_car_reachability',None)
-                    shared,possible,car_frontier=(await self.hass.async_add_executor_job(partial(car_stop_reachability,
+                    shared,possible,car_frontier=(await self._executor_job(partial(car_stop_reachability,
                         profiles['car'].graph,coverage,*reach,index.nodes,candidates,self.search_cancel_probe()))
                         if reach is not None else (set(),set(),()))
-                    plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
+                    plan,pending,frontier=await self._executor_job(partial(walking_start_recovery,
                         profiles['walking'].graph,coverage,points,slots,normal,candidates,
                         target=points[anchor] if anchor is not None else None,
                         target_radius=domain[anchor] if anchor is not None else None,target_all=zone_target,
@@ -3185,7 +3210,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         solve_kwargs['walking_start_choices']=plan
                         self._fixed_progress.clear()
                         try:
-                            exact,bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                            exact,bounds=await self._executor_job(partial(solve_profiles,**solve_kwargs))
                             error=None
                         except SnapError as exc:
                             error=exc;exact=None;bounds={'skip_reason':'snap_failed'}
@@ -3264,7 +3289,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 static_exact,static_bounds=exact,bounds
                 static_selected=None
                 if getattr(self,'_traffic_map_first',False):
-                    static_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
+                    static_detail=await self._executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
                     static_selected=select_time_result(static_exact,points,static_detail,self.tolerance_seconds(),speeds)
                 static_ready=static_selected is None or (clean and static_selected['within_tolerance'])
                 normal_static_ready=static_selected is not None and static_ready
@@ -3280,9 +3305,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     graph_changed=cached_matcher is None or cached_matcher.profile is not profiles['car'] or cached_matcher.zoom!=self.settings.get('traffic_zoom',13)
                     if graph_changed:
                         previous_matcher=cached_matcher
-                        cached_matcher=await self.hass.async_add_executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13),previous_matcher,self.settings.get('traffic_geometry_cache_mib',32))
+                        cached_matcher=await self._executor_job(Matcher,profiles['car'],self.settings.get('traffic_zoom',13),previous_matcher,self.settings.get('traffic_geometry_cache_mib',32))
                         if previous_matcher is not None:
-                            await self.hass.async_add_executor_job(cached_matcher.transfer_vector_cache,
+                            await self._executor_job(cached_matcher.transfer_vector_cache,
                                                                    previous_matcher,self._traffic_run.snapshot)
                         self._traffic_matcher=cached_matcher
                     async def before_fetch(candidate,candidate_bounds,observations,rasters):
@@ -3309,7 +3334,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             # coverage before treating the candidate as sealed.
                             candidate={**candidate,'snap_domain_m':list(radii)}
                             usable_bounds=None
-                        detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,candidate,candidates,speeds=speeds,graph_bounds=usable_bounds))
+                        detail=await self._executor_job(partial(coverage.certificate,points,candidate,candidates,speeds=speeds,graph_bounds=usable_bounds))
                         current_selected=select_time_result(candidate,points,detail,self.tolerance_seconds(),speeds)
                         current_ok=current_selected['within_tolerance']
                         if static_ok and not current_ok and not speculative: self._map_priority_result=current_selected
@@ -3323,7 +3348,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         and len(witness)>5 and len(witness[5])==len(points)
                         and all(distance(a,b)<=3000. for a,b in zip(witness[5],points))) else ()
                     async def evaluate_traffic():
-                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self.hass.async_add_executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy,zone_recovery_radius=expanded[modes.index('stationary')] if zone_target else None)
+                        return await self._run_logged_traffic(client,self.settings,self._traffic_run,cached_matcher,self._executor_job,solve_kwargs,exact,bounds,sources,cache_only=getattr(self,'_recheck_cache_only',False) or getattr(self,'_traffic_pause',False),full_snap_coverage=clean and full_snap_coverage,allow_network=lambda:self.requested_traffic()==self.physical_traffic() and self.requested_modes()==self.physical_modes() and (getattr(self, "_mode_generation_snapshot", None) is None or self._mode_generation_snapshot==self._mode_generation),before_fetch=before_fetch,prefer_missing_nominal=True,previous_witness=prior_items,gps_accuracy=accuracy,zone_recovery_radius=expanded[modes.index('stationary')] if zone_target else None)
                     exact,bounds,self._traffic_meta,self._traffic_expiry=await evaluate_traffic()
                     self._gps_traffic_sensitivity=bounds.get('gps_sensitivity_model')
                     if (exact is None and (self._traffic_meta.get('traffic_reason')=='traffic_no_route' or
@@ -3344,7 +3369,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             self.detail('CAR SNAP reuse static closure recovery')
                         else:
                             try:
-                                new_static,new_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**solve_kwargs))
+                                new_static,new_bounds=await self._executor_job(partial(solve_profiles,**solve_kwargs))
                             except SnapError:
                                 new_static=None;new_bounds={}
                             if clean and new_static is not None and not new_static.get('gps_snap_network_pending'):
@@ -3355,7 +3380,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             exact,bounds=static_exact,static_bounds
                             full_snap_coverage=not new_static.get('gps_snap_network_pending') and all(coverage.contains(p) and min((c.clearance_m[i] for c in candidates),default=inf)>radii[i]+SAFETY_M for i,p in enumerate(points))
                             if static_selected is not None:
-                                detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
+                                detail=await self._executor_job(partial(coverage.certificate,points,static_exact,candidates,speeds=speeds,graph_bounds=static_bounds))
                                 static_selected=select_time_result(static_exact,points,detail,self.tolerance_seconds(),speeds)
                                 static_ready=clean and static_selected['within_tolerance']
                             self.log('CAR SNAP traffic closure recovery radii_m=%s',radii)
@@ -3384,7 +3409,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         bounds={'skip_reason':'traffic_snap_domain_changed'}
                     if clean and exact is not None and lower_result is not None and self._traffic_meta.get('traffic_snap_relaxed') and not full_snap_coverage:
                         radius_candidate={**lower_result,'snap_domain_m':list(radii)}
-                        radius_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,radius_candidate,candidates,speeds=speeds))
+                        radius_detail=await self._executor_job(partial(coverage.certificate,points,radius_candidate,candidates,speeds=speeds))
                         self._map_priority_result=select_time_result(radius_candidate,points,radius_detail,self.tolerance_seconds(),speeds)
                         self._traffic_meta['traffic_static_map_pending']=True
                     if not static_ready and exact is not None:
@@ -3423,7 +3448,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # upper witness may be different from the optimistic minimizer.
             upper=self._traffic_meta.get('traffic_incumbent_seconds')
             if lower_result is not None and clean and full_snap_coverage:
-                low_detail=await self.hass.async_add_executor_job(partial(coverage.certificate,points,lower_result,candidates,speeds=speeds,graph_bounds=lower_bounds))
+                low_detail=await self._executor_job(partial(coverage.certificate,points,lower_result,candidates,speeds=speeds,graph_bounds=lower_bounds))
                 joint=select_time_result(lower_result,points,low_detail,0.,speeds)['lower_bound_seconds']
                 selected.update(traffic_lower_seconds=joint,traffic_joint_lower_seconds=joint,traffic_joint_model_within_tolerance=False,
                                 traffic_optimistic_boundary_seconds=lower_bounds.get('lower_seconds'),
@@ -3464,7 +3489,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         outside=max(outside,outside_memo[4])
                     elif not (static_selected is not None and static_ready and selected.get('traffic_path_model_complete')):
                         try:
-                            _,outside_bounds=await self.hass.async_add_executor_job(partial(solve_profiles,**relaxed_args))
+                            _,outside_bounds=await self._executor_job(partial(solve_profiles,**relaxed_args))
                             if (outside_bounds.get('snap_domain')=='full_radius' and 'source_bounds' in outside_bounds):
                                 static_outside=min(outside_bounds['source_bounds'])
                                 self._static_outside_memo=(profiles['car'],index,outside_key,upper,static_outside)
@@ -3526,7 +3551,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         coverage = self.coverage()
         if coverage is not None and not (self.cache or {}).get('tile_conflicts') and not (self.cache or {}).get('tile_missing_refs'):
             if candidates is None:
-                candidates = await self.hass.async_add_executor_job(coverage.candidates, points, speeds)
+                candidates = await self._executor_job(coverage.candidates, points, speeds)
             def probe(offsets, settled, cutoff):
                 nonlocal proof_payload
                 # Ownership remains with this calculation; no copies of the
@@ -3538,7 +3563,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if payload is None or self._fixed_progress.get('walking_snap_network_pending'):
                     return
                 if exact is not None and not force:
-                    geometric=await self.hass.async_add_executor_job(partial(coverage.certificate,points,exact,candidates,speeds=speeds))
+                    geometric=await self._executor_job(partial(coverage.certificate,points,exact,candidates,speeds=speeds))
                     if geometric['checked']:
                         graph_bounds.clear()
                         graph_bounds['skip_reason']='geometric_certificate_sufficient'
@@ -3550,9 +3575,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         started=time.monotonic()
                         index=OpenNodeIndex.build(self.graph,coverage)
                         cached=self._open_node_index=(self.graph,coverage.keys,index)
-                        _LOGGER.debug('WALK INDEX open_nodes=%d elapsed=%.3fs',len(index.nodes),time.monotonic()-started)
+                        run_debug(_LOGGER,'WALK INDEX open_nodes=%d elapsed=%.3fs',len(index.nodes),time.monotonic()-started)
                     return evaluate_graph_bounds(cached[2],coverage,candidates,points,speeds,*payload)
-                evaluated=await self.hass.async_add_executor_job(evaluate)
+                evaluated=await self._executor_job(evaluate)
                 graph_bounds.clear()
                 graph_bounds.update(evaluated)
                 if zone_domain is not None:
@@ -3583,7 +3608,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
                 proof_payload=None;zone_domain=None;zone_missing=()
                 try:
-                    exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
+                    exact=await self._executor_job(partial(solve_zone,self.graph,points,speeds,normal,radius,alternative=alternative,progress=self._fixed_progress,boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                     error=None
                 except SnapError as exc:
                     error=exc
@@ -3600,14 +3625,14 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if exact is None and error is None and coverage is not None and not self.map_conflicting() and not self._fixed_progress.get('wide_snap_deferred'):
                 anchor=speeds.index(0)
                 slots=[i for i,v in enumerate(speeds) if v and points[i]!=points[anchor]]
-                plan,pending,frontier=await self.hass.async_add_executor_job(partial(walking_start_recovery,
+                plan,pending,frontier=await self._executor_job(partial(walking_start_recovery,
                     self.graph,coverage,points,slots,normal,candidates or (),target=points[anchor],
                     target_radius=extended,cancel=self.search_cancel_probe()))
                 if plan:
                     self._fixed_progress.clear();graph_bounds={'skip_reason':'not_evaluated'}
                     proof_payload=None;zone_domain=None;zone_missing=()
                     try:
-                        exact=await self.hass.async_add_executor_job(partial(solve_zone,self.graph,points,speeds,
+                        exact=await self._executor_job(partial(solve_zone,self.graph,points,speeds,
                             normal,extended,start_choices=plan,progress=self._fixed_progress,
                             boundary_probe=zone_probe,cancel=self.search_cancel_probe(),capture_route=True,prefer_nearest_target=True))
                         error=None
@@ -3640,8 +3665,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
         token=getattr(self.graph,'_osm_token',None)
         async def find_recovery():
             if local_clean:
-                return await self.hass.async_add_executor_job(partial(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'],prove_stable=True,candidates=candidates or (),cancel=self.search_cancel_probe()))
-            return await self.hass.async_add_executor_job(partial(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'],candidates=candidates or (),cancel=self.search_cancel_probe()))
+                return await self._executor_job(partial(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'],prove_stable=True,candidates=candidates or (),cancel=self.search_cancel_probe()))
+            return await self._executor_job(partial(recover_local_snap,self.graph,coverage,points,speeds,self.settings['max_snap'],candidates=candidates or (),cancel=self.search_cancel_probe()))
         if memo and memo[3].isolated:
             old_token,old_key,old_coverage,old_recovery=memo
             if key==old_key and (token is old_token or
@@ -3654,7 +3679,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             walking_memo=getattr(self,"_walking_search_memo",None)
             if walking_memo is None: walking_memo=self._walking_search_memo={}
             if not local_clean or preferred is not None: walking_memo.clear()
-            exact = await self.hass.async_add_executor_job(partial(solve, self.graph, points,
+            exact = await self._executor_job(partial(solve, self.graph, points,
                 self.settings['max_snap'], preferred, speeds=speeds,
                 preference_extra_seconds=self.tolerance_seconds(),
                 fixed_progress=self._fixed_progress, boundary_probe=probe,
@@ -3683,7 +3708,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 # Other recoveries retain the conservative geometric proof.
                 alt_probe=probe if local_clean and recovery.stable else None
                 proof_payload=None
-                exact=await self.hass.async_add_executor_job(partial(solve,self.graph,points,
+                exact=await self._executor_job(partial(solve,self.graph,points,
                     self.settings['max_snap'],preferred,speeds=speeds,
                     preference_extra_seconds=self.tolerance_seconds(),
                     fixed_progress=self._fixed_progress,snap_choices=recovery.choices,boundary_probe=alt_probe,cancel=self.search_cancel_probe(),capture_route=True))
@@ -3753,7 +3778,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 return data
             started=time.monotonic()
             try:
-                data=await self.hass.async_add_executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache,open_node_index=profiles[2]),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
+                data=await self._executor_job(partial(estimate_mixed,cancel=self.search_cancel_probe(),optimize_car_snaps=optimized,connector_speeds=connector_speeds,snap_radii=radii,car_start_walk=result.get('car_start_walk_enabled'),recover_car_start=result.get('car_start_recovery',False),optimize_zone_target=result.get('zone_target_mixed',False),traffic_reference=traffic,traffic_overlay=overlay,traffic_sources=traffic_sources,zone_walking_graph=zone_graph,zone_approach_cache=zone_cache,open_node_index=profiles[2]),profiles[1],self.coverage(),points,accuracy,result,modes,speeds,self.settings['max_snap'])
             except SearchSuperseded: raise
             except Exception:
                 _LOGGER.exception('Mixed GPS sensitivity failed; retaining nominal route')
@@ -3787,7 +3812,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         started=time.monotonic()
         self.detail('UNCERTAINTY begin: accuracy_m=%r',accuracy)
         try:
-            data=await self.hass.async_add_executor_job(partial(estimate,cancel=self.search_cancel_probe(),recovery_allowed=not self.map_conflicting(),
+            data=await self._executor_job(partial(estimate,cancel=self.search_cancel_probe(),recovery_allowed=not self.map_conflicting(),
                 zone_recovery_radius=self.settings.get('car_target_recovery_m',500)),self.graph,self.coverage(),points,accuracy,result,speeds,self.settings['max_snap'])
         except SearchSuperseded: raise
         except Exception:

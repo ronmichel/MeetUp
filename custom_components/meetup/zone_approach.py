@@ -250,16 +250,16 @@ class ZoneWalkingGraphs:
         self._build_full=build_full
         self._full=None
 
-    def for_radius(self,radius):
+    def for_radius(self,radius,*,cancel=None):
         if radius in self.proved_radii:return self.local
         if self._full is None:
-            self._full=self._build_full()
+            self._full=self._build_full(cancel)
             self._build_full=None
         return self._full
 
 
 def get_approach(car,walking,point,radius,cache=None,*,cancel=None):
-    if isinstance(walking,ZoneWalkingGraphs):walking=walking.for_radius(radius)
+    if isinstance(walking,ZoneWalkingGraphs):walking=walking.for_radius(radius,cancel=cancel)
     key=(tuple(point),radius,id(car),id(walking))
     if cache is not None and key in cache:return cache[key]
     approach=ZoneApproach(car,walking,point,radius,cancel=cancel)

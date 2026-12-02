@@ -275,6 +275,38 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(meta['traffic_model_complete'])
                 self.assertTrue(all(j!=0 or x==y for j,_,x,y in r['route_paths'][0]))
 
+    async def test_recovery_with_missing_traffic_tile_can_request_evidence(self):
+        # The closed strict start and its confirmed-open alternative
+        # are in the first tile. The only route to the zone crosses a
+        # second tile whose vector observations have not been loaded.
+        from test_car_snap_recovery_0332 import north
+        z,x,y=xyz(BASE)
+        a=pixel_to_latlon(z,x,y,3600,2000)
+        b=east(a,100);c=north(a,25);d=north(b,25);e=pixel_to_latlon(z,x,y,4300,1960)
+        start=interpolate(a,b,.5)
+        pp=profiles(raw([a,b,c,d,e],[((1,2),{'foot':'no','maxspeed':'36'}),((1,3,4,2),{'maxspeed':'36'}),((4,5),{'maxspeed':'36'})]))
+        args=dict(profiles=pp,points=[start,e],modes=['car','stationary'],speeds=[CAP,0.],max_snap=100,
+                  optimize_car_snaps=True,car_start_walk=(False,False),connector_speeds=(5/3.6,0.),
+                  optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)
+        initial,bb=solve_profiles(**args)
+        self.assertIsNotNone(initial)
+        features=(Feature((a,b),'residential',0.,0.,True,True),Feature((b,a),'residential',0.,0.,True,True))
+        client=FakeClient({})
+        client.cache['vector',xyz(a)]=Tile(features,time.monotonic()+120)
+        calls=[]
+        async def gate(candidate,bounds,obs,rasters):
+            calls.append(dict(bounds))
+            return bool(bounds.get('traffic_gate_recovery'))
+        r,bb,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),Matcher(pp['car']),self.execute,args,initial,bb,{0},
+                full_snap_coverage=True,gps_accuracy=(60.,0.),before_fetch=gate)
+        self.assertIsNotNone(r)
+        self.assertTrue(r['traffic_gps_recovery_assumed'])
+        self.assertTrue(calls)
+        self.assertTrue(all(v.get('traffic_gate_recovery') for v in calls))
+        self.assertIn(('vector',xyz(e)),client.calls)
+        self.assertNotEqual(meta['traffic_reason'],'osm_first')
+        self.assertFalse(meta['traffic_model_complete'])
+
     async def test_wide_terminal_egress_precedes_alternative_gps_hypothesis(self):
         a=BASE;b=east(a,300);start=interpolate(a,b,.5);zone=b
         pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))

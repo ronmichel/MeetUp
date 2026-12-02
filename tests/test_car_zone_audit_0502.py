@@ -277,15 +277,16 @@ class FixedZoneAudit(unittest.TestCase):
         local=pp['walking'].graph
         full=profiles(raw([a,b,north(b,50)],[((1,2,3),{})]))['walking'].graph
         calls=[]
-        def build():
-            calls.append(1)
+        def build(cancel):
+            calls.append(cancel)
             return full
         graphs=ZoneWalkingGraphs(local,{100.},build)
         cache={}
         normal=get_approach(pp['car'],graphs,b,100.,cache)
         self.assertIs(normal.walk,local)
         self.assertEqual(calls,[])
-        wider=get_approach(pp['car'],graphs,b,500.,cache)
+        current_cancel=lambda:False
+        wider=get_approach(pp['car'],graphs,b,500.,cache,cancel=current_cancel)
         self.assertIs(wider.walk,full)
         self.assertIs(get_approach(pp['car'],graphs,b,500.,cache),wider)
-        self.assertEqual(calls,[1])
+        self.assertEqual(calls,[current_cancel])

@@ -3077,10 +3077,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         from .zone_approach import get_approach,ZoneWalkingGraphs
                         target=zone_key[0]
                         key=point_tile(target)
-                        def build_full():
-                            check_cancelled(cancel)
+                        def build_full(current_cancel):
+                            check_cancelled(current_cancel)
                             raw=merge_records(active_records,coverage.bbox,endpoint)['raw']
-                            return from_osm(raw,cancel=cancel)
+                            return from_osm(raw,cancel=current_cancel)
                         local_records={k:v for k,v in active_records.items()
                                        if max(abs(k[0]-key[0]),abs(k[1]-key[1]))<=1}
                         updated_memo=None
@@ -3108,7 +3108,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                             if normal in proved:
                                 graph=walking if proved=={zone_key[1],zone_key[2]} else ZoneWalkingGraphs(walking,proved,build_full)
                                 return graph,cache,updated_memo
-                        return build_full(),{},updated_memo
+                        return build_full(cancel),{},updated_memo
                     zone_walking_graph,zone_approach_cache,new_local_memo=await self.hass.async_add_executor_job(build_zone_walk)
                     check_cancelled(cancel)
                     self._zone_local_walk_memo=new_local_memo

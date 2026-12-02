@@ -1109,3 +1109,21 @@ class TaxiExactTargetTests(unittest.TestCase):
         r=at_exact_point(p,point,targets).solve(pp)
         self.assertAlmostEqual(r.travel_seconds,50.,places=5)
         self.assertLess(distance(r.point,point),.001)
+
+
+class RideAdapterTests(unittest.TestCase):
+    def test_frozen_road_adapter_respects_partial_closures_and_lower_contract(self):
+        from tile_test.ride_adapter import RoadRideAdapter
+        c=profile([(1,2,1000,True,True)],car=True)
+        a=c.arc_by_key[0,True]
+        overlay=CostOverlay(c,{(0,True):math.inf},
+                            {(0,True):((0.,.3,100.),(.3,.7,math.inf),(.7,1.,200.))})
+        ride=RoadRideAdapter(c,overlay,{(0,True)},{0:((0.,.3),(.7,1.))})
+        self.assertTrue(ride.time_independent)
+        self.assertEqual(ride.lower_duration(a),100.)
+        self.assertEqual(ride.duration(a,12345.),math.inf)
+        self.assertAlmostEqual(ride.partial(a,.7,1.),60.)
+        self.assertEqual(ride.partial(a,.2,.8),math.inf)
+        self.assertFalse(ride.stop(0,.5))
+        self.assertTrue(ride.stop(0,.8))
+        self.assertEqual(ride.partial(a,.2,.2),0.)

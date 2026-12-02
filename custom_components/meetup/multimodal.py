@@ -11,7 +11,8 @@ from heapq import heappop, heappush
 from math import inf, isfinite
 
 from .cancellation import check_cancelled
-from .driving import CostOverlay, minimax_fractions, open_at
+from .driving import CostOverlay, minimax_fractions
+from .ride_adapter import RoadRideAdapter
 from .routing import interpolate,distance
 from .driving import CAR_CAP_KMH
 
@@ -93,14 +94,20 @@ def _segment(a, layer, start, end):
 
 
 class _Costs:
-    """One immutable cost view per source; separate profile edge namespaces."""
+    """Static layer dispatch; road evidence is owned by a ride adapter."""
     def __init__(self, profiles, source, overlay, allowed_arcs, stop_ranges):
         self.profiles = profiles
         self.source = source
         self.overlay = overlay if source.traffic else None
         self.allowed_arcs = allowed_arcs if source.traffic else None
         self.stop_ranges = stop_ranges if source.traffic else None
-        self.support = {}
+        self.ride = RoadRideAdapter(profiles.get('car'),self.overlay,self.allowed_arcs,self.stop_ranges)
+        # Bind once, not at every traversal of a hot search loop.
+        self.stop=self.ride.stop
+        self.stop_supports=self.ride.stop_supports
+        self.stop_support=self.ride.stop_support
+        self.position_edges=self.ride.position_edges
+        self.position_open=self.ride.position_open
 
     def profile(self, layer):
         return self.profiles['car' if layer == Layer.DRIVE else 'walking']
@@ -108,73 +115,17 @@ class _Costs:
     def weight(self, layer, a):
         if layer != Layer.DRIVE:
             return a.length / self.source.walking_mps
-        key = (a.edge, a.forward)
-        if self.allowed_arcs is not None and key not in self.allowed_arcs:
-            return inf
-        return self.overlay.times.get(key, a.base_time_s) if self.overlay is not None else a.base_time_s
+        return self.ride.duration(a)
 
     def pieces(self, layer, a):
-        key = (a.edge, a.forward)
-        if layer == Layer.DRIVE and self.overlay is not None and (self.allowed_arcs is None or key in self.allowed_arcs):
-            pieces = self.overlay.pieces.get(key)
-            if pieces is not None:
-                return pieces
-        return ((0., 1., self.weight(layer, a)),)
+        if layer==Layer.DRIVE:return self.ride.pieces(a)
+        return ((0.,1.,a.length/self.source.walking_mps),)
 
     def partial(self, layer, a, start, end):
-        if start == end:
-            return 0.
-        if (end > start) != a.forward:
-            return inf
-        lo, hi = sorted((start, end))
-        if lo == 0. and hi == 1.:
-            return self.weight(layer, a)
-        return sum((min(hi, r)-max(lo, l))*rate
-                   for l,r,rate in self.pieces(layer,a) if min(hi,r)>max(lo,l))
-
-    def position_edges(self,edge,fraction):
-        p=self.profiles['car']
-        split=getattr(p,'position_edges',None)
-        return ((edge,fraction),) if split is None else split(edge,fraction)
-
-    def position_open(self, edge, fraction):
-        p=self.profiles['car']
-        return any(open_at(self.pieces(Layer.DRIVE,a),f)
-                   for j,f in self.position_edges(edge,fraction) for a in p.by_edge[j])
-
-    def stop(self, edge, fraction):
-        p = self.profiles['car']
-        for j,f in self.position_edges(edge,fraction):
-            if p.target_edges is not None and j not in p.target_edges:continue
-            if self.stop_ranges is not None and not any(l<=f<=r for l,r in self.stop_ranges.get(j,())):continue
-            if any(open_at(self.pieces(Layer.DRIVE,a),f) for a in p.by_edge[j]):return True
-        return False
-
-    def stop_supports(self,node):
-        if node not in self.support:
-            p=self.profiles['car']
-            supports=[]
-            seen=set()
-            virtual=node in getattr(p,'virtual',())
-            if node in p.stops:
-                for arcs in (p.adjacency.get(node,()),p.incoming.get(node,())):
-                    for a in arcs:
-                        if a.edge in seen:continue
-                        seen.add(a.edge)
-                        e=p.graph.edges[a.edge]
-                        f=0. if e.u==node else 1.
-                        if self.stop(a.edge,f):
-                            supports.append((a.edge,f))
-                            if not virtual:break
-                    if supports and not virtual:break
-            self.support[node]=tuple(supports)
-        return self.support[node]
-
-    def stop_support(self,node,state=None):
-        p=self.profiles['car']
-        compatible=getattr(p,'state_edge_compatible',None)
-        return next((support for support in self.stop_supports(node)
-                     if state is None or compatible is None or compatible(state,support[0])),None)
+        if layer==Layer.DRIVE:return self.ride.partial(a,start,end)
+        if start==end:return 0.
+        if (end>start)!=a.forward:return inf
+        return abs(end-start)*a.length/self.source.walking_mps
 
     def transfers(self,layer,node,state):
         if self.source.mode!='taxi' or layer==Layer.WALK_EGRESS or node<0:return

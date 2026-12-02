@@ -311,7 +311,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     priority=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(pack,profiles,inp,outcome,static_with_labels,cancel=cancel))
                     priority.update(optimal_travel_seconds=static_with_labels.travel_seconds,
                                     lower_bound_seconds=plan.global_lower_seconds,upper_bound_seconds=None,
-                                    multimodal_joint_domain=True,snap_domain_m=radii,gps_free_snap_m=free,
+                                    multimodal_joint_domain=True,multimodal_search_snap_domain_m=list(radii),
+                                    gps_free_snap_m=free,
                                     gps_snap_frontier_keys=frontier,gps_snap_network_pending=pending)
                     c._map_priority_result=priority
                     return False
@@ -386,8 +387,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_finite_within_tolerance=bool(bound.snap_covered and verified and
                     selected.travel_seconds-finite_lower<=tolerance+1e-8),
                 multimodal_global_lower_seconds=lower,
-                multimodal_selected_snap_domain_m=data['snap_domain_m'],
-                snap_domain_m=radii,gps_free_snap_m=free,
+                multimodal_selected_snap_domain_m=list(data['snap_domain_m']),
+                multimodal_search_snap_domain_m=list(radii),gps_free_snap_m=free,
                 gps_snap_frontier_keys=frontier,gps_snap_network_pending=pending,
                 walking_snap_network_pending=pending)
     data.update(optimal_travel_seconds=optimal_seconds,optimal_distance_m=optimal_distance,

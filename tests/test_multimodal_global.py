@@ -69,6 +69,13 @@ class JointPlanTests(unittest.TestCase):
         self.assertEqual([x.key for x in relevant_candidates((tile,),result,(1.,1.,0.),5.)],[(1,2)])
         far=Candidate((2,2),200.,(1000.,1000.,1000.),(200.,200.,inf))
         self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[])
+        # A noncompetitive tile can still be required by another
+        # branch's wider GPS search domain. Do not change the selected
+        # route's own snap metadata to make the filter retain it.
+        wider=Candidate((3,2),200.,(300.,1000.,1000.),(200.,200.,inf))
+        result['multimodal_search_snap_domain_m']=[600.,5.,5.]
+        self.assertEqual([x.key for x in relevant_candidates((wider,),result,(1.,1.,0.),5.)],[(3,2)])
+        self.assertEqual(result['snap_domain_m'],(5.,5.,5.))
         result['upper_bound_seconds']=None
         self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[far])
 

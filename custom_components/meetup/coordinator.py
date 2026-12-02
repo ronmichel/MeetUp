@@ -4135,6 +4135,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data['traffic_joint_model_within_tolerance']=False
                     for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
                         if key in data: data[key]=groups.expand(data[key])
+                    if result.get('multimodal_joint_domain'):
+                        for key in ('multimodal_reference_modes','multimodal_selected_snap_domain_m','multimodal_search_snap_domain_m'):
+                            if key in data:data[key]=groups.expand(data[key])
                     if 'car_drive_seconds' in data:
                         data['car_drive_seconds']=[max(0.,t-a-b-c) if m=='car' else 0. for t,a,b,c,m in zip(groups.expand(data['individual_seconds']),data['car_start_walk_seconds'],data['car_target_walk_seconds'],data.get('car_start_snap_correction_seconds',[0.]*len(self.trackers)),self.physical_modes())]
                 if result.get('snap_strategy')=='zone_target_optimized':

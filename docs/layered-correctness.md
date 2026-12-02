@@ -402,3 +402,11 @@ upper, nominal/static traffic routes can guide ranking but cannot
 exclude frontier cells. The old winning-source bottleneck filter is
 disabled for joint fixed-target searches. The prior native-only
 uncertainty estimate is explicitly unavailable rather than misleading.
+
+The selected route retains its original `snap_domain_m` (list in
+effective-source order). `multimodal_search_snap_domain_m` is the
+separate envelope for map expansion; `gps_free_snap_m` remains the
+conservative joint free-displacement bound. The legacy paid-access
+regression now explicitly checks the native reference and the faster
+independently recovered Car winner, including the original download
+budget, rather than expecting the native hypothesis to always win.

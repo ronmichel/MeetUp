@@ -124,9 +124,31 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             r,checked,reason=await c.search_tiles([start,target])
             self.assertIsNotNone(r,reason)
             self.assertTrue(r['snap_recovery_expanded'])
-            self.assertEqual(r['snap_domain_m'],[200.,500.])
-            self.assertAlmostEqual(r['car_start_walk_seconds'][0],155/ (6./3.6),delta=.1)
-            self.assertAlmostEqual(r['car_target_walk_seconds'][0],210/ (6./3.6),delta=.1)
+            # Preserve the original native Taxi regression: the physical
+            # access walk is charged, and its own GPS domain is not widened.
+            from tile_test.multimodal_runtime import inputs,pack
+            pp,_,plan=c._layered_static_memo
+            native=plan.native
+            self.assertTrue(native.feasible)
+            native_data=pack(pp,inputs(c,[start,target]),native,native.result)
+            self.assertEqual(native_data['snap_domain_m'],[200.,500.])
+            self.assertAlmostEqual(native_data['car_start_walk_seconds'][0],155/(6./3.6),delta=.1)
+            self.assertAlmostEqual(native_data['car_target_walk_seconds'][0],210/(6./3.6),delta=.1)
+            self.assertEqual((native_data['latitude'],native_data['longitude']),target)
+            # The production result must also compare the independently
+            # recovered strict Car reference. Its free correction is not
+            # an uncharged walk within the native Taxi hypothesis.
+            self.assertEqual(r['multimodal_reference_modes'],['car','stationary'])
+            self.assertEqual(r['snap_domain_m'],[600.,500.])
+            self.assertEqual(r['multimodal_selected_snap_domain_m'],[600.,500.])
+            self.assertEqual(r['multimodal_search_snap_domain_m'],[600.,500.])
+            self.assertAlmostEqual(r['snap_m'][0],155.,delta=.1)
+            self.assertEqual(r['car_start_walk_seconds'][0],0.)
+            self.assertAlmostEqual(r['car_target_walk_seconds'][0],210/(6./3.6),delta=.1)
+            self.assertAlmostEqual(r['travel_seconds'],60.+210/(6./3.6),delta=.1)
+            self.assertAlmostEqual(native_data['travel_seconds']-r['travel_seconds'],155/(6./3.6),delta=.1)
+            self.assertTrue(r['snap_recovery_uncertain'])
+            self.assertFalse(checked)
             self.assertEqual((r['latitude'],r['longitude']),target)
             self.assertEqual(len(c.calls),1)
 

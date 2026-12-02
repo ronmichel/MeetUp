@@ -498,6 +498,17 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(car.feasible)
         self.assertEqual(car.radii[0],5.)
         self.assertEqual(car.problem.sources[0].starts[0].seconds,0.)
+        self.assertEqual(car.domain.stage,5)
+        self.assertEqual(car.domain.radii,car.radii)
+        self.assertEqual(car.domain.strict_hypotheses[0].radius,5.)
+        self.assertEqual(car.domain.strict_hypotheses[0].origin,coords[1])
+        self.assertEqual(car.domain.strict_hypotheses[0].projections[0][:2],
+                         (car.problem.sources[0].starts[0].edge,car.problem.sources[0].starts[0].fraction))
+        # Taxi has explicitly examined (and found no) normal vehicle snap.
+        self.assertEqual(result.domain.strict_hypotheses[0].projections,())
+        self.assertIn(0,result.domain.strict_choices())
+        self.assertEqual(result.domain.strict_hypotheses[0].radius,5.)
+
 
     async def test_recovery_does_not_replace_open_component_or_shift_coordinates(self):
         from tile_test.multimodal_recovery import recover

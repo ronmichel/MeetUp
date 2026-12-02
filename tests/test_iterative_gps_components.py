@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 from test_car_profile import raw,profiles,CAR_CAP_KMH
 from tile_test.driving import strict_gps_choices,solve_profiles,gps_component_frontier
 from tile_test.multimodal_global import plan_joint_domains
+from tile_test.multimodal_recovery import joint_gps_frontier
 from tile_test.search import TileCoverage,point_tile
 from test_local_snap_recovery import KEY,xy
 
@@ -51,6 +52,29 @@ class IterativeGPSTests(unittest.TestCase):
         pending,keys,count=gps_component_frontier(before,competing,((1,open_node),),(NS(key=key),))
         self.assertTrue(pending);self.assertEqual(count,1)
         self.assertIn(key,keys)
+
+    def test_joint_frontier_includes_only_competitors_and_unsuccessful_selected_roots(self):
+        a,points,ways=self.fixture()
+        car=profiles(raw(points,ways[:2]))['car']
+        roots,competing=strict_gps_choices(car,a,5.)
+        self.assertEqual(len(roots),1)
+        self.assertFalse(competing)
+        p=car.graph.nodes[2];key=point_tile(p)
+        open_nodes=((2,p),)
+        candidates=(NS(key=key),)
+        h=NS(projections=tuple(roots),competing_components=frozenset())
+        ref=NS(domain=NS(strict_hypotheses=(h,)))
+        good=NS(reference=ref,feasible=True)
+        failed=NS(reference=ref,feasible=False)
+        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(False,(),0))
+        self.assertEqual(joint_gps_frontier(car,(good,failed),open_nodes,candidates),(True,(key,),1))
+        self.assertEqual(joint_gps_frontier(car,(failed,),(),candidates),(False,(),0))
+        # A feasible branch with a competing open component also keeps
+        # that alternative's frontier, even though its selected root works.
+        roots,competing=strict_gps_choices(car,a,100.)
+        self.assertTrue(competing)
+        h.projections=tuple(roots);h.competing_components=frozenset(competing)
+        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(True,(key,),1))
 
     def test_pure_car_reference_uses_wide_winner_not_normal_small_network(self):
         a,points,ways=self.fixture()

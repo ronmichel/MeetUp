@@ -822,8 +822,36 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
     gps_network_pending=False
     gps_frontier=set()
     gps_diagnostics={}
+    gps_source_frontiers=defaultdict(set)
     if zone_approach_cache is None: zone_approach_cache={}
     zone_approaches={}
+    def publish_gps_progress():
+        if fixed_progress is not None:
+            fixed_progress.update(gps_snap_network_pending=gps_network_pending,
+                                  gps_snap_frontier_keys=tuple(sorted(gps_frontier)),
+                                  gps_snap_diagnostics=gps_diagnostics)
+    def mark_open_gps_components(i,wanted):
+        # The selected component also matters after a failed route.
+        # It may be the ONLY local public network; a missing connection
+        # can be outside the GPS radius, at one of its open ends.
+        nonlocal gps_network_pending
+        if coverage is None or not wanted:return
+        profile=profiles['car']
+        if index is not None:
+            open_nodes=index.nodes
+        else:
+            from .search import strictly_covered
+            components,_,_=profile.gps_component_state
+            boxes={}
+            open_nodes=((node,profile.graph.nodes[node]) for node,c in components.items()
+                        if c in wanted and not strictly_covered(profile.graph.nodes[node],coverage.keys,boxes))
+        pending,frontier,count=gps_component_frontier(profile,wanted,open_nodes,candidates or (),cancel=cancel)
+        gps_network_pending|=pending
+        gps_frontier.update(frontier)
+        gps_source_frontiers[i].update(frontier)
+        diagnostic=gps_diagnostics[i+1]
+        diagnostic['open_components']+=count
+        diagnostic['frontier_cells']=len(gps_source_frontiers[i])
     def attachment_options(i,target,position_filter,endpoint_edges):
         nonlocal gps_network_pending
         slot=anchor if target else i
@@ -847,23 +875,8 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                         gps_network_pending=True
                         gps_frontier.update(c.key for c in (candidates or ()) if c.key is not None
                                             and c.clearance_m[i]<=comparison[i]+SAFETY_M)
-                if competing:
-                    components,_,_=profile.gps_component_state
-                    if index is not None:
-                        open_nodes=index.nodes
-                    else:
-                        from .search import strictly_covered
-                        boxes={}
-                        open_nodes=((node,profile.graph.nodes[node]) for node,c in components.items()
-                                    if c in competing and not strictly_covered(profile.graph.nodes[node],coverage.keys,boxes))
-                    open_pending,frontier,count=gps_component_frontier(profile,competing,open_nodes,candidates or (),cancel=cancel)
-                    gps_network_pending|=open_pending
-                    gps_frontier.update(frontier)
-                    diagnostic.update(open_components=count,frontier_cells=len(frontier))
-            if fixed_progress is not None:
-                fixed_progress.update(gps_snap_network_pending=gps_network_pending,
-                                      gps_snap_frontier_keys=tuple(sorted(gps_frontier)),
-                                      gps_snap_diagnostics=gps_diagnostics)
+                mark_open_gps_components(i,competing)
+            publish_gps_progress()
             if key in snap_options:
                 # Upper proof may reject the strict snap, never substitute
                 # another. The optimistic lower solve uses the same snap.
@@ -1323,6 +1336,19 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
                             car_target_snap=[None]*n,car_target_walk_seconds=[0.]*n,
                             car_drive_seconds=[max(0.,t-a-b) if modes[i]=='car' else 0. for i,(t,a,b) in enumerate(zip(ptimes,walk,correction))],
                             traffic_snap_edges=edges,traffic_snap_positions=positions)
+    if result is None and collect_static_recovery and coverage is not None:
+        # A failed static route is not a failed GPS projection. Expand
+        # the selected public network towards possible missing links.
+        # Successful fixed-target sources need not trigger this search.
+        car=profiles.get('car')
+        if car is not None:
+            components,_,_=car.gps_component_state
+            for i,starts in start_choices.items():
+                if not strict_gps(i) or (anchor is not None and i in finals):continue
+                wanted={components.get(car.graph.edges[j].u) for j,_,_ in starts}
+                wanted.discard(None)
+                mark_open_gps_components(i,wanted)
+            publish_gps_progress()
     if result is None and blocked_fixed:
         i=next((k for k in blocked_fixed if k not in finals),None)
         if i is not None:return report_block(i,blocked_fixed[i])

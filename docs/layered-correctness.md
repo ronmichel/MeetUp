@@ -553,3 +553,43 @@ New real-profile tests cover repeated graph growth, private roads,
 tie handling, normal versus wider roots, Car/Taxi reference dominance,
 and equal outputs for identical loaded OSM data from PBF and Overpass.
 Full repository CI remains necessary before further changes.
+
+### Provider-independent component recovery: follow-up regression fix
+
+The first provider-neutral CI completed with 1016 tests passing,
+1281 subtests passing, and two failed assertions. All four standalone
+performance comparisons and HACS/Hassfest/credential checks passed.
+The old disconnected-main fixture expected SnapError for a nearby
+public component simply because an unrelated larger loaded component
+existed. The new policy admits that local GPS projection. If the
+route fails, its selected component's open ends must be added to the
+repair frontier, even when there were no competing GPS components.
+The static Car failure path and all failed layered reference branches
+now include these selected components. A failed route does not
+invalidate the projection or prove global disconnection. Closed local
+components do not request open-end repair. The regression exercises
+the open, closed and subsequently connected graph states.
+
+The congestion scheduler fixture now explicitly covers both zero
+and 500 m GPS recovery. An expanded comparison ball overlapping an
+unloaded tile requires that tile before the first traffic request;
+with recovery disabled, the original congestion-first scheduling
+test retains its original exact sequence. Do not shrink the permitted
+GPS comparison domain to recover the previous request ordering.
+No PBF metadata, source APIs or index changes enter this fix.
+
+The layered frontier helper is independently testable. It does not
+inspect the selected main of a feasible branch unless it is a
+competitor of another branch. This avoids unconditional expansion of
+an already usable network merely because it has open ends. The
+ordinary Car solver likewise scans selected components only after a
+failed static route; successful fixed-target sources are skipped.
+
+Local verification: 6,000 randomized independent set-oracle checks
+of the exact joint frontier helper (matched FNV-1a b4c0c959) with
+the original production frontier scan and a synthetic graph/tile-rank
+interface; 4,803 pending cases, foreign-node rejection, duplicate
+branch handling and cancellation. The 12,000 prior selector-oracle
+comparisons also pass unchanged. The full real-profile recovery,
+Coordinator traffic-order and integration regressions need repository
+CI; no claim that these isolated tests replace it.

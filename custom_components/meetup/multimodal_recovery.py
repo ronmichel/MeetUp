@@ -7,7 +7,7 @@ order to make a route faster.
 from dataclasses import dataclass, replace
 from math import isfinite
 from .cancellation import check_cancelled
-from .driving import strict_gps_choices
+from .driving import strict_gps_choices,gps_component_frontier
 from .routing import SnapError,nearest
 from .search import SAFETY_M,strictly_covered
 from .graph_bounds import OpenNodeIndex
@@ -67,6 +67,29 @@ class RecoveryOutcome:
     @property
     def feasible(self):
         return self.result is not None and bool(self.result.routes)
+
+
+def joint_gps_frontier(profile,branches,open_nodes,candidates,*,cancel=None):
+    """Repair competitors and selected roots of unsuccessful references.
+
+    A feasible reference's selected main road need not be explored merely
+    because it extends outside the map. A failed reference, however, can
+    still become feasible through that same network's unknown continuation.
+    Use only the current public graph and existing tile frontier.
+    """
+    wanted=set();failed_edges=set()
+    for b in branches:
+        check_cancelled(cancel)
+        domain=b.reference.domain
+        if domain is None:continue
+        for h in domain.strict_hypotheses:
+            wanted.update(h.competing_components)
+            if not b.feasible:failed_edges.update(j for j,_,_ in h.projections)
+    if failed_edges:
+        components,_,_=profile.gps_component_state
+        wanted.update(components.get(profile.graph.edges[j].u) for j in failed_edges)
+    wanted.discard(None)
+    return gps_component_frontier(profile,wanted,open_nodes,candidates,cancel=cancel)
 
 
 def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,

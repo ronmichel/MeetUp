@@ -12,7 +12,8 @@ import time
 from .bounds import geometric_lower_seconds
 from .cancellation import check_cancelled,SearchSuperseded
 from .const import DEFAULT_SPEED
-from .driving import CostOverlay,gps_component_frontier
+from .driving import CostOverlay
+from .multimodal_recovery import joint_gps_frontier
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
@@ -287,12 +288,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     walking_pending=any(b.reference.pending for b in plan.branches)
     # Include competitors from ALL examined reference domains, even
     # failed ones. The selected route is not the complete GPS search.
-    competitors={comp for b in plan.branches if b.reference.domain is not None
-                 for h in b.reference.domain.strict_hypotheses for comp in h.competing_components}
     gps_pending=False
-    if competitors:
-        gps_pending,keys,_=await execute(partial(gps_component_frontier,profiles['car'],
-            competitors,index.nodes,ordered_candidates,cancel=cancel))
+    if any(h.competing_components or (not b.feasible and h.projections)
+           for b in plan.branches if b.reference.domain is not None
+           for h in b.reference.domain.strict_hypotheses):
+        gps_pending,keys,_=await execute(partial(joint_gps_frontier,profiles['car'],
+            plan.branches,index.nodes,ordered_candidates,cancel=cancel))
         check_cancelled(cancel);frontier.update(keys)
     frontier=tuple(sorted(frontier))
     pending=walking_pending or gps_pending
@@ -319,7 +320,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     clean=clean and not o.pending and not o.recovered,
                     upper_seconds=upper,open_nodes=index.nodes,cancel=cancel)
     static_proof=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static)
-    static_ready=static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
+    static_ready=not gps_pending and static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
     selected=static;overlay=None;allowed=None;stops=None
     finite_outcome=None
     traffic=None;verified=not inp.traffic

@@ -127,19 +127,40 @@ class PublicComponents(unittest.TestCase):
         points=[(lat,e-.00005),(lat,e+.00015),(lat,w+.002),(lat,w+.012)]
         pp={'car':driving_profile(raw(points,[((1,2),{}),((3,4),{})]))}
         coverage=TileCoverage(frozenset({key}))
-        index=OpenNodeIndex.build(pp['car'].graph,coverage)
         gps=[points[0],points[2]];speeds=[CAP,0]
         candidates=coverage.candidates(gps,speeds)
         progress={}
-        with self.assertRaisesRegex(SnapError,'connection to main network unresolved'):
-            solve_profiles(pp,gps,['car','stationary'],speeds,25,coverage=coverage,index=index,
-                           candidates=candidates,fixed_progress=progress,optimize_car_snaps=True,
+        def solve(profiles,coverage,progress):
+            index=OpenNodeIndex.build(profiles['car'].graph,coverage)
+            return solve_profiles(profiles,gps,['car','stationary'],speeds,25,coverage=coverage,index=index,
+                           candidates=coverage.candidates(gps,speeds),fixed_progress=progress,optimize_car_snaps=True,
                            car_start_walk=(False,False))
+        # Under local iterative selection the only nearby public network
+        # is a valid provisional GPS root. Failure to reach the target
+        # is not a SnapError and must not hide that network's open end.
+        result,bounds=solve(pp,coverage,progress)
+        self.assertIsNone(result)
+        self.assertEqual(bounds['skip_reason'],'gps_public_network_incomplete')
         self.assertTrue(progress['gps_snap_network_pending'])
         self.assertIn((key[0],key[1]+1),progress['gps_snap_frontier_keys'])
         ranked=prioritized(candidates,None,25,fixed_progress=progress)
         self.assertIn(ranked[0].key,progress['gps_snap_frontier_keys'])
         self.assertEqual(progress['gps_snap_diagnostics'][1]['public'],1)
+        self.assertAlmostEqual(progress['gps_snap_diagnostics'][1]['selected_m'],0.,delta=.001)
+        # Load the actual frontier. A closed disconnected graph no
+        # longer needs public-component repair. If a link is discovered,
+        # ordinary routing on the new graph succeeds without a new snap
+        # policy, provider API or persistent component index.
+        covered=TileCoverage(frozenset({key,(key[0],key[1]+1)}))
+        closed={}
+        result,_=solve(pp,covered,closed)
+        self.assertIsNone(result)
+        self.assertFalse(closed['gps_snap_network_pending'])
+        joined={'car':driving_profile(raw(points,[((1,2),{}),((3,4),{}),((2,3),{})]))}
+        resolved={}
+        result,_=solve(joined,covered,resolved)
+        self.assertIsNotNone(result)
+        self.assertFalse(resolved['gps_snap_network_pending'])
 
 
 class LocalMemos(unittest.TestCase):

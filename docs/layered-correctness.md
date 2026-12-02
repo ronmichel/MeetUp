@@ -333,3 +333,33 @@ refinement are not yet changed.
 Two isolated adapter mechanics tests passed locally. Two additional
 real-profile integration tests exercise mapped zone improvement and
 the moving Taxi baseline witness; these require the repository CI.
+
+## Joint-domain and pinned-snapshot orchestration (AP13.1)
+
+`multimodal_global.plan_joint_domains` maintains a geometry floor for
+every complete conditional reference configuration. Native Taxi, the
+all-Car replacement and the all-Walking replacement take priority;
+other configurations are ordered by their geometric floors. The
+default branch budget is five. A finite candidate optimum from AP9
+is never substituted for a continuous-domain floor. A static upper
+witness may prune using an admissible floor only if traffic is disabled.
+Failed and budget-deferred branches retain their floors. The static
+recovery policy and graph generation remain explicit conditions.
+
+`refine_joint_domains` uses one pinned traffic Run for all feasible
+evaluated branches. It divides the remaining request and iteration
+budgets, restores their original caps on exit, and does not reset
+the time or memory budget. After snapshot growth or replacement of
+an observation, stale results are evaluated again with network access
+disabled. The fastest verified upper witness on the final snapshot
+wins; nominal routes are considered only if no verified one exists.
+Restore the selected branch's witness items and expiry metadata, not
+that of the last evaluated branch. No frozen finite optimistic travel
+time is promoted to a global continuous lower bound.
+
+Five isolated scheduling tests exercise the new Python code
+with stubbed recovery and traffic providers. The full graph/provider
+integration still requires CI. The production Coordinator is not yet
+switched to this ledger. Subsequent steps must handle global versus
+finite proof scopes in the publication path, mapped/continuous
+refinement, map-expansion decisions and GPS uncertainty consistently.

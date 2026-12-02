@@ -1,0 +1,161 @@
+"""AP13 joint conditional-domain ledger and shared traffic scheduling.
+
+Finite candidate times are upper witnesses, never continuous-domain lower
+bounds. Keep complete branch identities and geometric floors even when a
+branch is not solved. Only compare traffic witnesses on one final snapshot.
+"""
+from dataclasses import dataclass
+from math import inf, isfinite
+
+from .cancellation import check_cancelled
+from .multimodal_joint_recovery import iter_joint_recoveries, reference_configurations, reference_lower_bounds
+from .traffic.multimodal import refine
+
+
+@dataclass(frozen=True, slots=True)
+class JointPlan:
+    configurations: tuple
+    branches: tuple
+    floors: tuple
+    deferred: tuple
+    pruned: tuple
+    solves: int
+    cache_hits: int
+
+    @property
+    def native(self):
+        return next((b.reference for b in self.branches if b.reference_modes==self.configurations[0]),None)
+
+    @property
+    def best(self):
+        return min((b for b in self.branches if b.feasible),key=lambda b:b.lifted.result.travel_seconds,default=None)
+
+    @property
+    def global_lower_seconds(self):
+        return min((v for _,v in self.floors),default=0.)
+
+    @property
+    def unresolved(self):
+        return self.deferred+tuple(b.reference_modes for b in self.branches if not b.feasible or b.reference.pending)
+
+
+def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
+                       *,car_expanded_radii,target_point=None,traffic_sources=(),
+                       tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,**kwargs):
+    """Native, all-Car and all-Walking references first, then mixed cases.
+
+    Keep every configuration's geometry floor, including pruned, failed
+    and unexamined references. AP9 finite optima cannot replace these.
+    A static incumbent may prune only in a no-traffic invocation. With
+    traffic, keep alternative branches alive even if the native static
+    route is already excellent. Never union conditional per-person roots.
+    The recovery policy itself is the existing static policy; this is not
+    yet a proof of its stability under map expansion or rematching.
+    """
+    if type(max_branches) is not int or max_branches<1 or not isfinite(tolerance) or tolerance<0:
+        raise ValueError('Invalid joint domain budget')
+    points=tuple(map(tuple,points));modes=tuple(modes);walking_mps=tuple(walking_mps)
+    normal=tuple(normal_radii);expanded=tuple(expanded_radii);car_expanded=tuple(car_expanded_radii)
+    traffic_sources=frozenset(traffic_sources)
+    configurations=reference_configurations(modes)
+    floors=reference_lower_bounds(points,modes,walking_mps,normal,expanded,car_expanded,target_point=target_point)
+    if not physical_geometry:floors=dict.fromkeys(configurations,0.)
+    first=tuple(dict.fromkeys((modes,tuple('car' if m=='taxi' else m for m in modes),
+                               tuple('walking' if m=='taxi' else m for m in modes))))
+    order=first+tuple(sorted((r for r in configurations if r not in first),key=floors.__getitem__))
+    branches=[];deferred=[];pruned=[];upper=inf;stats={'solves':0,'cache_hits':0}
+    def admit(row):
+        if not traffic_sources and isfinite(upper) and floors[row]>=upper-tolerance:
+            pruned.append(row);return False
+        if len(branches)>=max_branches:
+            deferred.append(row);return False
+        return True
+    for branch in iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal,expanded,
+              car_expanded_radii=car_expanded,target_point=target_point,traffic_sources=traffic_sources,
+              cancel=cancel,_order=order,_admit=admit,_stats=stats,**kwargs):
+        branches.append(branch)
+        if branch.feasible:
+            value=branch.lifted.result.travel_seconds
+            if floors[branch.reference_modes]>value+1e-7:raise ValueError('Joint geometry exceeds feasible witness')
+            upper=min(upper,value)
+    return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'])
+
+
+@dataclass(frozen=True, slots=True)
+class BranchTraffic:
+    branch: object
+    traffic: object
+    witness_items: tuple
+    used_expiries: tuple
+    snapshot: frozenset
+
+    @property
+    def verified(self):return bool(self.traffic.upper.routes)
+
+    @property
+    def result(self):
+        return self.traffic.upper if self.verified else self.traffic.nominal
+
+
+@dataclass(frozen=True, slots=True)
+class JointTraffic:
+    chosen: BranchTraffic | None
+    evaluated: tuple
+    global_lower_seconds: float
+    unresolved: tuple
+
+
+def _snapshot(run):
+    # Tile entries are immutable for the pinned version. Include identity,
+    # not just keys: prefetch may replace a near-expiry entry before use.
+    return frozenset((k,id(v)) for k,v in run.snapshot.items())
+
+
+async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles,*,
+                               cache_only=False,allow_network=lambda:True,cancel=None,
+                               open_nodes=(),before_fetch=None,previous_witness=(),_refine=None):
+    """Refine each evaluated recovery branch under one shared Run.
+
+    Divide remaining request and iteration allowances between live branches
+    without resetting the shared time/byte budget. A branch cannot consume
+    the entire request allocation merely because it was visited first.
+    After evidence growth, revisit stale branch results without network
+    access. Only then select the fastest verified upper witness. Nominal
+    routes cannot beat a verified witness in this selection. No finite
+    optimistic traffic time is promoted to the continuous global floor.
+    """
+    call=refine if _refine is None else _refine
+    open_nodes=tuple(open_nodes);rows=[]
+    branches=tuple(b for b in plan.branches if b.feasible)
+    max_requests=run.max_requests;max_iterations=run.max_iterations
+    async def evaluate(branch,*,cached,hint=()):
+        check_cancelled(cancel)
+        async def gate(candidate):return await before_fetch(branch,candidate)
+        tr=await call(client,settings,run,matcher,execute,branch.lifted.problem,profiles,
+                      cache_only=cached,allow_network=allow_network,cancel=cancel,
+                      static_base=branch.lifted.result,open_nodes=open_nodes,
+                      before_fetch=None if before_fetch is None else gate,previous_witness=hint)
+        check_cancelled(cancel)
+        return BranchTraffic(branch,tr,tuple(run.witness_items),tuple(run.used_expiries),_snapshot(run))
+    try:
+        for i,branch in enumerate(branches):
+            remaining=len(branches)-i
+            # Round up so an existing budget of one can make progress.
+            run.max_requests=run.requests+(max(0,max_requests-run.requests)+remaining-1)//remaining
+            run.max_iterations=run.iterations+(max(0,max_iterations-run.iterations)+remaining-1)//remaining
+            rows.append(await evaluate(branch,cached=cache_only,hint=previous_witness if i==0 else ()))
+    finally:
+        run.max_requests=max_requests;run.max_iterations=max_iterations
+    final=_snapshot(run)
+    for i,row in enumerate(rows):
+        if row.snapshot!=final:
+            rows[i]=await evaluate(row.branch,cached=True)
+            if _snapshot(run)!=final:raise ValueError('Pinned traffic snapshot changed during final comparison')
+    chosen=min((r for r in rows if r.result is not None and r.result.routes),
+               key=lambda r:(not r.verified,r.result.travel_seconds),default=None)
+    if chosen is not None:
+        run.witness_items=chosen.witness_items;run.used_expiries=chosen.used_expiries
+        if chosen.result.travel_seconds+1e-7<plan.global_lower_seconds:
+            raise ValueError('Joint geometry exceeds traffic witness')
+    unresolved=tuple(dict.fromkeys(plan.unresolved+tuple(r.branch.reference_modes for r in rows if not r.verified)))
+    return JointTraffic(chosen,tuple(rows),plan.global_lower_seconds,unresolved)

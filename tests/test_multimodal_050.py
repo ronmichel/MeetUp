@@ -826,6 +826,43 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('multimodal_pbf_source_lower_seconds',changed)
             self.assertEqual(calls,['fixture-v1'])
 
+    async def test_pbf_vehicle_witness_can_certify_source_not_worldwide_osm(self):
+        import tempfile
+        from types import SimpleNamespace
+        from math import ceil
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        from tile_test.pbf_network import PublicNetworkLimit
+        from tile_test.routing import distance
+        p,q=xy(-300),xy(300)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+            c.gps_accuracy=[5.,5.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            r=dict(record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements']),
+                   source='pbf',pbf_version='fixture')
+            def inventory(version,**kw):
+                self.assertEqual(version,'fixture')
+                return PublicNetworkLimit(1,ceil(distance(p,q)*1000+1.),0,'indexed_inventory')
+            c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=lambda *a,**kw:(301.,'segment_span'),
+                                           public_network_limit=inventory)
+            c._pbf_version='fixture';c._pbf_ready=True;c._pbf_source_available=True
+            await c.activate({KEY:r})
+            result,checked=await c.run_solver([p,q])
+            self.assertTrue(result['multimodal_pbf_source_root_edges_covered'])
+            self.assertTrue(result['multimodal_pbf_source_recovery_stable'])
+            self.assertEqual(result['multimodal_pbf_source_witness_reason'],'normal_vehicle_reference_full_public_network')
+            self.assertEqual(result['multimodal_pbf_source_upper_seconds'],result['travel_seconds'])
+            self.assertIsNotNone(result['multimodal_pbf_source_gap_seconds'])
+            self.assertIsNone(result['multimodal_global_upper_seconds'])
+            self.assertFalse(result['within_tolerance'])
+            self.assertFalse(checked)
+
     async def test_pbf_pure_foot_witness_has_source_upper_not_global_upper(self):
         import tempfile
         from types import SimpleNamespace

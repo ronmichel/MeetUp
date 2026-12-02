@@ -222,6 +222,7 @@ def stream_pbf(path,kinds=None,cancel=None):
 DDL='''
 CREATE TABLE metadata (version TEXT PRIMARY KEY, timestamp TEXT, schema INTEGER NOT NULL);
 CREATE TABLE geometry_limits (max_segment_span_deg REAL NOT NULL);
+CREATE TABLE public_network_limits (policy INTEGER NOT NULL, potential_segments INTEGER NOT NULL, length_upper_mm INTEGER NOT NULL, unparented_via INTEGER NOT NULL);
 CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat INTEGER NOT NULL, lon INTEGER NOT NULL, tags TEXT);
 CREATE TABLE ways (id INTEGER PRIMARY KEY, refs BLOB NOT NULL, tags TEXT NOT NULL);
 CREATE VIRTUAL TABLE way_space USING rtree(id,s,n,w,e);
@@ -257,6 +258,7 @@ def build_index(path,target,version,cancel=None):
     Membership is disk-backed, so even regional extracts need no huge Python set.
     The temporary ID table is never part of the published database.
     """
+    from .pbf_network import PUBLIC_INVENTORY_POLICY,potential_public_way,public_segment_inventory,unparented_via_relation
     check_cancelled(cancel)
     started=time.monotonic();next_progress=started+30.
     initial_stat=path.stat()
@@ -271,7 +273,7 @@ def build_index(path,target,version,cancel=None):
                 date=datetime.fromisoformat(timestamp.replace('Z','+00:00'))
                 if date.tzinfo is None: raise ValueError('PBF timestamp has no timezone')
                 timestamp=date.astimezone(timezone.utc).isoformat().replace('+00:00','Z')
-            ways=[];needed=[];rels=[];parents=[];way_count=0
+            ways=[];needed=[];rels=[];parents=[];way_count=0;unparented_via=0
             def flush():
                 db.executemany('INSERT INTO ways VALUES (?,?,?)',ways);ways.clear()
                 db.executemany('INSERT OR IGNORE INTO needed VALUES (?)',needed);needed.clear()
@@ -291,6 +293,7 @@ def build_index(path,target,version,cancel=None):
                     needed.extend((i,) for i in refs);way_count+=1
                 elif typ=='relation' and tags.get('type') in RESTRICTIONS:
                     rels.append((ident,compact_json(el)))
+                    unparented_via+=int(unparented_via_relation(el))
                     parents.extend((m['ref'],ident) for m in el['members'] if m['type']=='way')
                 if len(needed)>=16384 or len(rels)>=4096: flush()
             flush()
@@ -328,9 +331,10 @@ def build_index(path,target,version,cancel=None):
             if not count and not way_count: raise ValueError('Empty PBF')
             db.execute('DROP TABLE needed')
             good=[];bad=[];incomplete=0;max_segment_span=0.
+            public_count=public_mass=0
             _LOGGER.info('PBF phase=spatial_index nodes=%d retained=%d elapsed=%.1fs',count,retained,time.monotonic()-started)
             indexed=0
-            cursor=db.execute('SELECT id,refs FROM ways')
+            cursor=db.execute('SELECT id,refs,tags FROM ways')
             while batch:=cursor.fetchmany(256):
                 check_cancelled(cancel)
                 indexed+=len(batch)
@@ -339,10 +343,10 @@ def build_index(path,target,version,cancel=None):
                     next_progress=time.monotonic()+30.
                 # Preserve reference order: a way may contain thousands of
                 # short segments. Its whole bbox is not its longest segment.
-                decoded=[(ident,unpack_refs(data)) for ident,data in batch]
-                needed={ref for _,refs in decoded for ref in refs}
+                decoded=[(ident,unpack_refs(data),tags) for ident,data,tags in batch]
+                needed={ref for _,refs,_ in decoded for ref in refs}
                 found={r[0]:r[1:3] for r in rows_for(db,'nodes',needed)}
-                for ident,refs in decoded:
+                for ident,refs,tags in decoded:
                     coords=[found[ref] for ref in refs if ref in found]
                     if not coords or len(coords)!=len(refs):
                         # A missing reference may be outside every known bound.
@@ -358,12 +362,20 @@ def build_index(path,target,version,cancel=None):
                             # in degrees; no per-segment trig or extra index.
                             max_segment_span=max(max_segment_span,max((abs(a[0]-b[0])+abs(a[1]-b[1])
                                 for a,b in zip(coords,coords[1:])),default=0.))
+                            if potential_public_way(decode_json(tags)):
+                                count_edges,mass=public_segment_inventory(refs,coords,cancel=cancel)
+                                public_count+=count_edges;public_mass+=mass
                 if len(good)+len(bad)>=4096:
                     db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good);good.clear()
                     db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad);bad.clear()
             db.executemany('INSERT INTO way_space VALUES (?,?,?,?,?)',good)
             db.executemany('INSERT INTO incomplete_space VALUES (?,?,?,?,?)',bad)
             db.execute('INSERT INTO geometry_limits VALUES (?)',(max_segment_span,))
+            # No per-edge metadata and no schema migration. Incomplete
+            # geometry disables the optional proof, not ordinary routing.
+            if not incomplete and max(public_count,public_mass,unparented_via)<2**63:
+                db.execute('INSERT INTO public_network_limits VALUES (?,?,?,?)',
+                           (PUBLIC_INVENTORY_POLICY,public_count,public_mass,unparented_via))
             db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
             _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB elapsed=%.1fs',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576,time.monotonic()-started)
         final_stat=path.stat()
@@ -450,6 +462,7 @@ class PBFProvider:
         self._index_cache_key=None
         self._ready_cache=None
         self._geometry_limit_cache=None
+        self._public_network_limit_cache=None
         self._probe_signature=None
         self._tile_failures={}
         self._warned_incomplete_version=None
@@ -598,6 +611,71 @@ class PBFProvider:
         with self._state_lock:
             if key!=(self._version,self._index_epoch,self.index_identity()):return None
             self._geometry_limit_cache=(key,result)
+        return result
+
+    def public_network_limit(self,version,*,cancel=None,legacy_seconds=.25,
+                             legacy_max_ways=4096,legacy_max_refs=50000):
+        """Read a source-wide inventory without loading a regional graph.
+
+        New indices have one optional row. Old indices remain read-only;
+        only a small, strictly bounded scan can supply the same inventory.
+        Cache the result (including unavailable) for this immutable index.
+        """
+        from .pbf_network import (PUBLIC_INVENTORY_POLICY,PublicNetworkLimit,potential_public_way,
+                                  public_segment_inventory,unparented_via_relation)
+        check_cancelled(cancel)
+        if not version or self.probe()!=version or not self.ready() or self.status=='incomplete_extract':
+            return None
+        identity=self.index_identity()
+        with self._state_lock:
+            key=(version,self._index_epoch,identity)
+            if self._version!=version or identity is None:return None
+            if self._public_network_limit_cache is not None and self._public_network_limit_cache[0]==key:
+                return self._public_network_limit_cache[1]
+        result=None
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                if db.execute('SELECT version,schema FROM metadata').fetchone()!=(version,INDEX_SCHEMA):return None
+                if db.execute('SELECT 1 FROM incomplete_space LIMIT 1').fetchone():return None
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_network_limits'").fetchone():
+                    rows=db.execute('SELECT policy,potential_segments,length_upper_mm,unparented_via FROM public_network_limits LIMIT 2').fetchall()
+                    if (len(rows)==1 and rows[0][0]==PUBLIC_INVENTORY_POLICY
+                            and all(type(v) is int and v>=0 for v in rows[0])):
+                        result=PublicNetworkLimit(*rows[0][1:],'indexed_inventory')
+                else:
+                    # No unbounded COUNT or graph construction on a legacy
+                    # regional index. Refuse before decoding a large source.
+                    deadline=time.monotonic()+max(0.,legacy_seconds)
+                    def expired():return time.monotonic()>=deadline or (cancel is not None and cancel())
+                    db.set_progress_handler(lambda:int(expired()),1024)
+                    def check_budget():
+                        check_cancelled(cancel)
+                        if expired():raise ValueError('Public inventory work limit')
+                    if db.execute('SELECT 1 FROM ways LIMIT 1 OFFSET ?',(legacy_max_ways,)).fetchone():
+                        raise ValueError('Public inventory way limit')
+                    if db.execute('SELECT 1 FROM relations LIMIT 1 OFFSET ?',(legacy_max_ways,)).fetchone():
+                        raise ValueError('Public inventory relation limit')
+                    count=mass=orphan=refs_seen=0
+                    for _,blob,tags in db.execute('SELECT id,refs,tags FROM ways'):
+                        check_budget()
+                        if not potential_public_way(decode_json(tags)):continue
+                        refs=unpack_refs(blob);refs_seen+=len(refs)
+                        if refs_seen>legacy_max_refs:raise ValueError('Public inventory reference limit')
+                        found={row[0]:row[1:3] for row in rows_for(db,'nodes',set(refs))}
+                        if len(found)!=len(set(refs)):raise ValueError('Incomplete public way')
+                        n,m=public_segment_inventory(refs,[found[v] for v in refs],cancel=cancel)
+                        count+=n;mass+=m
+                    for (raw,) in db.execute('SELECT raw FROM relations'):
+                        check_budget();orphan+=int(unparented_via_relation(decode_json(raw)))
+                    check_budget()
+                    result=PublicNetworkLimit(count,mass,orphan,'legacy_inventory')
+        except (OSError,sqlite3.Error,TypeError,ValueError,KeyError,OverflowError,zlib.error):
+            result=None
+        check_cancelled(cancel)
+        if self.probe()!=version:return None
+        with self._state_lock:
+            if key!=(self._version,self._index_epoch,self.index_identity()):return None
+            self._public_network_limit_cache=(key,result)
         return result
 
     def snapshot_timestamp(self):

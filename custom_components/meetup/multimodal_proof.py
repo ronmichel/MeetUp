@@ -38,6 +38,23 @@ def _node(graph,j,f):
     return edge.u if f==0. else edge.v if f==1. else None
 
 
+def walking_root_reason(graph,origin,radius,original,a):
+    guard=getattr(graph,'connector_guard',None)
+    if guard is None or not guard.complete:return 'connector_obstacles_unproved'
+    edge=graph.edges[a.edge]
+    if min(edge.u,edge.v)<0:return 'barrier_root_unproved'
+    offset=a.seconds*original.walking_mps
+    near=radius_snaps(graph,origin,min(radius,offset+.02))
+    if not any(j==a.edge and abs(f-a.fraction)<=1e-12 for j,f,_ in near):
+        return 'walking_projection_unproved'
+    node=_node(graph,a.edge,a.fraction)
+    for j,f,d in near:
+        if j==a.edge and abs(f-a.fraction)<=1e-12:continue
+        if d<=offset+.01 and (node is None or node<0 or _node(graph,j,f)!=node):
+            return 'ambiguous_walking_projection'
+    return None
+
+
 def stable_pbf_walking_witness(profiles,branch,problem,result,snapshot,*,verified,cancel=None):
     """Sufficient (not necessary) stability proof for a pure-foot witness.
 
@@ -79,21 +96,8 @@ def stable_pbf_walking_witness(profiles,branch,problem,result,snapshot,*,verifie
         if (original.mode!='walking' or source.walking_mps!=original.walking_mps
                 or len(original.starts)!=1 or route.start not in original.starts or route.start not in source.starts):
             return False,'changed_walking_attachment'
-        a=route.start;edge=graph.edges[a.edge]
-        if min(edge.u,edge.v)<0:return False,'barrier_root_unproved'
-        origin=ref.problem.origins[i];radius=ref.radii[i]
-        # Nearest candidate must remain valid in the full source; include
-        # rejected-projection endpoint alternatives just as nearest does.
-        # The .01 m comparison excludes uncertain numeric near ties.
-        offset=a.seconds*original.walking_mps
-        near=radius_snaps(graph,origin,min(radius,offset+.02))
-        if not any(j==a.edge and abs(f-a.fraction)<=1e-12 for j,f,_ in near):
-            return False,'walking_projection_unproved'
-        node=_node(graph,a.edge,a.fraction)
-        for j,f,d in near:
-            if j==a.edge and abs(f-a.fraction)<=1e-12:continue
-            if d<=offset+.01 and (node is None or node<0 or _node(graph,j,f)!=node):
-                return False,'ambiguous_walking_projection'
+        reason=walking_root_reason(graph,ref.problem.origins[i],ref.radii[i],original,route.start)
+        if reason is not None:return False,reason
         if problem.target_point is not None:
             if (route.target is None or ref.problem.target_attachments is None or
                     route.target not in ref.problem.target_attachments[i]):

@@ -46,7 +46,7 @@ def blob(kind,data,compressed=True):
     return struct.pack('>I',len(header))+header+payload
 
 
-def fixture(path):
+def fixture(path,*,orphan_via=False):
     """Hand-encoded valid PBF, not a mock of the reader or SQL index."""
     s,w,n,e=BOX;lat=(s+n)/2;lon=(w+e)/2
     # Way 100 crosses the box with neither endpoint inside; 101 has an
@@ -60,6 +60,11 @@ def fixture(path):
     def way(i,refs,k,v): return text(3,num(1,i)+pack(2,[k])+pack(3,[v])+pack(8,delta(refs)))
     ways=way(100,[1,2],1,2)+way(101,[3,4],1,2)+way(102,[5,7],9,10)+way(103,[7,8],3,8)
     rel=text(4,num(1,200)+pack(2,[11,12])+pack(3,[12,16])+pack(8,[13,15,14])+pack(9,delta([100,3,101]))+pack(10,[1,0,1]))
+    if orphan_via:
+        # A malformed restriction with a via node but no from/to way.
+        # The full source's driving_profile can exclude every incident
+        # road, but a full-way tile query has no parent link to load it.
+        rel+=text(4,num(1,201)+pack(2,[11,12])+pack(3,[12,16])+pack(8,[15])+pack(9,delta([1]))+pack(10,[0]))
     header=text(4,b'OsmSchema-V0.6')+text(4,b'DenseNodes')+num(32,1795536000)
     data=text(1,string_table)+text(2,text(2,dense))+text(2,ways)+text(2,rel)
     path.write_bytes(blob(b'OSMHeader',header,False)+blob(b'OSMData',data))
@@ -128,6 +133,55 @@ class LocalPbfTests(unittest.TestCase):
                 self.assertEqual(reopened.geometry_limit(version),old)
             self.assertEqual(provider.index.read_bytes(),original)
 
+    def test_public_inventory_and_bounded_legacy_read(self):
+        import sqlite3
+        from tile_test.routing import distance
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path)
+            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream):
+                r=provider.tile(BOX,1_000_000)
+            version=r['pbf_version']
+            new=provider.public_network_limit(version)
+            self.assertEqual(new.kind,'indexed_inventory')
+            self.assertEqual(new.potential_segments,2)
+            self.assertEqual(new.unparented_via,0)
+            nodes={e['id']:(e['lat'],e['lon']) for e in r['raw']['elements'] if e['type']=='node'}
+            self.assertGreaterEqual(new.length_upper_mm,1000*(distance(nodes[1],nodes[2])+distance(nodes[3],nodes[4])))
+            self.assertIsNone(provider.public_network_limit('wrong-version'))
+            with sqlite3.connect(provider.index) as db:
+                db.execute('UPDATE public_network_limits SET policy=-1')
+            self.assertIsNone(provider.public_network_limit(version))
+            with sqlite3.connect(provider.index) as db:
+                db.execute('DROP TABLE public_network_limits')
+            original=provider.index.read_bytes()
+            small=pbf.PBFProvider(path,provider.index)
+            self.assertIsNone(small.public_network_limit(version,legacy_max_ways=1))
+            old=pbf.PBFProvider(path,provider.index)
+            with patch.object(pbf,'build_index',side_effect=AssertionError('no migration or rebuild')):
+                limit=old.public_network_limit(version,legacy_seconds=10.)
+                self.assertEqual(limit.kind,'legacy_inventory')
+                self.assertEqual(limit.potential_segments,new.potential_segments)
+                self.assertEqual(limit.length_upper_mm,new.length_upper_mm)
+                self.assertEqual(limit.unparented_via,new.unparented_via)
+                self.assertIs(old.public_network_limit(version),limit)
+            self.assertEqual(provider.index.read_bytes(),original)
+
+    def test_unparented_via_restriction_prevents_additive_car_proof(self):
+        from tile_test.multimodal_vehicle_proof import certify_main
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path,orphan_via=True)
+            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream):
+                r=provider.tile(BOX,1_000_000)
+            self.assertIsNotNone(r)
+            self.assertFalse(any(e['type']=='relation' and e['id']==201 for e in r['raw']['elements']))
+            limit=provider.public_network_limit(r['pbf_version'])
+            self.assertEqual(limit.unparented_via,1)
+            cert=certify_main(driving_profile(r['raw']),limit)
+            self.assertFalse(cert.stable)
+            self.assertEqual(cert.reason,'unparented_via_restriction')
+
     def test_version_change_rebuilds_and_invalid_blob_falls_back(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'bayern-latest.osm.pbf';fixture(path);provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
@@ -139,6 +193,8 @@ class LocalPbfTests(unittest.TestCase):
                 self.assertEqual(first['raw'],second['raw'])
                 self.assertIsNone(provider.geometry_limit(first['pbf_version']))
                 self.assertIsNotNone(provider.geometry_limit(second['pbf_version']))
+                self.assertIsNone(provider.public_network_limit(first['pbf_version']))
+                self.assertIsNotNone(provider.public_network_limit(second['pbf_version']))
                 path.write_bytes(b'corrupt')
                 self.assertIsNone(provider.tile(BOX,1_000_000))
                 self.assertEqual(provider.status,'index_failed')

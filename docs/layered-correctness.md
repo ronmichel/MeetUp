@@ -629,3 +629,75 @@ and negative real-profile Coordinator cases must still run in CI.
 The existing unpadded frontier ranking/filtering path and strict
 vehicle main-component stability are separate follow-up work;
 the source-scoped certificate does not authorize global map pruning.
+
+### AP13.4b1: sufficient source-wide vehicle main-network stability
+
+Strict Car GPS selection is still the nearest public projection in the
+largest weak public-road component; never substitute a faster road or
+a private driveway. Padded root coverage does not establish that the
+component remains the largest. During the existing PBF spatial-index
+pass, record an optional source inventory: number of potential public
+segments (consecutive occurrences, including parallel ways), sum of
+their lengths rounded upward independently to integer millimetres,
+and the count of restrictions with a via node but no recognised way
+role. Use the same car eligibility and direction filters and distance
+metric as driving_profile. Ignoring blocked nodes and unsupported
+restrictions makes the inventory a superset, not an underestimate.
+One metadata row, no extra PBF pass, no schema migration. Legacy indices
+permit only a small read-only, time/way/reference-bounded scan;
+regional legacy indices otherwise return unavailable. Source version,
+index epoch and file identity guard the cached inventory.
+
+Every way-linked restriction affecting a loaded way is already loaded
+via the PBF parent index. A malformed via-only relation may exclude
+roads by node without having a parent link; refuse vehicle proof if
+any such relation exists in the source. With that premise, the known
+public component mass cannot shrink. Certify the main component if:
+(a) the loaded eligible edge count equals the source superset count
+and the largest component has strictly more length than every other,
+or (b) twice the exact loaded main mass is strictly greater than the
+source-wide upper mass. Use the profile's exact binary integer lengths
+and integer millimetres, not rounded floating-point component sums.
+Reject inconsistent inventory. Equal-length component ties are not
+stable under reordering. In (b), even if all other components join, the
+known main remains largest, but a previously outside, closer road
+might join it. Therefore require the selected root to be the unique
+nearest public candidate independent of component in that case; in
+(a), only the unchanged main is relevant. Reject ambiguous near ties.
+
+The selected verified static moving witness must embed a feasible
+stage-one Car/Walking reference with identical roots and model
+parameters, including a stable Walking projection for each pedestrian.
+The original reference remains feasible when the source expands; the
+lifted Taxi witness may retain its real driving and walking transfers.
+Check actual selected roots, not merely the fastest branch's label.
+No extra routing calls or traffic requests. Never certify fixed-zone
+recovery or traffic rematching here. This only certifies a PBF-source
+upper bound, not worldwide OSM. A strict majority is sufficient but
+often unavailable in a small loaded part of a regional extract. A
+compact exact global component index, fixed-zone recovery and
+geographic pruning remain follow-up work; no forced index rebuild.
+
+The optional inventory carries its own policy version; changes to road
+eligibility or distance semantics must bump it. A mismatched policy
+cannot authorize a certificate. Incomplete extracts and legacy scans
+exceeding their bounded work return unavailable, without altering the
+original index. Added regressions cover exact component ties, closer
+roads that may join the main component, duplicate/reversed segments,
+malformed restrictions, source changes and the actual Coordinator
+positive and negative source-upper publication cases.
+
+Local verification of the two new byte-identical Git modules:
+12,000 independent rational-weight additive graph comparisons (6,258
+accepted main certificates, 5,763 accepted root projections checked
+against the full graph), 1,000 spherical inventory comparisons with
+exact rational summation, 8 targeted component/restriction cases and
+7 selected-reference contract cases. The projection lists and profile
+interfaces in these simulations are synthetic, not OSM solver runs.
+The actual extracted provider method was checked against real SQLite
+tables with isolated lifecycle/row-decoding interfaces, including
+read-only legacy operation, cache/identity and policy changes,
+incomplete data, cancellation and all three legacy budgets. Full
+binary PBF/real-profile and Coordinator tests require repository CI.
+Indexing now calculates spherical lengths for eligible public segments;
+regional build-time impact has not yet been benchmarked.

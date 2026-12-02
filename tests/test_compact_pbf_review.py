@@ -79,6 +79,13 @@ class CompactIndex(unittest.TestCase):
             provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
             with patch.object(pbf,'stream_pbf',pbf_binary.stream):self.assertTrue(provider.prepare())
             limit=provider.geometry_limit(provider.probe())
+            inventory=provider.public_network_limit(provider.probe())
+            # 1->2, 2->3, 3->4, 4->3; repeat of node 2 is skipped.
+            self.assertEqual(inventory.potential_segments,4)
+            rounded=[tuple(round(v*1e7)/1e7 for v in node[1:3]) for node in nodes]
+            self.assertGreaterEqual(inventory.length_upper_mm,1000*(
+                distance(rounded[0],rounded[1])+distance(rounded[1],rounded[2])
+                +2*distance(rounded[2],rounded[3])))
             self.assertEqual(limit[1],'segment_span')
             self.assertAlmostEqual(limit[0],R*pi*.004/360+.01,places=5)
             self.assertLess(limit[0],R*pi*.012/360)
@@ -122,6 +129,7 @@ class CompactIndex(unittest.TestCase):
             self.assertEqual(len(logs.output),1)
             self.assertEqual(provider.status,'incomplete_extract')
             self.assertIsNone(provider.geometry_limit(provider.probe()))
+            self.assertIsNone(provider.public_network_limit(provider.probe()))
             self.assertEqual(provider.tile_many([box_a,box_b],100000),{})
             reopened=pbf.PBFProvider(path,provider.index)
             with self.assertLogs(pbf._LOGGER,level='WARNING'):

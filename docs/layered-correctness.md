@@ -343,6 +343,7 @@ other configurations are ordered by their geometric floors. The
 default branch budget is five. A finite candidate optimum from AP9
 is never substituted for a continuous-domain floor. A static upper
 witness may prune using an admissible floor only if traffic is disabled.
+The pure-mode references use strict dominance (no tolerance discount).
 Failed and budget-deferred branches retain their floors. The static
 recovery policy and graph generation remain explicit conditions.
 
@@ -353,11 +354,14 @@ the time or memory budget. After snapshot growth or replacement of
 an observation, stale results are evaluated again with network access
 disabled. The fastest verified upper witness on the final snapshot
 wins; nominal routes are considered only if no verified one exists.
-Restore the selected branch's witness items and expiry metadata, not
-that of the last evaluated branch. No frozen finite optimistic travel
-time is promoted to a global continuous lower bound.
+Retain expiry metadata from all evaluated branches and prioritize the
+selected branch's witness tiles in bounded prefetch hints. Otherwise a
+walking winner could lose the refresh trigger for a now-slower car
+alternative. Snapshot generation compares live object references, not
+reusable object IDs. No frozen finite optimistic travel time is
+promoted to a global continuous lower bound.
 
-Five isolated scheduling tests exercise the new Python code
+Six isolated scheduling tests exercise the new Python code
 with stubbed recovery and traffic providers. The full graph/provider
 integration still requires CI. The production Coordinator is not yet
 switched to this ledger. Subsequent steps must handle global versus

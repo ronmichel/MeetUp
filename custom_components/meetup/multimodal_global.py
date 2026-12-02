@@ -46,7 +46,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
 
     Keep every configuration's geometry floor, including pruned, failed
     and unexamined references. AP9 finite optima cannot replace these.
-    A static incumbent may prune only in a no-traffic invocation. With
+    Pure-mode references are pruned only by strict dominance, not by
+    tolerance. A static incumbent may prune only without traffic. With
     traffic, keep alternative branches alive even if the native static
     route is already excellent. Never union conditional per-person roots.
     The recovery policy itself is the existing static policy; this is not
@@ -65,7 +66,10 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     order=first+tuple(sorted((r for r in configurations if r not in first),key=floors.__getitem__))
     branches=[];deferred=[];pruned=[];upper=inf;stats={'solves':0,'cache_hits':0}
     def admit(row):
-        if not traffic_sources and isfinite(upper) and floors[row]>=upper-tolerance:
+        # The pure-mode references enforce strict dominance, not merely
+        # dominance within the user's optimization tolerance.
+        threshold=upper if row in first else upper-tolerance
+        if not traffic_sources and isfinite(upper) and floors[row]>=threshold:
             pruned.append(row);return False
         if len(branches)>=max_branches:
             deferred.append(row);return False
@@ -87,7 +91,7 @@ class BranchTraffic:
     traffic: object
     witness_items: tuple
     used_expiries: tuple
-    snapshot: frozenset
+    snapshot: int
 
     @property
     def verified(self):return bool(self.traffic.upper.routes)
@@ -105,10 +109,14 @@ class JointTraffic:
     unresolved: tuple
 
 
-def _snapshot(run):
-    # Tile entries are immutable for the pinned version. Include identity,
-    # not just keys: prefetch may replace a near-expiry entry before use.
-    return frozenset((k,id(v)) for k,v in run.snapshot.items())
+class _SnapshotVersion:
+    """Identity comparison with live references, immune to reused object IDs."""
+    def __init__(self):self.entries={};self.generation=0
+
+    def read(self,run):
+        if len(self.entries)!=len(run.snapshot) or any(self.entries.get(k) is not v for k,v in run.snapshot.items()):
+            self.entries=dict(run.snapshot);self.generation+=1
+        return self.generation
 
 
 async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles,*,
@@ -125,7 +133,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     optimistic traffic time is promoted to the continuous global floor.
     """
     call=refine if _refine is None else _refine
-    open_nodes=tuple(open_nodes);rows=[]
+    open_nodes=tuple(open_nodes);rows=[];versions=_SnapshotVersion()
     branches=tuple(b for b in plan.branches if b.feasible)
     max_requests=run.max_requests;max_iterations=run.max_iterations
     async def evaluate(branch,*,cached,hint=()):
@@ -136,7 +144,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
                       static_base=branch.lifted.result,open_nodes=open_nodes,
                       before_fetch=None if before_fetch is None else gate,previous_witness=hint)
         check_cancelled(cancel)
-        return BranchTraffic(branch,tr,tuple(run.witness_items),tuple(run.used_expiries),_snapshot(run))
+        return BranchTraffic(branch,tr,tuple(run.witness_items),tuple(run.used_expiries),versions.read(run))
     try:
         for i,branch in enumerate(branches):
             remaining=len(branches)-i
@@ -146,15 +154,18 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
             rows.append(await evaluate(branch,cached=cache_only,hint=previous_witness if i==0 else ()))
     finally:
         run.max_requests=max_requests;run.max_iterations=max_iterations
-    final=_snapshot(run)
+    final=versions.read(run)
     for i,row in enumerate(rows):
         if row.snapshot!=final:
             rows[i]=await evaluate(row.branch,cached=True)
-            if _snapshot(run)!=final:raise ValueError('Pinned traffic snapshot changed during final comparison')
+            if versions.read(run)!=final:raise ValueError('Pinned traffic snapshot changed during final comparison')
     chosen=min((r for r in rows if r.result is not None and r.result.routes),
                key=lambda r:(not r.verified,r.result.travel_seconds),default=None)
     if chosen is not None:
-        run.witness_items=chosen.witness_items;run.used_expiries=chosen.used_expiries
+        # Losing traffic alternatives may become faster after expiry,
+        # including when the winning route is entirely pedestrian.
+        run.witness_items=tuple(dict.fromkeys(chosen.witness_items+tuple(k for r in rows for k in r.witness_items)))[:max_requests]
+        run.used_expiries=tuple(sorted({t for r in rows for t in r.used_expiries}))
         if chosen.result.travel_seconds+1e-7<plan.global_lower_seconds:
             raise ValueError('Joint geometry exceeds traffic witness')
     unresolved=tuple(dict.fromkeys(plan.unresolved+tuple(r.branch.reference_modes for r in rows if not r.verified)))

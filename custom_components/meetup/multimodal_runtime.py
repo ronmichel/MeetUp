@@ -101,13 +101,14 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
         direct_car=source.mode=='car' or route.start.layer==Layer.DRIVE
         profile=profiles['car' if source.mode=='car' else 'walking']
         start=_projection(profiles['car'] if direct_car else profile,route.start)
-        target=None if route.target is None else _projection(profile,route.target)
+        car_terminal=source.mode=='car' or (route.target is not None and route.target.layer==Layer.DRIVE)
+        target=None if route.target is None else _projection(profiles['car'] if car_terminal else profile,route.target)
         approach=problem.target_approaches[i] if problem.target_approaches else None
-        start_m=distance(origin,start);end_m=0. if target is None else (route.target.seconds*source.walking_mps if approach is not None else distance(target,result.point))
+        start_m=distance(origin,start);end_m=0. if target is None else (route.target.seconds*source.walking_mps if approach is not None and car_terminal else distance(target,result.point))
         access=route.start.seconds;egress=0. if route.target is None else route.target.seconds
         travelled=(0. if direct_car else start_m)+end_m
         drive=0.;car_start=start if direct_car else None
-        car_target=target if source.mode=='car' else None
+        car_target=target if car_terminal else None
         if route.car_stop is not None and target is None:
             j,f=route.car_stop;e=profiles['car'].graph.edges[j]
             car_target=interpolate(profiles['car'].graph.nodes[e.u],profiles['car'].graph.nodes[e.v],f)

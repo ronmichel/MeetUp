@@ -3,7 +3,7 @@
 These functions are deliberately not connected to the production coordinator.
 Their premises must be established by the map/traffic provider adapters.
 """
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 from math import inf,isfinite
 from .cancellation import check_cancelled
 from .driving import CostOverlay,choices,strict_gps_choices,car_attachment_choices
@@ -49,9 +49,10 @@ def route_features(profiles,source,route,origin,destination,*,zone_approach=None
         if last!=points[-1]:points.append(last)
     flush()
     if route.target is not None:
-        target=_projection(profiles['car' if source.mode=='car' else 'walking'],route.target)
+        car_target=source.mode=='car' or route.target.layer==Layer.DRIVE
+        target=_projection(profiles['car' if car_target else 'walking'],route.target)
         if distance(points[-1],target)>1e-4:raise ValueError('Disconnected target witness')
-        if zone_approach is not None:
+        if zone_approach is not None and car_target:
             geometry=zone_approach.geometry(route.target.edge,route.target.fraction)
             if geometry is None:raise ValueError('Missing mapped zone egress')
             out.extend(geometry)
@@ -223,19 +224,21 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
         sources.append(Source(mode,v,starts,i in traffic,car_starts=car_starts))
         competing.append(frozenset(components))
         if target_point is not None:
+            approach=None;car_found=();found=()
+            if mode in ('car','taxi') and 'walking' in profiles:
+                from .zone_approach import get_approach
+                approach=get_approach(profiles['car'],profiles['walking'].graph,target_point,target_radius,zone_cache,cancel=cancel)
+                car_found=approach.choices(cancel=cancel)
             try:
-                approach=None
-                if mode=='car' and 'walking' in profiles:
-                    from .zone_approach import get_approach
-                    approach=get_approach(profile,profiles['walking'].graph,target_point,target_radius,zone_cache,cancel=cancel)
-                    found=approach.choices(cancel=cancel)
+                if mode=='car':
+                    found=car_found if approach is not None else car_attachment_choices(profile,target_point,target_radius,target=True)
                 else:
-                    found=(car_attachment_choices(profile,target_point,target_radius,target=True)
-                           if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True,
-                                                       endpoint_edges=profile.by_edge))
+                    found=choices(profile,target_point,target_radius,all_snaps=True,endpoint_edges=profile.by_edge)
             except ValueError as exc:
-                raise SnapError(len(points),str(exc)) from exc
-            if not found:raise SnapError(len(points),'No admissible target projection')
+                if mode!='taxi' or not car_found:raise SnapError(len(points),str(exc)) from exc
+            if mode=='taxi' and car_found:
+                sources[-1]=replace(sources[-1],car_targets=tuple(Attachment(j,f,d/v,Layer.DRIVE) for j,f,d in car_found))
+            if not found and not (mode=='taxi' and car_found):raise SnapError(len(points),'No admissible target projection')
             targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
             approaches.append(approach)
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,

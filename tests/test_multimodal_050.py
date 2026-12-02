@@ -961,3 +961,34 @@ class TaxiCarStopDominanceTests(unittest.TestCase):
         p=LocalProblem((source,),(a,),None,None,(frozenset(),))
         self.assertTrue(_uses_traffic(p,r))
         self.assertEqual(path_evidence(r,(source,),c)[0][0],{(0,True),(0,False)})
+
+
+class TaxiFixedCarDominanceTests(unittest.TestCase):
+    def test_explicit_car_target_on_unshared_road(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        taxi=Source('taxi',1.,(at(w,1),),car_starts=(Attachment(0,.1,0.,Layer.DRIVE),),
+                    car_targets=(Attachment(0,.7,20.,Layer.DRIVE),))
+        car=Source('car',1.,(Attachment(0,.1),))
+        target=(48.,11.0017)
+        r=SplitTopology(pp,{}).solve((taxi,),target_point=target,target_attachments=((at(w,2),),))
+        baseline=solve_local(pp,(car,),target_point=target,target_attachments=((Attachment(0,.7,20.),),))
+        self.assertAlmostEqual(r.travel_seconds,80.)
+        self.assertAlmostEqual(r.travel_seconds,baseline.travel_seconds)
+        self.assertEqual(r.routes[0].target.layer,Layer.DRIVE)
+        self.assertEqual(r.routes[0].car_stop,(0,.7))
+
+    def test_zone_adapter_includes_mapped_car_egress_for_taxi(self):
+        from test_car_profile import raw,profiles,east
+        from test_car_snap_recovery_0332 import north
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        a=(48.,11.);b=east(a,300);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3,4),{'highway':'footway'})]))
+        taxi=prepare_local_problem(pp,(a,),('taxi',),(1.,),(100.,),target_point=d,target_radius=200.)
+        car=prepare_local_problem(pp,(a,),('car',),(1.,),(100.,),target_point=d,target_radius=200.)
+        self.assertTrue(taxi.sources[0].car_targets)
+        r=taxi.solve(pp)
+        self.assertLessEqual(r.travel_seconds,car.solve(pp).travel_seconds+1e-7)
+        self.assertTrue(route_features(pp,taxi.sources[0],r.routes[0],a,d,zone_approach=taxi.target_approaches[0]))

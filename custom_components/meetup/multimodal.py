@@ -39,6 +39,7 @@ class Source:
     traffic: bool = False
     boarding_seconds: float = 0.
     car_starts: tuple = ()
+    car_targets: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,8 +211,9 @@ class _Search:
         self.starts=tuple(source.starts)
         self.car_starts=tuple(source.car_starts) if source.mode=='taxi' else ()
         self.targets=None if targets is None else tuple(targets)
+        self.car_targets=tuple(source.car_targets) if targets is not None and source.mode=='taxi' else ()
         for group,profile in ((self.starts,self.start_profile),(self.targets or (),self.end_profile),
-                              (self.car_starts,profiles.get('car'))):
+                              (self.car_starts+self.car_targets,profiles.get('car'))):
             for a in group:
                 if not 0<=a.edge<len(profile.graph.edges) or not 0<=a.fraction<=1 or not isfinite(a.seconds) or a.seconds<0:
                     raise ValueError('Invalid attachment')
@@ -233,10 +235,11 @@ class _Search:
         self.priority=lambda state,t:t
         self.access_times={}
         if self.targets is not None:
-            for a in self.targets:
-                e=self.end_profile.graph.edges[a.edge]
-                self.target_nodes[e.u].append(a)
-                if e.v!=e.u:self.target_nodes[e.v].append(a)
+            for a in self.targets+self.car_targets:
+                layer=Layer.DRIVE if a.layer==Layer.DRIVE or source.mode=='car' else Layer.WALK_ACCESS
+                e=self.costs.profile(layer).graph.edges[a.edge]
+                self.target_nodes[layer,e.u].append(a)
+                if e.v!=e.u:self.target_nodes[layer,e.v].append(a)
 
     @staticmethod
     def arrive_state(profile,a):
@@ -285,7 +288,7 @@ class _Search:
     def route(self,state,tail,root,seconds,target=None,*,cancel=None):
         steps=[] if tail is None else list(reversed(tail)) if isinstance(tail,tuple) else [tail]
         car_stop=None
-        if self.terminal[0]==Layer.DRIVE:
+        if self.terminal[0]==Layer.DRIVE or (target is not None and target.layer==Layer.DRIVE):
             if target is not None:car_stop=(target.edge,target.fraction)
             elif tail is not None:car_stop=(tail.edge,tail.end)
             elif state is not None:car_stop=self.costs.stop_support(state[1],state[1:])
@@ -303,28 +306,31 @@ class _Search:
 
     def consider_target(self,target,state=None,start=None):
         """One exact target projection (or endpoint); retain a real witness."""
-        e=self.end_profile.graph.edges[target.edge]
+        driving=self.terminal[0]==Layer.DRIVE or target.layer==Layer.DRIVE
+        profile=self.costs.profile(Layer.DRIVE if driving else Layer.WALK_ACCESS)
+        e=profile.graph.edges[target.edge]
         f=target.fraction
-        if self.terminal[0]==Layer.DRIVE and not self.costs.stop(target.edge,f):
+        if driving and not self.costs.stop(target.edge,f):
             return
         if state is not None:
             layer,node,*_=state
+            if (layer==Layer.DRIVE)!=driving:return
             t=self.settled[state]
             if (node==e.u and f==0.) or (node==e.v and f==1.):
-                compatible=getattr(self.end_profile,'state_edge_compatible',None)
+                compatible=getattr(profile,'state_edge_compatible',None)
                 if layer!=Layer.DRIVE or compatible is None or compatible(state[1:],target.edge):
                     self._finish(t+target.seconds,state,None,None,target)
                 return
-            arcs=(a for a in self.end_profile.by_edge[target.edge]
-                  if a.u==node and self.end_profile.allowed(state[1:],a))
+            arcs=(a for a in profile.by_edge[target.edge]
+                  if a.u==node and profile.allowed(state[1:],a))
         else:
-            layer=self.initial
-            if layer not in self.terminal or start.edge!=target.edge:return
+            layer=Layer.DRIVE if start.layer==Layer.DRIVE else self.initial
+            if (layer==Layer.DRIVE)!=driving or start.edge!=target.edge:return
             t=start.seconds
             if start.fraction==f:
                 self._finish(t+target.seconds,None,None,start,target)
                 return
-            arcs=iter(self.end_profile.by_edge[target.edge])
+            arcs=iter(profile.by_edge[target.edge])
         for a in arcs:
             origin=start.fraction if start is not None else 0. if a.forward else 1.
             cost=self.costs.partial(layer,a,origin,f)
@@ -500,10 +506,13 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         s.seed(heap,i,cancel)
         if fixed:
             by_edge=defaultdict(list)
-            for target in s.targets:by_edge[target.edge].append(target)
-            for n,start in enumerate(s.starts):
+            for target in s.targets+s.car_targets:
+                layer=Layer.DRIVE if target.layer==Layer.DRIVE or s.initial==Layer.DRIVE else Layer.WALK_ACCESS
+                by_edge[layer,target.edge].append(target)
+            for n,start in enumerate(s.starts+s.car_starts):
                 if n&255==0:check_cancelled(cancel)
-                for target in by_edge[start.edge]:s.consider_target(target,start=start)
+                layer=Layer.DRIVE if start.layer==Layer.DRIVE else s.initial
+                for target in by_edge[layer,start.edge]:s.consider_target(target,start=start)
     best=inf
     score=None
     chosen=None
@@ -531,8 +540,9 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         if layer==Layer.DRIVE and s.drive_at_node is not None:s.drive_at_node[node].append(state)
         if layer in s.terminal:
             s.at_node[node].append(state)
-            if fixed:
-                for target in s.target_nodes.get(node,()):s.consider_target(target,state=state)
+        if fixed and (layer in s.terminal or (layer==Layer.DRIVE and s.car_targets)):
+            for target in s.target_nodes.get((Layer.DRIVE if layer==Layer.DRIVE else Layer.WALK_ACCESS,node),()):
+                s.consider_target(target,state=state)
         if not fixed and s.terminal_node(state):
             pos=p.graph.nodes[node];meeting=(node,pos)
             if meeting not in s.arrivals:

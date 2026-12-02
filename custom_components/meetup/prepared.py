@@ -8,6 +8,7 @@ from being reused with a different map. Files are private local HA storage.
 from hashlib import sha256
 import json
 import logging
+from .logutil import run_debug
 from math import isfinite
 import os
 from pathlib import Path
@@ -239,7 +240,7 @@ class PreparedDisk:
         except FileNotFoundError: return None
         except (OSError,ValueError,KeyError,TypeError,IndexError,OverflowError,RecursionError,struct.error,zlib.error):
             with self.lock: self._known.pop(kind,None)
-            _LOGGER.debug('Prepared routing snapshot unavailable; rebuilding from OSM')
+            run_debug(_LOGGER,'Prepared routing snapshot unavailable; rebuilding from OSM')
             return None
     def save(self,records,kind,graph,profiles,generation,metadata=None):
         try:
@@ -267,5 +268,5 @@ class PreparedDisk:
                 self._known[kind]=(key,metadata is not None)
             return True
         except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,RecursionError,struct.error,zlib.error):
-            _LOGGER.debug('Prepared routing snapshot not saved; raw tiles remain available')
+            run_debug(_LOGGER,'Prepared routing snapshot not saved; raw tiles remain available')
             return False

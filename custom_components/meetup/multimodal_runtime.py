@@ -184,7 +184,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if memo is not None and memo[0] is profiles and memo[1]==key:
         outcome=memo[2]
     else:
-        outcome=await c.hass.async_add_executor_job(partial(recover,*args,target_point=inp.target,
+        outcome=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(recover,*args,target_point=inp.target,
                     traffic_sources=inp.traffic,candidates=ordered_candidates,clean=clean,
                     defer_wide=key[-1],open_nodes=index.nodes,cancel=cancel))
         check_cancelled(cancel)
@@ -207,7 +207,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     inp.mobile_values(inp.caps),outcome.radii,
                     clean=clean and not outcome.pending and not outcome.recovered,
                     upper_seconds=upper,cancel=cancel)
-    static_proof=await c.hass.async_add_executor_job(proof,static)
+    static_proof=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static)
     tolerance=c.tolerance_seconds()
     static_ready=static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
     selected=static;overlay=None;allowed=None;stops=None
@@ -231,10 +231,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 matcher=getattr(c,'_traffic_matcher',None)
                 if matcher is None or matcher.profile is not profiles['car'] or matcher.zoom!=c.settings.get('traffic_zoom',13):
                     previous=matcher
-                    matcher=await c.hass.async_add_executor_job(Matcher,profiles['car'],c.settings.get('traffic_zoom',13),previous,c.settings.get('traffic_geometry_cache_mib',32))
-                    if previous is not None:await c.hass.async_add_executor_job(matcher.transfer_vector_cache,previous,run.snapshot)
+                    matcher=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(Matcher,profiles['car'],c.settings.get('traffic_zoom',13),previous,c.settings.get('traffic_geometry_cache_mib',32))
+                    if previous is not None:await getattr(c,'_executor_job',c.hass.async_add_executor_job)(matcher.transfer_vector_cache,previous,run.snapshot)
                     c._traffic_matcher=matcher
-                traffic=await refine(client,c.settings,run,matcher,c.hass.async_add_executor_job,
+                traffic=await refine(client,c.settings,run,matcher,getattr(c,'_executor_job',c.hass.async_add_executor_job),
                             problem,profiles,cache_only=getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False),
                             allow_network=lambda:cancel is None or not cancel(),cancel=cancel)
                 check_cancelled(cancel)
@@ -257,12 +257,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                           traffic_local_gap_seconds=traffic.gap)
                 if traffic.reason=='local_within_tolerance':meta['traffic_reason']='optimality_unproven'
     c._traffic_meta=meta
-    data=await c.hass.async_add_executor_job(partial(pack,profiles,inp,outcome,selected,overlay,cancel=cancel))
+    data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(pack,profiles,inp,outcome,selected,overlay,cancel=cancel))
     check_cancelled(cancel)
     # Reuse the static proof if traffic has not introduced a different
     # transfer domain. A newly cut graph needs its own conservative proof.
     bound=(static_proof if static is static_with_labels else
-           await c.hass.async_add_executor_job(proof,static,selected.travel_seconds))
+           await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static,selected.travel_seconds))
     # The local provider lower model may be stronger, but unknown OSM
     # ways can change matching even on a previously loaded arc. Until
     # matching-domain stability has been proved, do not promote the
@@ -296,9 +296,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 fixed=replace(problem,target_point=old_point,target_attachments=targets)
                 result=fixed.solve(profiles,cancel=cancel)
                 return result if result.routes else None
-            preferred=await c.hass.async_add_executor_job(at_previous)
+            preferred=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(at_previous)
             if preferred is not None and preferred.travel_seconds-lower<=tolerance+1e-8:
-                preferred_data=await c.hass.async_add_executor_job(partial(pack,profiles,inp,outcome,preferred,cancel=cancel))
+                preferred_data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(pack,profiles,inp,outcome,preferred,cancel=cancel))
                 if not preferred_data['snap_recovery_uncertain']:
                     selected=preferred;data=preferred_data;held=True
                     gap=max(0.,selected.travel_seconds-lower)
@@ -359,7 +359,7 @@ async def estimate_layered(c,points,result,accuracy):
         base['uncertainty_status']='deferred_gps_change';return base
     started=time.monotonic()
     try:
-        data=await c.hass.async_add_executor_job(partial(estimate,profiles,c.coverage(),inp.mobile_values(inp.points),
+        data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(estimate,profiles,c.coverage(),inp.mobile_values(inp.points),
             inp.mobile_values(inp.modes),inp.mobile_values(inp.foot),inp.ordered(accuracy),selected,seconds,
             inp.ordered(inp.normal),inp.ordered(inp.expanded),target_point=inp.target,
             traffic_sources=inp.traffic,overlay=overlay,allowed_arcs=allowed,stop_ranges=stops,

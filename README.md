@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.5 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.6 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1707,3 +1707,7 @@ Zone egress completeness now uses two-sided boundary distances, minimum driving 
 ### v0.5.5: Traffic/map scheduler
 
 A rejected speculative nominal gate now falls back to the real optimistic proof and cannot set map-expansion priority. Conditional GPS/zone egress recovery can fetch traffic evidence once static map coverage is ready; it remains uncertified, and an unfinished static map cannot be deferred. GPS recovery retains a strict coverage margin. Local zone walking graph fingerprints are checked in the worker and memo updates committed on the event loop; an uncovered wider recovery domain builds its full graph only when actually requested. No migration or cache deletion required.
+
+### v0.5.6: Automatic slow-calculation logs
+
+Every refresh captures detailed internal logs in memory, even without enabling Home Assistant DEBUG. Only refreshes taking strictly more than 30 seconds are written to `/media/meetup/meetup-slow-*.log` (fallback: `<config>/meetup/slow-logs/`). A single running checkpoint is written after the threshold; the completed/cancelled/failed refresh atomically replaces it with the final log. Each capture is limited to 8 MiB of records, retaining the start and most recent details with explicit omission notices. The newest 20 log files per directory are kept. Logs contain private GPS coordinates, entity names, routes and timings; review before sharing. API keys and common credential/URL patterns are redacted. No debug configuration, migration, or cache deletion required.

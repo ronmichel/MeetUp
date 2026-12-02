@@ -2,6 +2,7 @@
 import gzip
 import json
 import logging
+from .logutil import run_debug
 import os
 import tempfile
 import time
@@ -218,7 +219,7 @@ class TileDisk:
                             os.utime(raw.fileno(),None)
                             after=os.fstat(raw.fileno())
                         except (OSError,TypeError,ValueError,NotImplementedError):
-                            _LOGGER.debug('Could not update tile access time',exc_info=True)
+                            run_debug(_LOGGER,'Could not update tile access time',exc_info=True)
                     result.disk_identity=_stat_identity(after)
             return result
         except FileNotFoundError:

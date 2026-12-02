@@ -258,6 +258,28 @@ def walking_profile(graph, previous=None):
     return profile
 
 
+def car_restriction(el):
+    """Shared restriction classification for local and source-wide graphs.
+
+    Return (rules, excluded_ways, via_only_nodes, unsupported).
+    Only unsupported restrictions can remove public-network edges.
+    """
+    t=el.get('tags',{}); members=el.get('members',[])
+    if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:vehicle') or any(x.strip() in ('motorcar','motor_vehicle','vehicle') for x in t.get('except','').split(';')):
+        return (),(),(),False
+    kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
+    if not kind and not any(k in t for k in ('restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:vehicle:conditional')):
+        return (),(),(),False
+    fr=[m['ref'] for m in members if m['role']=='from' and m['type']=='way']
+    to=[m['ref'] for m in members if m['role']=='to' and m['type']=='way']
+    via=[m['ref'] for m in members if m['role']=='via' and m['type']=='node']
+    via_ways=[m['ref'] for m in members if m['role']=='via' and m['type']=='way']
+    if len(via)==1 and not via_ways and fr and to and (len(to)==1 or kind.startswith('no_')) and kind.startswith(('no_','only_')) and not any('conditional' in k for k in t):
+        return tuple((via[0],f,a,kind) for f in fr for a in to),(),(),False
+    excluded=via_ways or fr or to
+    return (),tuple(excluded),() if excluded else tuple(via),True
+
+
 def driving_profile(raw, previous=None, incremental=False, *, shared_state=None, cancel=None):
     check_cancelled(cancel)
     nodes={e['id']:(e['lat'],e['lon']) for e in raw['elements'] if e['type']=='node'}
@@ -266,25 +288,12 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
     for i,el in enumerate(raw['elements']):
         if i&255==0: check_cancelled(cancel)
         if el['type']!='relation': continue
-        t=el.get('tags',{}); members=el.get('members',[])
-        if t.get('type') not in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:vehicle') or any(x.strip() in ('motorcar','motor_vehicle','vehicle') for x in t.get('except','').split(';')): continue
-        kind=t.get('restriction:motorcar',t.get('restriction:motor_vehicle',t.get('restriction:vehicle',t.get('restriction',''))))
-        if not kind and not any(k in t for k in ('restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional','restriction:vehicle:conditional')):
-            continue  # e.g. bicycle-only restrictions are irrelevant to cars
-        fr=[m['ref'] for m in members if m['role']=='from' and m['type']=='way']
-        to=[m['ref'] for m in members if m['role']=='to' and m['type']=='way']
-        via=[m['ref'] for m in members if m['role']=='via' and m['type']=='node']
-        via_ways=[m['ref'] for m in members if m['role']=='via' and m['type']=='way']
-        if len(via)==1 and not via_ways and fr and to and (len(to)==1 or kind.startswith('no_')) and kind.startswith(('no_','only_')) and not any('conditional' in k for k in t):
-            for f in fr:
-                for a in to: rules[via[0]].append((f,a,kind))
-        else:
-            # Unsupported via-way/conditional restrictions: conservative
-            # exclusion, rather than allowing a potentially prohibited turn.
-            excluded.update(via_ways or fr or to)
-            if not (via_ways or fr or to) and via:
-                excluded.update(w['id'] for w in raw['elements'] if w['type']=='way' and any(v in w['nodes'] for v in via))
-            unsupported+=1
+        turns,removed,via_only,unknown=car_restriction(el)
+        for node,f,a,kind in turns:rules[node].append((f,a,kind))
+        excluded.update(removed)
+        if via_only:
+            excluded.update(w['id'] for w in raw['elements'] if w['type']=='way' and any(v in w['nodes'] for v in via_only))
+        unsupported+=int(unknown)
     # The coordinator supplies the walking graph's exact raw indexes built
     # from this same immutable raw snapshot; standalone callers build their own.
     all_ways=shared_state[1] if shared_state is not None else [el for el in raw['elements'] if el['type']=='way']

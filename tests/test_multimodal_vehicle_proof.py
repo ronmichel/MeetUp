@@ -10,7 +10,7 @@ from test_car_profile import raw,profiles,east
 from tile_test.driving import strict_gps_choices
 from tile_test.multimodal import Attachment,Layer,Source,Route,LocalResult
 from tile_test.multimodal_vehicle_proof import (certify_main,strict_root_reason,
-    stable_vehicle_reference,prove_vehicle_witness)
+    stable_vehicle_reference,prove_vehicle_witness,MainCertificate)
 from tile_test.pbf_network import (PublicNetworkLimit,potential_public_way,
     public_segment_inventory,unparented_via_relation)
 
@@ -34,6 +34,24 @@ class VehicleMainTests(unittest.TestCase):
         far=(48.,11.005)
         (j,f,d),=strict_gps_choices(car,far,30.)[0]
         self.assertIsNone(strict_root_reason(car,majority,far,30.,Attachment(j,f)))
+
+    def test_exact_source_main_can_disagree_with_loaded_component(self):
+        p=(48.,11.);q=east(p,1000.);near=(48.00001,11.00001)
+        car=profiles(raw([p,q,near,east(near,10.)],[((1,2),{}),((3,4),{})]))['car']
+        origin=(48.000012,11.000015)
+        (j,f,d),=strict_gps_choices(car,origin,30.)[0]
+        self.assertEqual(j,0)
+        root=Attachment(j,f)
+        # A long remote extension of component B may make it the source
+        # main; local component A then cannot certify its old root.
+        cert=MainCertificate('source_component_index',source_members=frozenset({3,4}))
+        self.assertEqual(strict_root_reason(car,cert,origin,30.,root),'strict_root_not_in_certified_main')
+        # A remote connection may instead join A and B. B's closer
+        # projection then wins under the unchanged strict GPS policy.
+        joined=MainCertificate('source_component_index',source_members=frozenset({1,2,3,4}))
+        self.assertEqual(strict_root_reason(car,joined,origin,30.,root),'closer_source_main_projection')
+        local=MainCertificate('source_component_index',source_members=frozenset({1,2}))
+        self.assertIsNone(strict_root_reason(car,local,origin,30.,root))
 
     def test_component_ties_and_inventory_inconsistency_fail_closed(self):
         a,b=1<<1074,1<<1074
@@ -103,6 +121,26 @@ class ReferenceWitnessTests(unittest.TestCase):
         self.assertFalse(stable_vehicle_reference(pp,branch,NS(**{**vars(p),'target_point':(48.,11.)}),r,cert)[0])
         traffic=NS(**{**vars(p),'sources':(replace(p.sources[0],traffic=True),)})
         self.assertEqual(stable_vehicle_reference(pp,branch,traffic,r,cert),(False,'vehicle_traffic_rematch_unproved'))
+
+    def test_exact_source_membership_distinguishes_negative_from_unavailable(self):
+        pp,branch,p,r,cert=self.fixture()
+        calls=[]
+        def members(version,nodes,**kw):
+            calls.append(frozenset(nodes))
+            return frozenset({1,2})
+        provider=NS(public_main_members=members,
+                    public_network_limit=lambda *a,**kw:self.fail('exact membership must not fall back'))
+        snap=NS(root_edges_covered=True)
+        self.assertEqual(prove_vehicle_witness(pp,(branch,),p,r,provider,'v',snap,verified=True),
+                         (True,'normal_vehicle_reference_source_component_index'))
+        self.assertEqual(calls,[frozenset({1,2})])
+        provider.public_main_members=lambda *a,**kw:frozenset()
+        self.assertEqual(prove_vehicle_witness(pp,(branch,),p,r,provider,'v',snap,verified=True),
+                         (False,'strict_root_not_in_certified_main'))
+        provider.public_main_members=lambda *a,**kw:None
+        provider.public_network_limit=lambda *a,**kw:PublicNetworkLimit(1,601000,0,'test')
+        self.assertEqual(prove_vehicle_witness(pp,(branch,),p,r,provider,'v',snap,verified=True),
+                         (True,'normal_vehicle_reference_full_public_network'))
 
     def test_no_inventory_access_without_root_coverage(self):
         pp,branch,p,r,cert=self.fixture()

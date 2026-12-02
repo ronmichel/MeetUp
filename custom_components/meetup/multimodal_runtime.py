@@ -555,7 +555,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         source_stable,source_reason=await execute(partial(stable_pbf_walking_witness,
             profiles,proof_branch,problem,selected,source_bound,verified=verified,cancel=cancel))
         check_cancelled(cancel)
-        if not source_stable and verified and not inp.traffic and hasattr(provider,'public_network_limit'):
+        if (not source_stable and verified and not inp.traffic and
+                (hasattr(provider,'public_network_limit') or hasattr(provider,'public_main_members'))):
             refs=(branch,)+tuple(b for b in plan.branches if b is not branch)
             source_stable,source_reason=await execute(partial(prove_vehicle_witness,
                 profiles,refs,problem,selected,provider,source_version,source_bound,

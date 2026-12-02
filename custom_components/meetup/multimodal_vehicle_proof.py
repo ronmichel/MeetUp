@@ -17,10 +17,11 @@ from .routing import radius_snaps
 class MainCertificate:
     reason: str
     main: int | None = None
+    source_members: frozenset | None = None
 
     @property
     def stable(self):
-        return self.main is not None
+        return self.main is not None or self.source_members is not None
 
 
 def certify_main(profile,limit):
@@ -57,15 +58,20 @@ def strict_root_reason(profile,certificate,origin,radius,root):
     if root.seconds!=0. or root.edge not in profile.gps_edges:
         return 'invalid_strict_vehicle_root'
     components,_=profile.gps_components
-    if components.get(profile.graph.edges[root.edge].u)!=certificate.main:
+    def in_main(j):
+        e=profile.graph.edges[j]
+        if certificate.source_members is not None:
+            return e.u in certificate.source_members and e.v in certificate.source_members
+        return components.get(e.u)==certificate.main
+    if not in_main(root.edge):
         return 'strict_root_not_in_certified_main'
     public=tuple((j,f,d) for j,f,d in radius_snaps(profile.graph,origin,radius,physical_connector=False)
-                 if j in profile.gps_edges and (certificate.reason!='full_public_network'
-                 or components.get(profile.graph.edges[j].u)==certificate.main))
+                 if j in profile.gps_edges and (certificate.reason=='public_main_strict_majority' or in_main(j)))
     if not public:return 'strict_root_not_found'
     j,f,d=public[0]
     if j!=root.edge or abs(f-root.fraction)>1e-12:
-        return 'closer_public_projection_may_join_main'
+        return ('closer_source_main_projection' if certificate.source_members is not None
+                else 'closer_public_projection_may_join_main')
     if any((j!=root.edge or abs(f-root.fraction)>1e-12) and v<=d+.01 for j,f,v in public[1:]):
         return 'ambiguous_vehicle_projection'
     return None
@@ -135,12 +141,36 @@ def prove_vehicle_witness(profiles,branches,problem,result,provider,version,snap
     if snapshot is None or not snapshot.root_edges_covered:return False,'source_root_coverage_unproved'
     if problem.target_point is not None:return False,'fixed_vehicle_egress_unproved'
     if any(s.traffic for s in problem.sources):return False,'vehicle_traffic_rematch_unproved'
-    if not version or provider is None or not hasattr(provider,'public_network_limit'):
+    if not version or provider is None:
         return False,'source_public_inventory_unavailable'
     refs=tuple(b for b in branches if b.feasible and 'car' in b.reference_modes and 'taxi' not in b.reference_modes)
     if not refs:return False,'normal_vehicle_reference_unavailable'
-    limit=provider.public_network_limit(version,cancel=cancel)
-    cert=certify_main(profiles['car'],limit)
+    refs=tuple(b for b in refs if b.reference.stage==1 and not b.reference.pending and not b.reference.recovered)
+    if not refs:return False,'conditional_recovery_unproved'
+    car=profiles['car']
+    if car.gps_edges is None:return False,'public_edges_unproved'
+    cert=None
+    if hasattr(provider,'public_main_members'):
+        # The source main may differ from every local component. Query
+        # all public candidate endpoints for every eligible reference
+        # radius, not just the selected root.
+        nodes=set();seen=set();complete=True
+        for b in refs:
+            for i,(m,origin,radius) in enumerate(zip(b.reference_modes,b.reference.problem.origins,b.reference.radii)):
+                if m!='car' or (origin,radius) in seen:continue
+                seen.add((origin,radius));check_cancelled(cancel)
+                for j,_,_ in radius_snaps(car.graph,origin,radius,physical_connector=False):
+                    if j not in car.gps_edges:continue
+                    e=car.graph.edges[j];nodes.update((e.u,e.v))
+                    if len(nodes)>8192:complete=False;break
+                if not complete:break
+            if not complete:break
+        members=provider.public_main_members(version,nodes,cancel=cancel) if complete else None
+        if members is not None:
+            cert=MainCertificate('source_component_index',source_members=members)
+    if cert is None:
+        limit=provider.public_network_limit(version,cancel=cancel) if hasattr(provider,'public_network_limit') else None
+        cert=certify_main(car,limit)
     if not cert.stable:return False,cert.reason
     reason='normal_vehicle_reference_unavailable'
     for b in refs:

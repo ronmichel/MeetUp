@@ -93,6 +93,11 @@ class LocalPbfTests(unittest.TestCase):
             a,b=(tuple(got['node',i][k] for k in ('lat','lon')) for i in (1,2))
             self.assertGreaterEqual(limit[0],distance(a,b)/2)
             self.assertIsNone(provider.geometry_limit('another-version'))
+            # Node 3 is a blocked vehicle gate; way 101 does not enter
+            # the public graph. The exact unique main contains 1 and 2.
+            self.assertEqual(provider.public_main_members(r['pbf_version'],range(1,9)),frozenset({1,2}))
+            self.assertEqual(provider.public_main_members(r['pbf_version'],(3,999)),frozenset())
+            self.assertIsNone(provider.public_main_members('another-version',(1,2)))
             self.assertIsNotNone(r['raw']['osm3s']['timestamp_osm_base'])
             # Compare to independent fixture for exact elements and both routing profiles.
             s,w,n,e=BOX; lat=(s+n)/2; lon=(w+e)/2
@@ -181,6 +186,29 @@ class LocalPbfTests(unittest.TestCase):
             cert=certify_main(driving_profile(r['raw']),limit)
             self.assertFalse(cert.stable)
             self.assertEqual(cert.reason,'unparented_via_restriction')
+            self.assertIsNone(provider.public_main_members(r['pbf_version'],(1,2)))
+
+    def test_optional_component_sqlite_full_keeps_completed_core_index(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'bayern-latest.osm.pbf';fixture(path)
+            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
+            def fail(db,*args,**kwargs):
+                db.execute("INSERT INTO public_main_nodes VALUES (0,X'00')")
+                db.execute("INSERT INTO public_main_metadata VALUES (1,1,1)")
+                exc=sqlite3.OperationalError('database or disk is full')
+                exc.sqlite_errorcode=sqlite3.SQLITE_FULL
+                raise exc
+            with patch.object(pbf,'stream_pbf',pbf_binary.stream),patch('tile_test.pbf_components.build_public_components',side_effect=fail):
+                r=provider.tile(BOX,1_000_000)
+            self.assertIsNotNone(r)
+            self.assertEqual(provider.status,'ready')
+            self.assertIsNone(provider.public_main_members(r['pbf_version'],(1,2)))
+            self.assertIsNotNone(provider.public_network_limit(r['pbf_version']))
+            with sqlite3.connect(provider.index) as db:
+                self.assertEqual(db.execute('PRAGMA quick_check').fetchone(),('ok',))
+                self.assertEqual(db.execute('SELECT count(*) FROM public_main_nodes').fetchone()[0],0)
+                self.assertEqual(db.execute('SELECT count(*) FROM public_main_metadata').fetchone()[0],0)
 
     def test_version_change_rebuilds_and_invalid_blob_falls_back(self):
         with tempfile.TemporaryDirectory() as td:
@@ -195,6 +223,8 @@ class LocalPbfTests(unittest.TestCase):
                 self.assertIsNotNone(provider.geometry_limit(second['pbf_version']))
                 self.assertIsNone(provider.public_network_limit(first['pbf_version']))
                 self.assertIsNotNone(provider.public_network_limit(second['pbf_version']))
+                self.assertIsNone(provider.public_main_members(first['pbf_version'],(1,2)))
+                self.assertEqual(provider.public_main_members(second['pbf_version'],(1,2)),frozenset({1,2}))
                 path.write_bytes(b'corrupt')
                 self.assertIsNone(provider.tile(BOX,1_000_000))
                 self.assertEqual(provider.status,'index_failed')

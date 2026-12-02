@@ -701,3 +701,76 @@ incomplete data, cancellation and all three legacy budgets. Full
 binary PBF/real-profile and Coordinator tests require repository CI.
 Indexing now calculates spherical lengths for eligible public segments;
 regional build-time impact has not yet been benchmarked.
+
+### AP13.4b2a: exact source main-component membership
+
+The inventory majority test is often too weak for a regional PBF.
+New PBF indices optionally compute exact weak public components from
+the indexed ways and nodes. Share the driving restriction classifier
+so unsupported via-way exclusions agree with the local profile.
+Reject unparented via-only restrictions, incomplete data and ambiguous
+largest-component ties. Ignore turn direction only for connectivity
+as the existing GPS policy does; still apply car access, direction
+availability, public-road eligibility and node barriers. Count each
+eligible segment occurrence, with exactly the same spherical length.
+The source component does not replace the local routing graph.
+
+Use a 24-byte disk-backed union-find record per retained node:
+signed parent/size plus a 128-bit exact sum in units of 2^-70 metres.
+Eligible positive lengths are greater than 1e-5 metres, so binary64
+lengths have exact representation at this scale. Union by size,
+path halving, and a bounded final root scan determine the unique
+largest mass. Temporary SQL tables map sparse OSM IDs to dense slots,
+and collect excluded ways. Only compressed 4096-ID membership buckets
+of the unique main component are persisted. Metadata is written last.
+No Python regional graph or persistent per-edge index. Initial
+optional limits: 20 million slots, 40 million segments, 600 seconds
+and a free-disk guard. Allocate backing storage before mmap; an
+unavailable/tied/over-budget proof does not change ordinary routing.
+Existing schema-3 indices need no migration or forced rebuild;
+without optional metadata, use the previous conservative inventory
+proof until the next regular index build.
+
+During verification, query only the OSM endpoints of all public
+candidates within the reference GPS radii (bounded to 8192 nodes).
+The exact source main can differ from the loaded main; the selected
+root must belong to it and remain the unique nearest candidate in
+that source main. A valid negative membership result is NOT an
+unavailable index and cannot fall back to a contradicting majority
+certificate. Source version, index identity and policy versions guard
+the result. This proves normal static moving reference roots within
+the immutable PBF, not fixed-zone fallback, live traffic rematching,
+or worldwide OSM. No new routing or traffic requests.
+
+The work tables are dropped even after a segment/time cancellation
+or early return; explicitly close the active cursor before cleanup.
+A valid empty membership query must not fall back to another proof.
+A source-index version without the optional tables remains readable
+and is not migrated. Disk and time guards are engineering limits,
+not measured regional latency guarantees; actual SQLite I/O failure
+during index construction follows the existing base-index failure
+handling.
+
+The completed ordinary index is committed before the optional
+component phase. The latter uses a separate rollback-journaled
+transaction so SQLITE_FULL/NOMEM rolls back partial membership but
+retains the core tile/inventory data; other unexpected SQLite errors
+still use the existing index failure handling. Cancellation still
+prevents publication of the new base snapshot. The published file is
+atomically replaced only after all required validation.
+
+Local verification of the exact two new/changed Git modules:
+12,000 independent rational DFS component comparisons (including
+reverse edge order and near ties); 300 real SQLite/mmap source
+comparisons with independently computed component membership, of
+which 283 have a unique nonempty main; all three work budget exits
+and nine cancellation checkpoints; 6,000 synthetic exact-source
+projection comparisons, with 4,867 accepted roots and 808 wrong
+local roots rejected. The prior 12,000 additive inventory comparisons
+were also rerun. The isolated SQL tests used JSON ref/tag encoding and
+graph-policy interfaces rather than the binary PBF reader. A linear
+synthetic 100,000-node case took about 0.72 s on the local test host
+and stored 1,261 compressed payload bytes in 74 buckets, not including
+SQLite page overhead. This is not a Bavaria, sparse-real-ID, or HA
+hardware benchmark. The full binary PBF, shared classifier, Coordinator
+and rollback regression tests still need repository CI.

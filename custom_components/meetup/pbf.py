@@ -223,6 +223,8 @@ DDL='''
 CREATE TABLE metadata (version TEXT PRIMARY KEY, timestamp TEXT, schema INTEGER NOT NULL);
 CREATE TABLE geometry_limits (max_segment_span_deg REAL NOT NULL);
 CREATE TABLE public_network_limits (policy INTEGER NOT NULL, potential_segments INTEGER NOT NULL, length_upper_mm INTEGER NOT NULL, unparented_via INTEGER NOT NULL);
+CREATE TABLE public_main_metadata (policy INTEGER NOT NULL, inventory_policy INTEGER NOT NULL, members INTEGER NOT NULL);
+CREATE TABLE public_main_nodes (id INTEGER PRIMARY KEY, bits BLOB NOT NULL);
 CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat INTEGER NOT NULL, lon INTEGER NOT NULL, tags TEXT);
 CREATE TABLE ways (id INTEGER PRIMARY KEY, refs BLOB NOT NULL, tags TEXT NOT NULL);
 CREATE VIRTUAL TABLE way_space USING rtree(id,s,n,w,e);
@@ -377,6 +379,23 @@ def build_index(path,target,version,cancel=None):
                 db.execute('INSERT INTO public_network_limits VALUES (?,?,?,?)',
                            (PUBLIC_INVENTORY_POLICY,public_count,public_mass,unparented_via))
             db.execute('INSERT INTO metadata VALUES (?,?,?)',(version,timestamp,INDEX_SCHEMA));db.commit()
+            # Keep the completed ordinary index in a separate transaction.
+            # Unlike the fast unpublished base construction, this optional
+            # phase needs a rollback journal: SQLITE_FULL/NOMEM must not
+            # leave partial membership or invalidate the core index.
+            from .pbf_components import build_public_components
+            check_cancelled(cancel)
+            db.execute('PRAGMA journal_mode=DELETE').fetchone()
+            db.execute('BEGIN')
+            try:
+                component_status=build_public_components(db,target.parent,cancel=cancel)
+                check_cancelled(cancel)
+                db.commit()
+            except sqlite3.Error as exc:
+                db.rollback()
+                if getattr(exc,'sqlite_errorcode',0)&255 not in (sqlite3.SQLITE_FULL,sqlite3.SQLITE_NOMEM):raise
+                component_status='sql_resource_budget'
+            _LOGGER.info('PBF optional public component index: %s',component_status)
             _LOGGER.info('PBF index: retained %d/%d nodes, %d ways, %d incomplete; %.1f MiB elapsed=%.1fs',retained,count,way_count,incomplete,os.path.getsize(tmp)/1048576,time.monotonic()-started)
         final_stat=path.stat()
         if (initial_stat.st_dev,initial_stat.st_ino,initial_stat.st_size,initial_stat.st_mtime_ns,initial_stat.st_ctime_ns)!=(final_stat.st_dev,final_stat.st_ino,final_stat.st_size,final_stat.st_mtime_ns,final_stat.st_ctime_ns):
@@ -676,6 +695,33 @@ class PBFProvider:
         with self._state_lock:
             if key!=(self._version,self._index_epoch,self.index_identity()):return None
             self._public_network_limit_cache=(key,result)
+        return result
+
+    def public_main_members(self,version,nodes,*,cancel=None):
+        """Exact membership of queried OSM nodes, not a loaded graph ID.
+
+        No implicit rebuild/migration. The index is immutable and bound
+        to this source version; a valid empty result is not unavailable.
+        """
+        from .pbf_components import query_members
+        check_cancelled(cancel)
+        if not version or self.probe()!=version or not self.ready() or self.status=='incomplete_extract':
+            return None
+        identity=self.index_identity()
+        with self._state_lock:
+            key=(version,self._index_epoch,identity)
+            if self._version!=version or identity is None:return None
+        try:
+            with closing(sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro&immutable=1',uri=True)) as db:
+                if db.execute('SELECT version,schema FROM metadata').fetchone()!=(version,INDEX_SCHEMA):return None
+                if db.execute('SELECT 1 FROM incomplete_space LIMIT 1').fetchone():return None
+                result=query_members(db,nodes,cancel=cancel)
+        except SearchSuperseded:raise
+        except (OSError,sqlite3.Error,TypeError,ValueError,KeyError,OverflowError,zlib.error):return None
+        check_cancelled(cancel)
+        if self.probe()!=version:return None
+        with self._state_lock:
+            if key!=(self._version,self._index_epoch,self.index_identity()):return None
         return result
 
     def snapshot_timestamp(self):

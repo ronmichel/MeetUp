@@ -9,8 +9,8 @@ from math import isfinite
 from .cancellation import check_cancelled
 from .driving import strict_gps_choices
 from .routing import SnapError,nearest
-from .snap_recovery import Components
-from .search import SAFETY_M
+from .search import SAFETY_M,strictly_covered
+from .graph_bounds import OpenNodeIndex
 from .multimodal_adapters import prepare_local_problem
 
 
@@ -77,32 +77,48 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     if unresolved:
         return RecoveryOutcome(first.problem,first.result,normal,2,(),True,tuple(sorted(frontier)),
                                first.failed_index,first.reason or 'Attachment domain incomplete')
-    components=Components(profiles['walking'].graph,coverage,cancel)
-    alternatives=set();open_labels=set()
+    graph=profiles['walking'].graph
+    boxes={};closed_nodes=set();open_sources=set()
+    cells={c.key:c.key for c in candidates if c.key is not None}
+    def inspect(root):
+        if root in closed_nodes:return True,()
+        seen={root};queue=[root]
+        for n,u in enumerate(queue):
+            if n&255==0:check_cancelled(cancel)
+            p=graph.nodes[u]
+            if not strictly_covered(p,coverage.keys,boxes):return False,OpenNodeIndex.rank_targets(p,cells)
+            if len(seen)>10000:return False,()  # inconclusive, never sealed
+            for j in graph.incidence.get(u,()):
+                e=graph.edges[j];v=e.v if e.u==u else e.u
+                if v not in seen:seen.add(v);queue.append(v)
+        closed_nodes.update(seen)
+        return True,()
+    alternatives=set()
     for i,m in enumerate(modes):
         if m=='car':continue
         try:choice=nearest(profiles['walking'].graph,points[i],max_distance=normal[i])
         except ValueError:continue
-        label=components.label(choice)
-        if components.closed[label]:alternatives.add(i)
-        else:open_labels.add(label)
+        closed,nearby=inspect(graph.edges[choice[0]].u)
+        if closed:alternatives.add(i)
+        else:open_sources.add(i);frontier.update(nearby)
     if alternatives:
         retry=attempt(normal,alternatives,2)
         if retry.feasible:
             # Even a feasible alternate is provisional if another original
             # component or a car transfer can still change its reachability.
             return RecoveryOutcome(retry.problem,retry.result,normal,2,retry.recovered,
-                                   bool(open_labels),components.frontier(open_labels,candidates))
+                                   False,())
         first=retry
-    frontier.update(components.frontier(open_labels,candidates))
+    if first.failed_index is None and open_sources and not alternatives and frontier:
+        return RecoveryOutcome(first.problem,first.result,normal,2,(),True,tuple(sorted(frontier)))
     # A wider source/zone attachment can establish feasibility without
     # selecting an alternative on an unresolved original component.
     if expanded!=normal and not defer_wide:
         retry=attempt(expanded,alternatives,5)
         if retry.feasible:
-            pending=bool(open_labels) or any(not coverage.contains(p) or coverage.clearance(p)<=r+SAFETY_M
-                                              for p,r in zip(all_points,expanded))
+            pending=any(not coverage.contains(p) or coverage.clearance(p)<=r+SAFETY_M
+                            for p,r in zip(all_points,expanded))
             return RecoveryOutcome(retry.problem,retry.result,expanded,5,retry.recovered,pending,tuple(sorted(frontier)))
         first=retry
     return RecoveryOutcome(first.problem,first.result,first.radii,first.stage,first.recovered,
-                           bool(open_labels),tuple(sorted(frontier)),first.failed_index,first.reason)
+                           bool(open_sources),tuple(sorted(frontier)),first.failed_index,first.reason)

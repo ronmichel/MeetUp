@@ -752,3 +752,30 @@ class LayeredFrontierTests(unittest.TestCase):
         candidate=Candidate(None,10000.,(500.,500.),(10000.,10000.))
         result=geographic_proof(pp,p,r,cov,(candidate,),(1.,),(5.,5.),clean=True,open_nodes=())
         self.assertAlmostEqual(result.lower_seconds,r.travel_seconds)
+
+
+class TaxiDirectStartTests(unittest.TestCase):
+    def test_taxi_admits_strict_car_gps_projection(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        from tile_test.routing import distance
+        a=(48.,11.);b=east(a,1000);p=(a[0]+.0001,a[1])
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        taxi=prepare_local_problem(pp,(p,),('taxi',),(1.,),(100.,),target_point=b,target_radius=5.)
+        car=prepare_local_problem(pp,(p,),('car',),(1.,),(100.,),target_point=b,target_radius=5.)
+        r=taxi.solve(pp)
+        self.assertLessEqual(r.travel_seconds,car.solve(pp).travel_seconds+1e-6)
+        self.assertEqual(r.routes[0].start.layer,Layer.DRIVE)
+        self.assertEqual(r.routes[0].start.seconds,0.)
+        geo=route_features(pp,taxi.sources[0],r.routes[0],p,b)
+        self.assertFalse(geo[0]['properties']['charged'])
+
+    def test_target_only_expansion_not_pending_due_to_open_start(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_recovery import recover
+        from tile_test.search import TileCoverage,point_tile
+        a=(48.,11.);b=east(a,300);p=(b[0]+.0002,b[1])
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        cov=TileCoverage(frozenset(point_tile(x) for x in (a,b,p)))
+        r=recover(pp,cov,(a,),('taxi',),(1.,),(5.,5.),(5.,40.),target_point=p)
+        self.assertTrue(r.feasible);self.assertEqual(r.stage,5);self.assertFalse(r.pending)

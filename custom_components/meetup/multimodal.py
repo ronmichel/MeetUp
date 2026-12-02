@@ -28,6 +28,7 @@ class Attachment:
     edge: int
     fraction: float
     seconds: float = 0.
+    layer: Layer | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +38,7 @@ class Source:
     starts: tuple
     traffic: bool = False
     boarding_seconds: float = 0.
+    car_starts: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,8 +208,10 @@ class _Search:
         self.start_profile=self.costs.profile(self.initial)
         self.end_profile=self.costs.profile(self.terminal[0])
         self.starts=tuple(source.starts)
+        self.car_starts=tuple(source.car_starts) if source.mode=='taxi' else ()
         self.targets=None if targets is None else tuple(targets)
-        for group,profile in ((self.starts,self.start_profile),(self.targets or (),self.end_profile)):
+        for group,profile in ((self.starts,self.start_profile),(self.targets or (),self.end_profile),
+                              (self.car_starts,profiles['car'])):
             for a in group:
                 if not 0<=a.edge<len(profile.graph.edges) or not 0<=a.fraction<=1 or not isfinite(a.seconds) or a.seconds<0:
                     raise ValueError('Invalid attachment')
@@ -223,6 +227,7 @@ class _Search:
         self.drive_at_node=defaultdict(list) if continuous_alight and source.mode=='taxi' and targets is None else None
         self.arrivals={}
         self.direct=defaultdict(list)
+        self.drive_direct=defaultdict(list)
         self.target_nodes=defaultdict(list)
         self.final=None
         self.priority=lambda state,t:t
@@ -248,18 +253,28 @@ class _Search:
             heappush(heap,(self.priority(state,t),t,i,state))
 
     def seed(self,heap,i,cancel):
-        layer=self.initial
-        p=self.start_profile
-        for n,start in enumerate(self.starts):
+        starts=tuple((self.initial,a) for a in self.starts)+tuple((Layer.DRIVE,a) for a in self.car_starts)
+        for n,(layer,start) in enumerate(starts):
+            p=self.costs.profile(layer)
             if n&255==0:check_cancelled(cancel)
             e=p.graph.edges[start.edge]
             f=start.fraction
             if layer in self.terminal:self.direct[start.edge].append(start)
+            if layer==Layer.DRIVE and self.costs.source.mode=='taxi':
+                self.drive_direct[start.edge].append(start)
             if f in (0.,1.):
                 node=e.u if f==0. else e.v
                 entry=getattr(p,'entry_states',None)
                 states=entry(start.edge,f) if layer==Layer.DRIVE and entry is not None else (p.state(node),)
                 for st in states:self.offer(heap,i,(layer,*st),start.seconds,None,None,start)
+                if layer==Layer.DRIVE and self.costs.source.mode=='taxi':
+                    # Existing vehicle position may be closed to new traffic.
+                    # A zero-drive walking continuation needs only a real
+                    # shared pedestrian node, not an open driving interval.
+                    walk=self.costs.profiles['walking']
+                    if node>=0 and walk.graph.nodes.get(node)==p.graph.nodes[node] and node in walk.stops:
+                        step=Transfer(Layer.DRIVE,Layer.WALK_EGRESS,node,start.edge,f,0.)
+                        self.offer(heap,i,(Layer.WALK_EGRESS,*walk.state(node)),start.seconds,None,step,start)
             else:
                 for a in p.by_edge[start.edge]:
                     end=1. if a.forward else 0.
@@ -332,6 +347,9 @@ class _Search:
             keys.add(tuple(sorted((e.u,e.v))))
         if self.drive_at_node is not None:
             car=self.costs.profiles['car']
+            for j in self.drive_direct:
+                e=car.graph.edges[j];key=tuple(sorted((e.u,e.v)))
+                if key in p.meeting_segments:keys.add(key)
             for n,node in enumerate(self.drive_at_node):
                 if n&255==0:check_cancelled(cancel)
                 for a in car.adjacency.get(node,()):
@@ -363,6 +381,8 @@ class _Search:
                     e=car.graph.edges[j]
                     canonical=e.u==u
                     for a in car.by_edge[j]:
+                        for root in self.drive_direct.get(j,()):
+                            if root.seconds<=best:self._lines(lines,Layer.DRIVE,a,canonical,root.fraction,root.seconds,None,root)
                         for state in self.drive_at_node.get(a.u,()):
                             if not car.allowed(state[1:],a):continue
                             t=self.settled[state]
@@ -426,12 +446,12 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     balls=[]
     if geometric and not fixed:
         for s in searches:
-            coords=[interpolate(s.start_profile.graph.nodes[s.start_profile.graph.edges[a.edge].u],
-                                s.start_profile.graph.nodes[s.start_profile.graph.edges[a.edge].v],a.fraction)
-                    for a in s.starts]
+            initial=tuple((s.start_profile,a) for a in s.starts)+tuple((profiles['car'],a) for a in s.car_starts)
+            coords=[interpolate(p.graph.nodes[p.graph.edges[a.edge].u],p.graph.nodes[p.graph.edges[a.edge].v],a.fraction)
+                    for p,a in initial]
             if not coords:balls.append(None);continue
             center=coords[0]
-            balls.append((center,max(distance(center,p) for p in coords),min(a.seconds for a in s.starts)))
+            balls.append((center,max(distance(center,p) for p in coords),min(a.seconds for _,a in initial)))
     from functools import lru_cache
     @lru_cache(maxsize=65536)
     def remaining(p):

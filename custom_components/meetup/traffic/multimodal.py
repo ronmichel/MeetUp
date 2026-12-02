@@ -40,7 +40,7 @@ def needed(result,sources,matcher):
     for source,route in zip(sources,result.routes):
         if not source.traffic:continue
         edges=set()
-        if source.mode=='car':edges.add(route.start.edge)
+        if source.mode=='car' or route.start.layer==Layer.DRIVE:edges.add(route.start.edge)
         if route.car_stop is not None:edges.add(route.car_stop[0])
         for step in route.steps:
             if isinstance(step,Transfer):edges.add(step.car_edge)

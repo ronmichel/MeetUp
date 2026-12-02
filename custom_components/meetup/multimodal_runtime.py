@@ -98,17 +98,18 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
     rows=[]
     for i,(source,route,origin) in enumerate(zip(problem.sources,result.routes,problem.origins)):
         check_cancelled(cancel)
+        direct_car=source.mode=='car' or route.start.layer==Layer.DRIVE
         profile=profiles['car' if source.mode=='car' else 'walking']
-        start=_projection(profile,route.start)
+        start=_projection(profiles['car'] if direct_car else profile,route.start)
         target=None if route.target is None else _projection(profile,route.target)
         start_m=distance(origin,start);end_m=0. if target is None else distance(target,result.point)
         access=route.start.seconds;egress=0. if route.target is None else route.target.seconds
-        travelled=(0. if source.mode=='car' else start_m)+end_m
-        drive=0.;car_start=start if source.mode=='car' else None
+        travelled=(0. if direct_car else start_m)+end_m
+        drive=0.;car_start=start if direct_car else None
         car_target=target if source.mode=='car' else None
         car_steps=[];evidence=[]
         costs=_Costs(profiles,source,overlay,None,None)
-        if source.mode=='car':evidence.append((route.start.edge,route.start.fraction))
+        if direct_car:evidence.append((route.start.edge,route.start.fraction))
         if route.car_stop is not None:evidence.append(route.car_stop)
         for step in route.steps:
             if isinstance(step,Transfer):
@@ -137,7 +138,7 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
     if inp.anchor is not None:offsets[inp.anchor]=max((r['target_offset'] for r in rows),default=0.)
     radii=list(inp.normal)
     for i,r in zip(inp.order,outcome.radii):radii[i]=r
-    free=[r if m=='car' else 0. for m,r in zip(inp.modes,radii)]
+    free=[r if m in ('car','taxi') else 0. for m,r in zip(inp.modes,radii)]
     evidence=values('evidence',list)
     data=dict(latitude=result.point[0],longitude=result.point[1],
               travel_seconds=result.travel_seconds,individual_seconds=values('seconds'),
@@ -149,7 +150,7 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
               car_start_walk_seconds=[v if m in ('car','taxi') else 0. for m,v in zip(inp.modes,values('access'))],
               car_target_walk_seconds=[v if m in ('car','taxi') else 0. for m,v in zip(inp.modes,values('egress'))],
               car_drive_seconds=values('drive'),car_start_snap_correction_seconds=[0.]*len(inp.points),
-              car_start_walk_enabled=[m=='taxi' for m in inp.modes],
+              car_start_walk_enabled=[m=='taxi' and v>0. for m,v in zip(inp.modes,values('access'))],
               car_connector_speed_kmh=[v*3.6 if m in ('car','taxi') else None for m,v in zip(inp.modes,inp.foot)],
               snap_strategy='time_optimized',snap_recovery_stage=outcome.stage,
               snap_recovery_expanded=outcome.stage==5,walking_snap_recovered=bool(outcome.recovered),

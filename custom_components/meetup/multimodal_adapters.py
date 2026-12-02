@@ -19,15 +19,16 @@ def _projection(profile,attachment):
 
 def route_features(profiles,source,route,origin,destination,*,cancel=None):
     """Render the actual layer witness; GPS connectors remain separate."""
-    initial=profiles['car' if source.mode=='car' else 'walking']
+    car_start=source.mode=='car' or route.start.layer==Layer.DRIVE
+    initial=profiles['car' if car_start else 'walking']
     start=_projection(initial,route.start)
     out=[]
     def add(points,mode,**kw):
         feature=line(points,mode,**kw)
         if feature is not None:out.append(feature)
-    add((origin,start),'snap',charged=source.mode!='car',purpose='gps_correction' if source.mode=='car' else 'walking_access')
+    add((origin,start),'snap',charged=not car_start,purpose='gps_correction' if car_start else 'walking_access')
     points=[start]
-    active=Layer.DRIVE if source.mode=='car' else Layer.WALK_ACCESS
+    active=Layer.DRIVE if car_start else Layer.WALK_ACCESS
     def flush():
         add(points,'car' if active==Layer.DRIVE else 'foot',
             purpose='driving' if active==Layer.DRIVE else 'walking_access' if active==Layer.WALK_ACCESS else 'walking_egress')
@@ -197,6 +198,10 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
         check_cancelled(cancel)
         if mode not in ('walking','car','taxi'):raise ValueError('Invalid source mode')
         profile=profiles['car' if mode=='car' else 'walking']
+        car_starts=()
+        if mode=='taxi':
+            direct,car_components=(strict_starts[i] if i in strict_starts else strict_gps_choices(profiles['car'],p,radius))
+            car_starts=tuple(Attachment(j,f,0.,Layer.DRIVE) for j,f,_ in direct)
         try:
             if mode=='car':
                 found,components=(strict_starts[i] if i in strict_starts else strict_gps_choices(profile,p,radius))
@@ -204,12 +209,13 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
                 alternatives=alternative_walk if isinstance(alternative_walk,bool) else i in alternative_walk
                 found=choices(profile,p,radius,all_snaps=alternatives,
                               endpoint_edges=profile.by_edge if alternatives else ())
-                components=()
+                components=car_components if mode=='taxi' else ()
         except ValueError as exc:
-            raise SnapError(i,str(exc)) from exc
-        if not found:raise SnapError(i,'No admissible starting projection')
+            if not car_starts:raise SnapError(i,str(exc)) from exc
+            found=();components=car_components
+        if not found and not car_starts:raise SnapError(i,'No admissible starting projection')
         starts=tuple(Attachment(j,f,0. if mode=='car' else d/v) for j,f,d in found)
-        sources.append(Source(mode,v,starts,i in traffic))
+        sources.append(Source(mode,v,starts,i in traffic,car_starts=car_starts))
         competing.append(frozenset(components))
         if target_point is not None:
             try:
@@ -315,7 +321,7 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
         raise ValueError('Invalid proof dimension')
     if any(not isfinite(r) or r<0 for r in radii) or any(not isfinite(v) or v<=0 for v in speed_caps):
         raise ValueError('Invalid proof domain')
-    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
+    free=tuple(r if s.mode=='car' or (s.mode=='taxi' and problem.geometric) else 0. for s,r in zip(sources,radii))
     free_full=free+(() if problem.target_point is None else (0.,))
     free_seconds=tuple(r/v for r,v in zip(free,speed_caps))
     air=geometric_lower_seconds(points,speeds,{'gps_free_snap_m':free_full})
@@ -330,7 +336,7 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     opens=set(open_nodes)
     car=profiles.get('car')
     pending=False;frontier=set()
-    if car is not None and any(s.mode=='car' for s in sources):
+    if car is not None and any(s.mode in ('car','taxi') for s in sources):
         # A competing LOCAL snap component can gain length or join the
         # main component as the clean snapshot expands. A closed smaller
         # competitor cannot grow; an unrelated new remote component without
@@ -379,7 +385,8 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     for source in sources:
         profile=profiles['car' if source.mode=='car' else 'walking']
         starts.append({tuple(sorted((profile.graph.edges[a.edge].u,profile.graph.edges[a.edge].v)))
-                       for a in source.starts})
+                       for a in source.starts}|{tuple(sorted((profiles['car'].graph.edges[a.edge].u,profiles['car'].graph.edges[a.edge].v)))
+                                               for a in source.car_starts})
     seen=set()
     for profile in profiles.values():
         g=profile.graph

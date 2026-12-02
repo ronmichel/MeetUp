@@ -52,6 +52,7 @@ def candidate_transfers(profiles,sources,*,target_attachments=None,overlays=(),s
     for i,source in enumerate(sources):
         p=c if source.mode=='car' else w
         for start in source.starts:add(p,start.edge,start.fraction)
+        for start in source.car_starts:add(c,start.edge,start.fraction)
         if target_attachments is not None:
             for target in target_attachments[i]:add(p,target.edge,target.fraction)
     for overlay in overlays:
@@ -309,7 +310,8 @@ class SplitTopology:
         if target_attachments is not None and len(target_attachments)!=len(sources):
             raise ValueError('Invalid target attachment dimension')
         names=tuple('car' if s.mode=='car' else 'walking' for s in sources)
-        mapped=tuple(replace(s,starts=tuple(self.attachment(name,a) for a in s.starts))
+        mapped=tuple(replace(s,starts=tuple(self.attachment(name,a) for a in s.starts),
+                             car_starts=tuple(self.attachment('car',a) for a in s.car_starts))
                      for s,name in zip(sources,names))
         targets=None if target_attachments is None else tuple(
             tuple(self.attachment(name,a) for a in aa) for name,aa in zip(names,target_attachments))
@@ -330,7 +332,7 @@ class SplitTopology:
                     _,hi=self._original_fraction(mode,step.edge,step.end)
                     steps.append(replace(step,edge=j,start=lo,end=hi))
             stop=None if route.car_stop is None else self._original_fraction('car',*route.car_stop)
-            routes.append(replace(route,start=self.original_attachment(name,route.start),
+            routes.append(replace(route,start=self.original_attachment('car' if route.start.layer==Layer.DRIVE else name,route.start),
                                   target=None if route.target is None else self.original_attachment(name,route.target),
                                   steps=tuple(steps),car_stop=stop))
         return replace(result,routes=tuple(routes))

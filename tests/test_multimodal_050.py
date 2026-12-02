@@ -780,6 +780,44 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['multimodal_refinement_improved'])
 
 
+    async def test_exploratory_cached_tiles_are_bounded_per_map_refresh(self):
+        import tempfile
+        import time
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        from tile_test.search import cell_sides
+        p,q=xy(-10),xy(10)
+        data=raw([p,q],[((1,2),{'maxspeed':'36'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,data,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=.1)
+            c.gps_accuracy=[5.,5.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            c.tile_disk.write(KEY,record(KEY,data['elements'],when=time.time()))
+            neighbors={s.neighbor for s in cell_sides(KEY) if s.neighbor is not None}
+            for k in neighbors:
+                c.tile_disk.write(k,record(k,[],when=time.time()))
+            result,checked,_=await c.search_tiles([p,q])
+            self.assertIsNotNone(result)
+            self.assertFalse(checked);self.assertFalse(result['within_tolerance'])
+            self.assertEqual(len(c.coverage().keys),2)
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
+            self.assertTrue(c.tile_progress['joint_frontier_exploration_deferred'])
+            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertFalse(c.tile_progress['search_exhausted'])
+            self.assertEqual(c.calls,[])
+            old=set(c.coverage().keys)
+            result2,_,_=await c.search_tiles([p,q])
+            self.assertIsNotNone(result2)
+            self.assertAlmostEqual(result2['travel_seconds'],result['travel_seconds'])
+            self.assertEqual(len(set(c.coverage().keys)-old),1)
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
+            self.assertTrue(c.tile_progress['search_pending'])
+
     async def test_layered_routing_is_independent_of_tile_provider_and_index(self):
         import tempfile
         from types import SimpleNamespace

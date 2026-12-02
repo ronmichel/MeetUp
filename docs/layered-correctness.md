@@ -593,3 +593,49 @@ branch handling and cancellation. The 12,000 prior selector-oracle
 comparisons also pass unchanged. The full real-profile recovery,
 Coordinator traffic-order and integration regressions need repository
 CI; no claim that these isolated tests replace it.
+
+### AP13.4c1: provider-neutral frontier tiers, not hard exclusion
+
+A tile's lower bound for crossing an exposed side does not bound all
+OSM data that might be returned by that tile request. A full way can
+overhang into the loaded area without visiting the sampled frontier;
+an unseen connection can change the ranking of strict public GPS
+components. A conditional loaded witness is also not a stable global
+upper. Therefore remove the hard geometric candidate filter for the
+joint Taxi domain. Keep every frontier candidate; area, cooldown and
+normal work budgets continue to apply. Legacy non-layered routing
+retains its previous filtering policy.
+
+Rank actual component repair keys, then every full search-radius snap
+cell, then time-plausible cells, then exploratory cells. Fixed-target
+plausibility considers ALL participants, not just the incumbent
+bottleneck. An unverified ETA cannot demote any cell. A generic
+network-pending flag does not make all cells equally urgent. Never
+subtract the optimization tolerance to demote a pure-mode reference
+candidate. Do not mutate the raw geometric bound when assigning
+rank scores. Cache/PBF local batches stay within the highest eligible
+tier; local data availability is still an acquisition optimization.
+At most one exploratory cell is added in a map refresh, regardless of
+whether cached, locally extracted or fetched. Re-evaluate the graph
+before deferring further exploratory work; retain pending status and
+the next eligible cell rather than report exhaustive search. Explicit
+counters record low-priority cells, exploratory additions and deferral.
+No provider-specific routing metadata, no new PBF index, and no global
+optimality or infeasibility certificate is introduced. This deliberately
+trades some extra bounded exploration for correctness; repeated
+refreshes can still reach the configured area limit. A stronger
+source-neutral stopping policy needs additional proved assumptions,
+not an arbitrary maximum length for unseen OSM segments.
+
+Validation: the exact extracted joint frontier helper (matched
+FNV-1a bf512729) was compared with an independent rational-arithmetic
+tier oracle in 10,000 randomized scenarios (174,972 candidates;
+4,942 fixed-target scenarios; 4,367 missing/unverified uppers;
+42,432 exploratory candidates). Every candidate was retained,
+permuted input produced identical ordering, and 10,000 independently
+filtered batch selections stayed in the correct tier. These are
+synthetic frontier/availability inputs, not geographic OSM solver
+benchmarks. The real Coordinator regression preloads neighboring
+cached cells and checks one exploratory addition per refresh,
+continuation on the next refresh and no false exhaustion/certification.
+Full repository CI remains required.

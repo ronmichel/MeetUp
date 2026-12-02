@@ -53,6 +53,7 @@ DETAILS = (
     'tile_snapshot_mixed', 'osm_data_newest_timestamp',
     'tile_cache_total', 'tile_cache_size_bytes',
     'local_search_batches', 'local_search_tiles_added', 'search_evaluations',
+    'joint_frontier_low_priority_tiles','joint_frontier_exploratory_tiles_added','joint_frontier_exploration_deferred',
     'search_frontier_tiles', 'search_area_km2', 'search_area_limit_km2', 'search_online_area_limit_km2',
     'search_next_lower_seconds', 'search_next_relevant_lower_seconds', 'fixed_unreachable_sources', 'route_available', 'search_pending', 'search_exhausted', 'search_strategy',
     'boundary_method', 'boundary_geometric_lower_seconds',

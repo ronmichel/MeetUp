@@ -38,7 +38,7 @@ from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk, record_fingerprint
-from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed
+from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed, joint_frontier_plan, JOINT_EXPLORATORY
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
 from .tile_grid import OSM_ZOOM, MAX_TILE_AREA_KM2, CACHE_SCHEMA, segment_xyz_tiles
@@ -1736,8 +1736,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Best-first expansion; at most one successful HTTP tile per refresh.
 
         Mandatory start cells are loaded first. After each feasible solution,
-        only open sides capable of improving it (or changing GPS snapping)
-        are eligible. Cache hits in that set precede a network request.
+        legacy routing filters noncompetitive sides. Joint Taxi routing
+        ranks all cells, because unseen full ways and changed GPS roots
+        invalidate hard exclusion by a conditional frontier bound.
+        Cache hits cannot leapfrog an urgent joint-domain tier.
         No-route results expand by the same geometric priorities. A failed
         download never deletes an active graph or any permanent tile.
         """
@@ -1800,6 +1802,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         snap_failure_reason = None
         exhausted = False
         used_graph_priority=False
+        joint_exploration=0
+        joint_low_priority=0
+        joint_exploration_deferred=False
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
         for step in range(MAX_SEARCH_STEPS+1):
@@ -1943,11 +1948,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
             priority_result=getattr(self,'_map_priority_result',None) or result
             ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, self.settings['max_snap'], None if network_pending else failed_index,
                                   fixed_progress=self._fixed_progress)
-            # If there is an upper bound, never fetch a cell that cannot
-            # improve it by the requested tolerance, except to certify snaps.
-            if result:
+            # Joint route-side bounds are only priorities. Do not lose an
+            # unknown overhanging way or a different GPS component.
+            joint_frontier=None
+            joint_low_priority=0
+            if result and result.get('multimodal_joint_domain'):
+                joint_frontier=joint_frontier_plan(ordered,priority_result,self.routing_speeds(points),self.tolerance_seconds())
+                ordered=list(joint_frontier.ordered)
+                joint_low_priority=sum(joint_frontier.tier(c)==JOINT_EXPLORATORY for c in ordered if c.key is not None)
+            elif result:
                 ordered = relevant_candidates(ordered, priority_result, self.routing_speeds(points), self.tolerance_seconds())
-            if failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
+            if joint_frontier is None and failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
                 ranked=rank_graph_frontier(ordered,self._frontier_scores,priority_result,self.routing_speeds(points),self.tolerance_seconds(),self._fixed_progress)
                 used_graph_priority=used_graph_priority or bool(ranked)
                 if ranked and _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
@@ -1993,12 +2004,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else
                     (reason if failed_index is not None and not ordered else 'Search area limit or unsupported geographic boundary reached')))
                 break
-            # With no feasible route, obey the best-first order strictly
-            # (equal priorities can use cache first). With an upper bound,
-            # all eligible cached cells can help and cost no API request.
+            # With no route, obey the best-first order strictly. Legacy
+            # feasible routing may batch all eligible cached cells;
+            # joint routing only batches its highest eligible tier.
             first = eligible[0]
             next_missing = first.key
-            if result:
+            exploratory=joint_frontier is not None and joint_frontier.tier(first)==JOINT_EXPLORATORY
+            # Limit speculative expansion, not the domain. The next
+            # refresh can reconsider every deferred cell on its new graph.
+            if exploratory and joint_exploration>=1:
+                joint_exploration_deferred=True
+                reason='Low-priority joint map exploration deferred; continuing next refresh'
+                break
+            if joint_frontier is not None:
+                pool=joint_frontier.batch(eligible)
+            elif result:
                 pool = eligible
             elif failed_index is None:
                 # In a partial fixed-target solve, snap priority still wins
@@ -2010,7 +2030,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             else:
                 pool = [first]
             # Do not let a cache hit override a higher-priority snap repair.
-            if result and not (self.boundary_details or {}).get('snap_covered'):
+            if joint_frontier is None and result and not (self.boundary_details or {}).get('snap_covered'):
                 pool = [c for c in eligible if result_snap_needed(c,priority_result)] or [first]
             if step == MAX_SEARCH_STEPS:
                 reason = "Local search step limit reached; continuing next refresh"
@@ -2018,7 +2038,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if result and not progress_published and not result.get('within_tolerance'):
                 progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
             if local_ready:
-                batch_keys=[c.key for c in eligible]
+                batch_keys=[c.key for c in (pool if joint_frontier is not None else eligible)]
                 if result is None and failed_index is None and not any(partial_snap_needed(c,self._fixed_progress) for c in eligible):
                     batch_keys=self.local_corridor(points)+batch_keys
                 if failed_index is not None:
@@ -2046,6 +2066,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         batch_count=min(16,max(batch_count,promising))
                     if 0<promising<batch_count:
                         batch_count=promising
+                if exploratory:batch_count=1
                 self.log('MAP expansion trigger=%s candidates=%d batch=%d upper_s=%s lower_s=%s gap_s=%s tolerance_s=%s',
                          'gps_network_pending' if self._fixed_progress.get('gps_snap_network_pending') else 'snap_repair' if failed_index is not None else 'traffic_boundary' if getattr(self,'_map_priority_result',None) is not None else 'no_route' if result is None else 'map_boundary',
                          len(batch_keys),batch_count,(priority_result or {}).get('upper_bound_seconds'),
@@ -2054,6 +2075,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if added:
                     map_downloaded=True;next_missing=None
                     local_batches+=1;local_tiles_added+=added
+                    if exploratory:joint_exploration+=added
                     continue
                 if self._fixed_progress.get('wide_snap_deferred'):
                     continue  # PBF/cache could not extend; evaluate wide domain
@@ -2067,6 +2089,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     break
                 if allowed[0]!=first:
                     first=allowed[0];next_missing=first.key
+                    exploratory=joint_frontier is not None and joint_frontier.tier(first)==JOINT_EXPLORATORY
+                    if exploratory and joint_exploration>=1:
+                        joint_exploration_deferred=True
+                        reason='Low-priority joint map exploration deferred; continuing next refresh'
+                        break
                     pool=[first]
                 else:
                     pool=[c for c in pool if c in allowed]
@@ -2086,6 +2113,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 for candidate in hits:
                     records[candidate.key] = found[candidate.key]
                     self.detail('TILE EXPAND cache hit key=%r priority_bound_s=%.3f', candidate.key, candidate.lower_cost)
+                if exploratory:joint_exploration+=len(hits)
                 next_missing = None
                 continue
             if attempted:
@@ -2101,6 +2129,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 attempted = record.get('source') != 'pbf'
                 records[key] = record
                 map_downloaded = True
+                if exploratory:joint_exploration+=1
                 next_missing = None
             except ValueError as exc:
                 reason = str(exc)
@@ -2133,6 +2162,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'tiles_missing_start': len(seeds - records.keys()),
             'tiles_expired': sum(self.tile_expired(r,time.time()) for r in records.values()),
             'search_frontier_tiles': len(candidates),
+            'joint_frontier_low_priority_tiles':joint_low_priority,
+            'joint_frontier_exploratory_tiles_added':joint_exploration,
+            'joint_frontier_exploration_deferred':joint_exploration_deferred,
             'search_area_km2': round(active.area, 3) if active else None,
             'search_area_limit_km2': round(limit, 3),
             'search_online_area_limit_km2':round(online_limit,3),

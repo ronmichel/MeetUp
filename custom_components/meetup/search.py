@@ -247,6 +247,84 @@ def prioritized(candidates, result, max_snap, failed_index=None, *, fixed_progre
     return sorted(candidates, key=priority)
 
 
+# Ordered priorities, NOT certificates about the contents of missing cells.
+JOINT_COMPONENT=0
+JOINT_SNAP=1
+JOINT_ROUTE=2
+JOINT_EXPLORATORY=3
+
+
+@dataclass(frozen=True,slots=True)
+class JointFrontier:
+    ordered: tuple
+    tiers: dict
+
+    def tier(self,candidate):
+        return self.tiers[candidate.key]
+
+    def batch(self,candidates):
+        """Cache/local extraction cannot leapfrog a higher priority tier."""
+        if not candidates:return []
+        tier=self.tier(candidates[0])
+        if tier==JOINT_EXPLORATORY:return list(candidates[:1])
+        return [c for c in candidates if self.tier(c)==tier]
+
+
+def joint_frontier_plan(candidates,result,speeds,tolerance):
+    """Rank the full joint-domain frontier without discarding any cell.
+
+    The via-side bound is conditional on a route crossing that side.
+    An unseen full OSM way can overhang the boundary; a remote connection
+    can also change the selected strict GPS network. No provider or
+    maximum unknown edge length is assumed. The incumbent may itself
+    cease to be feasible after remapping. Thus use these bounds only to
+    order work, not to certify that a missing tile cannot help.
+
+    Explicit component frontiers precede all snap-ball cells. For fixed
+    targets any source may become the critical one after remapping:
+    consider every source, not only the current bottleneck. A pending
+    flag alone does not turn every cell into an urgent snap repair.
+    Without a verified upper, retain all ordinary cells in the route
+    tier, never downgrade one based on the displayed nominal ETA.
+    """
+    speeds=tuple(speeds)
+    upper=result.get('upper_bound_seconds')
+    if upper is None or not isfinite(upper) or upper<0:upper=None
+    # Some internal priority results have only a numeric verified upper,
+    # but an explicit unverified flag always takes precedence.
+    if result.get('multimodal_route_verified') is False:upper=None
+    free=gps_free_seconds(result,speeds)
+    safety=SAFETY_M/min(v for v in speeds if v)
+    component=set(result.get('gps_snap_frontier_keys',()))
+    radii=result.get('multimodal_search_snap_domain_m',
+                     result.get('gps_search_snap_domain_m',result.get('snap_domain_m',result.get('snap_m'))))
+    times=result.get('individual_seconds',())
+    rows=[];tiers={}
+    for c in candidates:
+        lower=max(0.,c.lower_cost-max(free))
+        bottleneck=0.
+        if 0 in speeds and c.source_lower_seconds:
+            source=[(i,max(0.,b-free[i])) for i,(v,b) in enumerate(zip(speeds,c.source_lower_seconds)) if v]
+            possible=[(i,b) for i,b in source if upper is None or b<=upper+SAFETY_M/speeds[i]]
+            if possible:
+                bottleneck=max((times[i] if i<len(times) else 0. for i,_ in possible),default=0.)
+                rank_bound=min(b for i,b in possible if (times[i] if i<len(times) else 0.)>=bottleneck-1e-8)
+            else:
+                rank_bound=min((b for _,b in source),default=lower)
+            plausible=bool(possible)
+        else:
+            rank_bound=lower
+            plausible=upper is None or lower<=upper+safety
+        if c.key in component:tier=JOINT_COMPONENT
+        elif radii is not None and any(d<=r+SAFETY_M for d,r in zip(c.clearance_m,radii)):tier=JOINT_SNAP
+        elif plausible or upper is None:tier=JOINT_ROUTE
+        else:tier=JOINT_EXPLORATORY
+        tiers[c.key]=tier
+        # Do not overwrite the raw bound with a conditional ranking score.
+        rows.append(((tier,-bottleneck,rank_bound,c.key is None,c.key or (0,0)),c))
+    return JointFrontier(tuple(c for _,c in sorted(rows,key=lambda row:row[0])),tiers)
+
+
 def relevant_candidates(candidates, result, speeds, tolerance):
     """Rank only escapes that can improve a time-determining fixed route.
 
@@ -254,11 +332,9 @@ def relevant_candidates(candidates, result, speeds, tolerance):
     certification always takes priority, even when no time gain is possible.
     """
     safety = SAFETY_M/min(v for v in speeds if v)
-    joint=bool(result.get('multimodal_joint_domain'))
-    # A nominal or static traffic route is not a verified upper bound.
-    # Never use it to exclude a potentially better joint-domain tile.
-    if joint and result.get('upper_bound_seconds') is None:return list(candidates)
-    threshold = result['upper_bound_seconds'] if joint else result['optimal_travel_seconds'] - tolerance
+    if result.get('multimodal_joint_domain'):
+        return list(joint_frontier_plan(candidates,result,speeds,tolerance).ordered)
+    threshold = result['optimal_travel_seconds'] - tolerance
     free=gps_free_seconds(result,speeds)
     ranked = []
     for c in candidates:
@@ -272,7 +348,7 @@ def relevant_candidates(candidates, result, speeds, tolerance):
             # improved here. Re-evaluate after each newly loaded snapshot;
             # this is only a ranking, not an exclusion/certification rule.
             possible = [(t, b) for v, t, b in zip(speeds, result['individual_seconds'], (max(0.,b-f) for b,f in zip(c.source_lower_seconds,free)))
-                        if v and (joint or t >= threshold - 1e-8) and b <= threshold + SAFETY_M/v]
+                        if v and t >= threshold - 1e-8 and b <= threshold + SAFETY_M/v]
             bottleneck = max((t for t, _ in possible), default=0.)
             # Within the bottleneck tier, use the bound of that source, not
             # a deceptively small bound belonging to a noncritical source.

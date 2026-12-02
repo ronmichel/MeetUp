@@ -68,7 +68,9 @@ class JointPlanTests(unittest.TestCase):
         result['multimodal_joint_domain']=True
         self.assertEqual([x.key for x in relevant_candidates((tile,),result,(1.,1.,0.),5.)],[(1,2)])
         far=Candidate((2,2),200.,(1000.,1000.,1000.),(200.,200.,inf))
-        self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[])
+        # A frontier bound ranks a tile but does not prove that its
+        # full-way OSM contents cannot contain an overhanging shortcut.
+        self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[far])
         # A noncompetitive tile can still be required by another
         # branch's wider GPS search domain. Do not change the selected
         # route's own snap metadata to make the filter retain it.
@@ -78,6 +80,42 @@ class JointPlanTests(unittest.TestCase):
         self.assertEqual(result['snap_domain_m'],(5.,5.,5.))
         result['upper_bound_seconds']=None
         self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[far])
+
+    def test_joint_frontier_tiers_and_no_discard(self):
+        from tile_test.search import Candidate,joint_frontier_plan,JOINT_COMPONENT,JOINT_SNAP,JOINT_ROUTE,JOINT_EXPLORATORY
+        from math import inf
+        component=Candidate((1,1),1000.,(500.,500.,500.),(1000.,1000.,inf))
+        snap=Candidate((1,2),500.,(400.,1000.,1000.),(500.,500.,inf))
+        possible=Candidate((1,3),20.,(1000.,1000.,1000.),(300.,20.,inf))
+        far=Candidate((1,4),200.,(1000.,1000.,1000.),(200.,200.,inf))
+        farther=Candidate((1,5),300.,(1000.,1000.,1000.),(300.,300.,inf))
+        result=dict(multimodal_joint_domain=True,multimodal_route_verified=True,
+                    upper_bound_seconds=100.,individual_seconds=(100.,30.,0.),
+                    multimodal_search_snap_domain_m=(500.,5.,5.),
+                    gps_free_snap_m=(0.,0.,0.),gps_snap_frontier_keys=(component.key,),
+                    gps_snap_network_pending=True)
+        p=joint_frontier_plan((farther,far,possible,snap,component),result,(1.,1.,0.),5.)
+        self.assertEqual(p.ordered,(component,snap,possible,far,farther))
+        self.assertEqual(tuple(p.tier(c) for c in p.ordered),
+                         (JOINT_COMPONENT,JOINT_SNAP,JOINT_ROUTE,JOINT_EXPLORATORY,JOINT_EXPLORATORY))
+        self.assertEqual(p.batch(p.ordered),[component])
+        self.assertEqual(p.batch(p.ordered[3:]),[far])
+        self.assertEqual(p.ordered[2].lower_cost,possible.lower_cost)
+        # No verified upper: a nominal ETA cannot demote either far tile.
+        for change in ({'upper_bound_seconds':None},{'multimodal_route_verified':False}):
+            q=joint_frontier_plan((far,farther,possible,snap,component),dict(result,**change),(1.,1.,0.),5.)
+            self.assertEqual(q.ordered[:2],(component,snap))
+            self.assertTrue(all(q.tier(c)==JOINT_ROUTE for c in (far,farther,possible)))
+            self.assertEqual(set(q.batch(q.ordered[2:])),{far,farther,possible})
+
+    def test_mobile_full_free_radius_and_strict_threshold(self):
+        from tile_test.search import Candidate,joint_frontier_plan,JOINT_ROUTE,JOINT_EXPLORATORY
+        c=Candidate((2,2),140.,(1000.,1000.))
+        result=dict(multimodal_route_verified=True,upper_bound_seconds=100.,
+                    gps_free_snap_m=(50.,0.),snap_domain_m=(5.,5.))
+        self.assertEqual(joint_frontier_plan((c,),result,(1.,1.),99.).tier(c),JOINT_ROUTE)
+        result['gps_free_snap_m']=(0.,0.)
+        self.assertEqual(joint_frontier_plan((c,),result,(1.,1.),99.).tier(c),JOINT_EXPLORATORY)
 
 
 class JointTrafficTests(unittest.IsolatedAsyncioTestCase):

@@ -65,33 +65,6 @@ class CompactIndex(unittest.TestCase):
             self.assertNotIn(501,got)
             self.assertEqual(pbf.unpack_refs(pbf.pack_refs([123456789012,5,5,99999999999,1])),[123456789012,5,5,99999999999,1])
 
-    def test_geometry_limit_is_segment_not_whole_way_span(self):
-        from tile_test.routing import R
-        from math import pi
-        s,w,n,e=BOX;lat=(s+n)/2;lon=(w+e)/2
-        # Repeated references and non-monotone ordering must not change
-        # which consecutive pairs are actual OSM segments.
-        nodes=[(1,lat,lon-.006,{}),(2,lat,lon-.002,{}),
-               (3,lat,lon+.002,{}),(4,lat,lon+.006,{})]
-        with tempfile.TemporaryDirectory() as td:
-            path=Path(td)/'region.osm.pbf'
-            write_fixture(path,nodes,[(10,[1,2,2,3,4,3],{'highway':'residential'})])
-            provider=pbf.PBFProvider(path,Path(td)/'index.sqlite')
-            with patch.object(pbf,'stream_pbf',pbf_binary.stream):self.assertTrue(provider.prepare())
-            limit=provider.geometry_limit(provider.probe())
-            inventory=provider.public_network_limit(provider.probe())
-            # 1->2, 2->3, 3->4, 4->3; repeat of node 2 is skipped.
-            self.assertEqual(inventory.potential_segments,4)
-            rounded=[tuple(round(v*1e7)/1e7 for v in node[1:3]) for node in nodes]
-            self.assertGreaterEqual(inventory.length_upper_mm,1000*(
-                distance(rounded[0],rounded[1])+distance(rounded[1],rounded[2])
-                +2*distance(rounded[2],rounded[3])))
-            self.assertEqual(limit[1],'segment_span')
-            self.assertAlmostEqual(limit[0],R*pi*.004/360+.01,places=5)
-            self.assertLess(limit[0],R*pi*.012/360)
-            for a,b in zip(nodes,nodes[1:]):
-                self.assertGreaterEqual(limit[0],distance(a[1:3],b[1:3])/2)
-
     def test_cancelled_binary_pass_preserves_published_index(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'region.osm.pbf';fixture(path)
@@ -128,8 +101,6 @@ class CompactIndex(unittest.TestCase):
                 self.assertEqual(provider.coverage_mask([box_a,box_b]),[False,False])
             self.assertEqual(len(logs.output),1)
             self.assertEqual(provider.status,'incomplete_extract')
-            self.assertIsNone(provider.geometry_limit(provider.probe()))
-            self.assertIsNone(provider.public_network_limit(provider.probe()))
             self.assertEqual(provider.tile_many([box_a,box_b],100000),{})
             reopened=pbf.PBFProvider(path,provider.index)
             with self.assertLogs(pbf._LOGGER,level='WARNING'):

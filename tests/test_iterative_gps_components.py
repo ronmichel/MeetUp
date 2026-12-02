@@ -1,0 +1,72 @@
+"""Provider-independent iterative public-component selection."""
+import unittest
+from types import SimpleNamespace as NS
+from test_car_profile import raw,profiles,CAR_CAP_KMH
+from tile_test.driving import strict_gps_choices,solve_profiles,gps_component_frontier
+from tile_test.multimodal_global import plan_joint_domains
+from tile_test.search import TileCoverage,point_tile
+from test_local_snap_recovery import KEY,xy
+
+
+class IterativeGPSTests(unittest.TestCase):
+    def fixture(self):
+        a=xy(0);b=xy(40);c=xy(0,80);d=xy(300,80)
+        e=xy(0,160);f=xy(600,160);g=xy(0,800);h=xy(1500,800)
+        return a,(a,b,c,d,e,f,g,h),[((1,2),{}),((3,4),{}),((5,6),{}),((7,8),{})]
+
+    def test_farther_longer_replaces_nearby_but_unrelated_remote_does_not(self):
+        a,points,ways=self.fixture()
+        car=profiles(raw(points,ways))['car']
+        for radius,edge in ((5.,0),(100.,1),(200.,2),(900.,3)):
+            choices,others=strict_gps_choices(car,a,radius)
+            self.assertEqual(len(choices),1)
+            self.assertEqual(choices[0][0],edge)
+            self.assertEqual(len(others),edge)
+        normal,_=strict_gps_choices(car,a,5.,comparison_radius=200.)
+        wide,_=strict_gps_choices(car,a,200.,comparison_radius=200.)
+        self.assertEqual(normal,[])
+        self.assertEqual(wide[0][0],2)
+
+    def test_public_filter_and_ties(self):
+        a=xy(0);points=(a,xy(40),xy(0,50),xy(40,50),xy(0,70),xy(500,70))
+        pp=profiles(raw(points,[((1,2),{}),((3,4),{'access':'private'}),((5,6),{'service':'driveway','highway':'service'})]))
+        self.assertEqual(strict_gps_choices(pp['car'],a,200.)[0][0][0],0)
+        # Exact identical geometry on separate OSM IDs: ties are resolved
+        # by the deterministic nearest-projection order.
+        car=profiles(raw((a,xy(40),a,xy(40)),[((1,2),{}),((3,4),{})]))['car']
+        self.assertEqual(strict_gps_choices(car,a,5.)[0][0][0],0)
+
+    def test_growth_reconsiders_the_incumbent_without_source_index(self):
+        a,points,ways=self.fixture()
+        before=profiles(raw(points,ways[:2]))['car']
+        old,competing=strict_gps_choices(before,a,100.)
+        self.assertEqual(old[0][0],1)
+        # The nearest short network gains a new remote connection when
+        # another tile is loaded; its newly measured length now wins.
+        after=profiles(raw(points,ways[:2]+[((2,8),{})]))['car']
+        new,_=strict_gps_choices(after,a,100.)
+        self.assertEqual(new[0][0],0)
+        open_node=before.graph.nodes[1]
+        key=point_tile(open_node)
+        pending,keys,count=gps_component_frontier(before,competing,((1,open_node),),(NS(key=key),))
+        self.assertTrue(pending);self.assertEqual(count,1)
+        self.assertIn(key,keys)
+
+    def test_pure_car_reference_uses_wide_winner_not_normal_small_network(self):
+        a,points,ways=self.fixture()
+        pp=profiles(raw(points,ways[:3]))
+        target=points[5]
+        cov=TileCoverage(frozenset({KEY}))
+        plan=plan_joint_domains(pp,cov,(a,),('taxi',),(1.,),(5.,5.),(5.,5.),
+                    car_expanded_radii=(200.,),target_point=target,physical_geometry=True)
+        car=next(b for b in plan.branches if b.reference_modes==('car',))
+        self.assertTrue(car.feasible)
+        self.assertEqual(car.reference.stage,5)
+        self.assertEqual(car.reference.domain.strict_hypotheses[0].projections[0][0],2)
+        direct=solve_profiles(pp,[a,target],['car','stationary'],[CAR_CAP_KMH/3.6,0.],5.,
+                    optimize_car_snaps=True,connector_speeds=(1.,0.),
+                    car_start_walk=(False,False),snap_radii=(200.,5.),strict_comparison_radii=(200.,5.),
+                    optimize_zone_target=True,zone_walking_graph=pp['walking'].graph)[0]
+        self.assertIsNotNone(direct)
+        self.assertAlmostEqual(car.reference.result.travel_seconds,direct['travel_seconds'],places=4)
+        self.assertLessEqual(plan.best.lifted.result.travel_seconds,direct['travel_seconds']+1e-6)

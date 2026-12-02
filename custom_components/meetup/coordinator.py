@@ -3171,7 +3171,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+(min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if mixed[i] else float(self.settings.get('car_gps_recovery_m',500))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
+        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,strict_comparison_radii=expanded,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         solve_started=time.monotonic()
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
@@ -3256,8 +3256,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # A wider car/zone attachment cannot repair a missing
                     # walking start. Keep the failed source's normal radius.
                     if error is not None and modes[error.index]=='walking':break
-                    # A strict GPS start that already snapped in the normal radius
-                    # cannot be improved by expanding it just to repair the target.
+                    # The normal strict start was already compared with
+                    # the wider GPS domain on this graph generation. Keep
+                    # its radius if the winning network has a normal root.
                     counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
                     expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
                                    for i,m in enumerate(modes))
@@ -3789,7 +3790,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             overlay=traffic_model[1] if traffic_model is not None else None
             traffic_sources=traffic_model[2] if traffic_model is not None else ()
             connector_speeds=tuple((v or 0.)/3.6 for v in result.get('car_connector_speed_kmh',())) if optimized else None
-            radii=tuple(result.get('snap_domain_m',())) if optimized else None
+            # GPS perturbations must compare the same public network
+            # domain, not freeze the selected normal-radius projection.
+            radii=tuple(result.get('gps_search_snap_domain_m',result.get('snap_domain_m',()))) if optimized else None
             key=('mixed',tuple(points),tuple(accuracy),modes,speeds,result['latitude'],result['longitude'],
                  result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],connector_speeds,radii,tuple(result.get('car_start_walk_enabled',())),result.get('car_start_recovery'),traffic,overlay,traffic_sources)
             if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
@@ -4142,7 +4145,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data['boundary_checked']=False
                         data['traffic_model_within_tolerance']=False
                         data['traffic_joint_model_within_tolerance']=False
-                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
+                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_search_snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
                         if key in data: data[key]=groups.expand(data[key])
                     if result.get('multimodal_joint_domain'):
                         for key in ('multimodal_reference_modes','multimodal_selected_snap_domain_m','multimodal_search_snap_domain_m'):

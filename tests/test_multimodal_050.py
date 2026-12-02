@@ -780,7 +780,7 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['multimodal_refinement_improved'])
 
 
-    async def test_pbf_source_bound_remains_separate_and_invalidates_on_version_change(self):
+    async def test_layered_routing_is_independent_of_tile_provider_and_index(self):
         import tempfile
         from types import SimpleNamespace
         from test_tiles import CoordinatorTests,record
@@ -788,114 +788,33 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         from test_car_profile import raw
         from test_local_snap_recovery import KEY,xy
         p,q=xy(-300),xy(300)
-        with tempfile.TemporaryDirectory() as td:
-            c,_=CoordinatorTests().make(td,limit=1000)
-            init_modes(c,2);c.trackers=['person.taxi','person.car']
-            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
-                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
-            c.gps_accuracy=[5.,5.]
-            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
-            r=record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])
-            r=dict(r,source='pbf',pbf_version='fixture-v1')
-            calls=[]
-            def limit(version,**kw):
-                calls.append(version)
-                return (100.,'segment_span')
-            c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=limit)
-            c._pbf_version='fixture-v1';c._pbf_ready=True;c._pbf_source_available=True
-            await c.activate({KEY:r})
-            result,checked=await c.run_solver([p,q])
-            self.assertEqual(calls,['fixture-v1'])
-            self.assertTrue(result['multimodal_pbf_source_root_edges_covered'])
-            self.assertEqual(result['multimodal_pbf_source_scope'],'immutable_pbf_full_radius_routes')
-            self.assertFalse(result['multimodal_pbf_source_recovery_stable'])
-            self.assertIsNone(result['multimodal_pbf_source_upper_seconds'])
-            self.assertIsNone(result['multimodal_pbf_source_gap_seconds'])
-            self.assertFalse(result['multimodal_pbf_source_within_tolerance'])
-            self.assertIsNone(result['multimodal_global_upper_seconds'])
-            self.assertTrue(result['multimodal_route_verified'])
-            self.assertGreater(result['multimodal_pbf_source_lower_seconds'],result['lower_bound_seconds'])
-            self.assertFalse(result['within_tolerance'])
-            self.assertFalse(checked)
-            again,_=await c.run_solver([p,q])
-            self.assertEqual(calls,['fixture-v1'])
-            self.assertEqual(again['multimodal_pbf_source_lower_seconds'],result['multimodal_pbf_source_lower_seconds'])
-            c._pbf_version='fixture-v2'
-            changed,_=await c.run_solver([p,q])
-            self.assertEqual(changed['multimodal_pbf_source_bound_reason'],'mixed_or_unavailable_source')
-            self.assertNotIn('multimodal_pbf_source_lower_seconds',changed)
-            self.assertEqual(calls,['fixture-v1'])
-
-    async def test_pbf_vehicle_witness_can_certify_source_not_worldwide_osm(self):
-        import tempfile
-        from types import SimpleNamespace
-        from math import ceil
-        from test_tiles import CoordinatorTests,record
-        from test_mode_switches import init_modes
-        from test_car_profile import raw
-        from test_local_snap_recovery import KEY,xy
-        from tile_test.pbf_network import PublicNetworkLimit
-        from tile_test.routing import distance
-        p,q=xy(-300),xy(300)
-        with tempfile.TemporaryDirectory() as td:
-            c,_=CoordinatorTests().make(td,limit=1000)
-            init_modes(c,2);c.trackers=['person.taxi','person.car']
-            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
-                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
-            c.gps_accuracy=[5.,5.]
-            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
-            r=dict(record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements']),
-                   source='pbf',pbf_version='fixture')
-            def inventory(version,**kw):
-                self.assertEqual(version,'fixture')
-                return PublicNetworkLimit(1,ceil(distance(p,q)*1000+1.),0,'indexed_inventory')
-            c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=lambda *a,**kw:(301.,'segment_span'),
-                                           public_network_limit=inventory)
-            c._pbf_version='fixture';c._pbf_ready=True;c._pbf_source_available=True
-            await c.activate({KEY:r})
-            result,checked=await c.run_solver([p,q])
-            self.assertTrue(result['multimodal_pbf_source_root_edges_covered'])
-            self.assertTrue(result['multimodal_pbf_source_recovery_stable'])
-            self.assertEqual(result['multimodal_pbf_source_witness_reason'],'normal_vehicle_reference_full_public_network')
-            self.assertEqual(result['multimodal_pbf_source_upper_seconds'],result['travel_seconds'])
-            self.assertIsNotNone(result['multimodal_pbf_source_gap_seconds'])
-            self.assertIsNone(result['multimodal_global_upper_seconds'])
-            self.assertFalse(result['within_tolerance'])
-            self.assertFalse(checked)
-
-    async def test_pbf_pure_foot_witness_has_source_upper_not_global_upper(self):
-        import tempfile
-        from types import SimpleNamespace
-        from test_tiles import CoordinatorTests,record
-        from test_mode_switches import init_modes
-        from test_car_profile import raw
-        from test_local_snap_recovery import KEY,xy
-        p,q=xy(-100),xy(100)
-        # Disjoint road: the Taxi source cannot start or transfer to it.
-        osm=raw([p,q,xy(-100,300),xy(100,300)],
-                [((1,2),{'highway':'footway'}),((3,4),{'maxspeed':'36'})])
-        with tempfile.TemporaryDirectory() as td:
-            c,_=CoordinatorTests().make(td,limit=1000)
-            init_modes(c,2);c.trackers=['person.taxi','person.walk']
-            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
-                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
-            c.gps_accuracy=[5.,5.]
-            c.set_travel_mode(0,'taxi')
-            record_pbf=dict(record(KEY,osm['elements']),source='pbf',pbf_version='fixture')
-            c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=lambda *a,**kw:(150.,'segment_span'))
-            c._pbf_version='fixture';c._pbf_ready=True;c._pbf_source_available=True
-            await c.activate({KEY:record_pbf})
-            result,checked=await c.run_solver([p,q])
-            self.assertTrue(result['multimodal_pbf_source_root_edges_covered'])
-            self.assertTrue(result['multimodal_pbf_source_recovery_stable'])
-            self.assertEqual(result['multimodal_pbf_source_witness_reason'],'normal_walking_witness')
-            self.assertEqual(result['multimodal_pbf_source_upper_seconds'],result['travel_seconds'])
-            self.assertLessEqual(result['multimodal_pbf_source_lower_seconds'],result['travel_seconds'])
-            self.assertIsNotNone(result['multimodal_pbf_source_gap_seconds'])
-            self.assertIsNone(result['multimodal_global_upper_seconds'])
-            self.assertIsNone(result['multimodal_global_gap_seconds'])
-            self.assertFalse(checked)
-            self.assertFalse(result['within_tolerance'])
+        results=[]
+        for source in ('overpass','pbf'):
+            with tempfile.TemporaryDirectory() as td:
+                c,_=CoordinatorTests().make(td,limit=1000)
+                init_modes(c,2);c.trackers=['person.taxi','person.car']
+                c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                                  max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+                c.gps_accuracy=[5.,5.]
+                c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+                r=record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])
+                if source=='pbf':
+                    r=dict(r,source='pbf',pbf_version='fixture')
+                    def forbidden(*args,**kw):
+                        raise AssertionError('routing must not access a PBF proof index')
+                    c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=forbidden,
+                        public_network_limit=forbidden,public_main_members=forbidden)
+                    c._pbf_version='fixture';c._pbf_ready=True;c._pbf_source_available=True
+                await c.activate({KEY:r})
+                result,checked=await c.run_solver([p,q])
+                self.assertIsNotNone(result)
+                self.assertFalse(any(k.startswith('multimodal_pbf_source') for k in result))
+                results.append((checked,{k:result.get(k) for k in (
+                    'travel_seconds','latitude','longitude','individual_seconds','snap_m',
+                    'snap_domain_m','multimodal_reference_modes','lower_bound_seconds',
+                    'upper_bound_seconds','optimality_gap_seconds','within_tolerance',
+                    'multimodal_loaded_continuous_lower_seconds','multimodal_loaded_continuous_within_tolerance')}))
+        self.assertEqual(*results)
 
     async def test_coordinator_joint_recovery_selects_wider_car_reference(self):
         import tempfile

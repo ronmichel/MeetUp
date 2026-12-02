@@ -328,7 +328,6 @@ def publication_data(data):
                 out['lower_bound_seconds']=None
             out['multimodal_upper_scope']='unverified'
             out['multimodal_gap_scope']='unavailable'
-            out['multimodal_pbf_source_witness_reason']='published_witness_invalidated'
             out['multimodal_global_proof_reason']='published_witness_invalidated'
             if out.get('status') in ('optimal_model','within_tolerance'):
                 out['status']='estimate';out['model_status']='estimate';out['estimate']=True

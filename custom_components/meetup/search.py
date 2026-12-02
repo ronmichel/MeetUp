@@ -210,7 +210,7 @@ def result_snap_needed(candidate, result):
     if candidate.key in result.get('gps_snap_frontier_keys',()): return True
     # The published snap_domain_m belongs to the actual route. A joint
     # search must also keep tiles needed by alternative recovery domains.
-    offsets=result.get('multimodal_search_snap_domain_m',result.get('snap_domain_m',result.get('snap_m')))
+    offsets=result.get('multimodal_search_snap_domain_m',result.get('gps_search_snap_domain_m',result.get('snap_domain_m',result.get('snap_m'))))
     return offsets is not None and any(d<=o+SAFETY_M for d,o in zip(candidate.clearance_m,offsets))
 
 

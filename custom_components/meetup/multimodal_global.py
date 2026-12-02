@@ -23,7 +23,6 @@ class JointPlan:
     cache_hits: int
     continuous_bounds: object = None
     static_refinement: object = None
-    snapshot_bounds: object = None
 
     @property
     def native(self):

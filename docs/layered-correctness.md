@@ -506,271 +506,50 @@ verified witness and bound consistency, not physical OSM routing.
 The additional real stopping-domain test and Coordinator fast-path
 assertions require repository CI.
 
-### AP13.3c: padded geographic proof for one immutable source snapshot
+### Source-independent routing architecture (AP13.3c / AP13.4 correction)
 
-The earlier known-source-incidence bound does not cover an unseen OSM
-way which overhangs loaded cells with both endpoints outside. A local
-PBF tile uses a latitude/longitude chord intersection test; the routing
-metric uses spherical minor arcs. A polygon sidecar and successful
-tile extraction alone are therefore insufficient.
+PBF is a tile extraction optimization only. It must not supply a
+different recovery policy, source-scoped proof, segment-length inventory
+or source-wide component index. The earlier experimental PBF-specific
+geographic, walking-witness and vehicle-component proofs were removed.
+No new index metadata, persistent component data, rebuild or migration.
 
-During the existing PBF indexing pass record the maximum of
-`abs(delta_lat)+abs(delta_lon)` over **consecutive** OSM node pairs of
-all selected ways. Half that angular span times Earth radius is an
-outward bound H on half the spherical segment length (travel along a
-meridian and parallel is at least the shortest geodesic). Preserve
-ordered references including duplicates. A single optional metadata
-row adds no per-edge disk storage. Existing schema-3 indices remain
-read-only and compatible; a time-bounded SQL maximum of outward-rounded
-whole-way R-tree extents provides a conservative, generally weaker
-fallback. Incomplete ways, changed source/index identity or interrupted
-work cannot produce a finite source geometry certificate. Cache by
-source version, index epoch and file identity.
+All routing and continuous lower bounds use the same loaded OSM graph
+and coverage, regardless of Overpass, PBF or a mixture. The generic
+AP13.4a publication fix remains: nominal ETA is not a verified upper,
+a loaded-graph witness is not an unconditional worldwide certificate,
+and stale witnesses revoke their bound pairs. The known-root geographic
+relaxation is conditional, not a proof of unknown overhanging ways.
 
-**Proof.** Every selected way with a node in a successfully extracted
-tile is present as a full way. Consequently an unseen source segment
-has both endpoints outside the loaded union. Every point on its
-spherical arc lies within H of at least one endpoint. If that point
-lies inside the loaded union, the arc to the endpoint crosses the
-exposed frontier, so the point is within H of the frontier. Otherwise
-a continuous route starting inside the union must have crossed the
-frontier already. First establish that all possible source/target snap
-balls lie within the union eroded by H (with spatial safety margin).
-This avoids applying a paid-prefix inequality to an uncharged GPS
-connector. Any actual route using an unseen segment must then visit an
-H-neighborhood of the exposed boundary. Enclose sides, including holes
-and disconnected components, by sample balls with radius H plus half
-sample spacing; evaluate the geometric via-position lower bound in
-each ball, using physical speed caps and the FULL free GPS radii.
-The minimum is the outside floor. If the work cap is reached, discard
-the partial minimum and retain the physical floor.
+Iterative component comparison operates exclusively on the loaded
+eligible public-road graph. Examine public projections by increasing
+distance, retain the nearest candidate in each weak component, and
+replace the incumbent only when that component's exact total road
+length is greater. On equal length, retain the nearer projection.
+A component without a candidate inside the configured comparison
+radius cannot displace a local candidate. Strict Car compares its
+full normal + recovery radius, but only admits the wider correction
+in the wider stage; native Taxi still freezes its normal free-GPS
+radius. The independent pure-Car reference uses exactly the Car
+comparison rule. Legacy Car traffic keeps the same comparison domain.
+Every new graph generation redoes the comparison. Competing open
+components across all examined joint references supply priority keys
+for ordinary OSM tile loading; never claim their growth is impossible
+merely because one current route is feasible. Existing map area/work
+limits remain. No proof assumes completeness outside loaded cells or
+claims a worldwide largest component. The physical and conditional
+loaded lower bounds remain separate; strict hypotheses are keyed by
+reference mode because native Taxi and Car have different comparison
+radii. No provider-specific data enters these decisions.
 
-Any route using only loaded roads is bounded by the independent
-all-radius loaded relaxation, NOT by the currently selected strict
-GPS roots. Existing raw ways/nodes/tags are immutable in this source;
-added turn restrictions can remove but cannot create a faster
-traversal of an unchanged way. Combining the disjunction gives
-`max(global_geometry, min(all_radius_loaded, padded_escape))` as a
-lower bound on every route in the source snapshot, including
-unexamined recovery configurations and continuous transfers. The
-padded-root condition is sufficient, not necessary. The certificate
-is intentionally conservative at polar, long-edge and sparse frontiers.
-
-**Scope and remaining limitation.** This does not certify roads
-omitted by the regional extract, other Overpass snapshots, future
-rematching, or that a currently feasible strict-GPS witness remains
-feasible when the full source's public main component is recomputed.
-The sidecar is not evidence that no long road from outside the extract
-passes through it. Publish the PBF-source lower/escape bounds and
-root-edge coverage as separate diagnostics only; never promote them to
-the global `within_tolerance` flag, substitute for the global floor,
-or prune the global map search on their basis. Overpass/mixed sources
-have no source-wide segment-length bound and retain the physical
-floor. No cache migration or forced index rebuild is required.
-
-The padded snap clearance and escape calculation share one bounded
-frontier scan. A partial scan may not report root-edge coverage; if
-the physical floor already dominates the escape estimate, the rest
-of the scan still checks root clearance. Local verification uses the
-exact snapshot module and the five new geometry tests with isolated
-graph/coverage interfaces, plus 21,000 independently constructed
-spherical via-route comparisons and 10,000 long-arc half-bound checks.
-The actual geometry-limit method was exercised against a real SQLite
-R-tree with 5,000 extents, including version/identity changes,
-incomplete rows, read-only legacy fallback and interrupted scans.
-The binary PBF and full Coordinator regressions require repository CI.
-
-### AP13.4a: publication of scope-matched bound pairs
-
-The display ETA is not a verified upper. In particular format_result
-and raster-green nominal ETA conversion must not replace a missing
-verified upper with the displayed travel time. A legacy numeric gap is
-the difference between the global physical floor and the loaded
-conditional upper only; expose its scope and leave it unknown without a
-verified upper. A true global pair has no upper until global recovery
-and source stability are proved. The old tile-clearance flag is
-insufficient. Never promote a small local or source gap to the global
-optimal-model status. Keep the loaded continuous and PBF-source pairs
-separate. Bound inconsistencies invalidate the pair rather than
-silently certifying zero error. Outward rounding applies to all scopes.
-Invalidate witness certificates when a result becomes hidden, stale
-in traffic, superseded or conflicting.
-
-A first sufficient stability proof covers a verified pure-foot witness
-from a feasible stage-one all-Walking reference, on the immutable PBF
-source only. Padded root coverage includes the full attachment and
-obstacle domains; immutable way nodes and tags preserve known walking
-directions. The normal nearest projection must be unique (except exact
-equivalent positive junction roots), and fixed targets must retain an
-original walking attachment. Barrier-root identities, ambiguous
-projections, any driven segment, and stage-two/five recovery are not
-certified. Strict vehicle main-network selection remains unproved.
-This does not redefine Taxi recovery, certify worldwide OSM, or use
-the source-only certificate to terminate global expansion.
-
-The legacy compatibility gap is nullable and explicitly marked as a
-cross-scope diagnostic, not global error. Publication revalidates the
-witness flag even after ETA conversion; missing verified upper stays
-unknown. Proof fields are included in status sensor and diagnostics.
-
-A pure-foot selected path can prove its stable PBF upper through a
-separate all-Walking normal reference even when the native Taxi branch
-won an equal-time tie. Compare the actual selected attachments and
-walking speeds against that reference; do not change the route's
-reported winning branch. The PBF upper is still source-scoped.
-
-Local verification of the exact proof module (Git blob matched):
-20,000 rational-oracle comparisons of independent bound pairs and
-legacy publication flags, 17 isolated walking-witness cases (mocked
-graph and projection interfaces), and 20 comparisons of the exact
-extracted ETA/publication functions (legacy visibility/classification
-helpers stubbed). The full new proof regression suite and the positive
-and negative real-profile Coordinator cases must still run in CI.
-The existing unpadded frontier ranking/filtering path and strict
-vehicle main-component stability are separate follow-up work;
-the source-scoped certificate does not authorize global map pruning.
-
-### AP13.4b1: sufficient source-wide vehicle main-network stability
-
-Strict Car GPS selection is still the nearest public projection in the
-largest weak public-road component; never substitute a faster road or
-a private driveway. Padded root coverage does not establish that the
-component remains the largest. During the existing PBF spatial-index
-pass, record an optional source inventory: number of potential public
-segments (consecutive occurrences, including parallel ways), sum of
-their lengths rounded upward independently to integer millimetres,
-and the count of restrictions with a via node but no recognised way
-role. Use the same car eligibility and direction filters and distance
-metric as driving_profile. Ignoring blocked nodes and unsupported
-restrictions makes the inventory a superset, not an underestimate.
-One metadata row, no extra PBF pass, no schema migration. Legacy indices
-permit only a small read-only, time/way/reference-bounded scan;
-regional legacy indices otherwise return unavailable. Source version,
-index epoch and file identity guard the cached inventory.
-
-Every way-linked restriction affecting a loaded way is already loaded
-via the PBF parent index. A malformed via-only relation may exclude
-roads by node without having a parent link; refuse vehicle proof if
-any such relation exists in the source. With that premise, the known
-public component mass cannot shrink. Certify the main component if:
-(a) the loaded eligible edge count equals the source superset count
-and the largest component has strictly more length than every other,
-or (b) twice the exact loaded main mass is strictly greater than the
-source-wide upper mass. Use the profile's exact binary integer lengths
-and integer millimetres, not rounded floating-point component sums.
-Reject inconsistent inventory. Equal-length component ties are not
-stable under reordering. In (b), even if all other components join, the
-known main remains largest, but a previously outside, closer road
-might join it. Therefore require the selected root to be the unique
-nearest public candidate independent of component in that case; in
-(a), only the unchanged main is relevant. Reject ambiguous near ties.
-
-The selected verified static moving witness must embed a feasible
-stage-one Car/Walking reference with identical roots and model
-parameters, including a stable Walking projection for each pedestrian.
-The original reference remains feasible when the source expands; the
-lifted Taxi witness may retain its real driving and walking transfers.
-Check actual selected roots, not merely the fastest branch's label.
-No extra routing calls or traffic requests. Never certify fixed-zone
-recovery or traffic rematching here. This only certifies a PBF-source
-upper bound, not worldwide OSM. A strict majority is sufficient but
-often unavailable in a small loaded part of a regional extract. A
-compact exact global component index, fixed-zone recovery and
-geographic pruning remain follow-up work; no forced index rebuild.
-
-The optional inventory carries its own policy version; changes to road
-eligibility or distance semantics must bump it. A mismatched policy
-cannot authorize a certificate. Incomplete extracts and legacy scans
-exceeding their bounded work return unavailable, without altering the
-original index. Added regressions cover exact component ties, closer
-roads that may join the main component, duplicate/reversed segments,
-malformed restrictions, source changes and the actual Coordinator
-positive and negative source-upper publication cases.
-
-Local verification of the two new byte-identical Git modules:
-12,000 independent rational-weight additive graph comparisons (6,258
-accepted main certificates, 5,763 accepted root projections checked
-against the full graph), 1,000 spherical inventory comparisons with
-exact rational summation, 8 targeted component/restriction cases and
-7 selected-reference contract cases. The projection lists and profile
-interfaces in these simulations are synthetic, not OSM solver runs.
-The actual extracted provider method was checked against real SQLite
-tables with isolated lifecycle/row-decoding interfaces, including
-read-only legacy operation, cache/identity and policy changes,
-incomplete data, cancellation and all three legacy budgets. Full
-binary PBF/real-profile and Coordinator tests require repository CI.
-Indexing now calculates spherical lengths for eligible public segments;
-regional build-time impact has not yet been benchmarked.
-
-### AP13.4b2a: exact source main-component membership
-
-The inventory majority test is often too weak for a regional PBF.
-New PBF indices optionally compute exact weak public components from
-the indexed ways and nodes. Share the driving restriction classifier
-so unsupported via-way exclusions agree with the local profile.
-Reject unparented via-only restrictions, incomplete data and ambiguous
-largest-component ties. Ignore turn direction only for connectivity
-as the existing GPS policy does; still apply car access, direction
-availability, public-road eligibility and node barriers. Count each
-eligible segment occurrence, with exactly the same spherical length.
-The source component does not replace the local routing graph.
-
-Use a 24-byte disk-backed union-find record per retained node:
-signed parent/size plus a 128-bit exact sum in units of 2^-70 metres.
-Eligible positive lengths are greater than 1e-5 metres, so binary64
-lengths have exact representation at this scale. Union by size,
-path halving, and a bounded final root scan determine the unique
-largest mass. Temporary SQL tables map sparse OSM IDs to dense slots,
-and collect excluded ways. Only compressed 4096-ID membership buckets
-of the unique main component are persisted. Metadata is written last.
-No Python regional graph or persistent per-edge index. Initial
-optional limits: 20 million slots, 40 million segments, 600 seconds
-and a free-disk guard. Allocate backing storage before mmap; an
-unavailable/tied/over-budget proof does not change ordinary routing.
-Existing schema-3 indices need no migration or forced rebuild;
-without optional metadata, use the previous conservative inventory
-proof until the next regular index build.
-
-During verification, query only the OSM endpoints of all public
-candidates within the reference GPS radii (bounded to 8192 nodes).
-The exact source main can differ from the loaded main; the selected
-root must belong to it and remain the unique nearest candidate in
-that source main. A valid negative membership result is NOT an
-unavailable index and cannot fall back to a contradicting majority
-certificate. Source version, index identity and policy versions guard
-the result. This proves normal static moving reference roots within
-the immutable PBF, not fixed-zone fallback, live traffic rematching,
-or worldwide OSM. No new routing or traffic requests.
-
-The work tables are dropped even after a segment/time cancellation
-or early return; explicitly close the active cursor before cleanup.
-A valid empty membership query must not fall back to another proof.
-A source-index version without the optional tables remains readable
-and is not migrated. Disk and time guards are engineering limits,
-not measured regional latency guarantees; actual SQLite I/O failure
-during index construction follows the existing base-index failure
-handling.
-
-The completed ordinary index is committed before the optional
-component phase. The latter uses a separate rollback-journaled
-transaction so SQLITE_FULL/NOMEM rolls back partial membership but
-retains the core tile/inventory data; other unexpected SQLite errors
-still use the existing index failure handling. Cancellation still
-prevents publication of the new base snapshot. The published file is
-atomically replaced only after all required validation.
-
-Local verification of the exact two new/changed Git modules:
-12,000 independent rational DFS component comparisons (including
-reverse edge order and near ties); 300 real SQLite/mmap source
-comparisons with independently computed component membership, of
-which 283 have a unique nonempty main; all three work budget exits
-and nine cancellation checkpoints; 6,000 synthetic exact-source
-projection comparisons, with 4,867 accepted roots and 808 wrong
-local roots rejected. The prior 12,000 additive inventory comparisons
-were also rerun. The isolated SQL tests used JSON ref/tag encoding and
-graph-policy interfaces rather than the binary PBF reader. A linear
-synthetic 100,000-node case took about 0.72 s on the local test host
-and stored 1,261 compressed payload bytes in 74 buckets, not including
-SQLite page overhead. This is not a Bavaria, sparse-real-ID, or HA
-hardware benchmark. The full binary PBF, shared classifier, Coordinator
-and rollback regression tests still need repository CI.
+Existing strict-Car GPS sensitivity receives the same full comparison
+radius for perturbations (the target and other participants retain
+their actual domains). Local validation of the byte-matched selector:
+12,000 independent randomized lexicographic-oracle comparisons,
+including 5,400 farther active winners and 2,832 cases requiring the
+wider stage. The synthetic projection lists and component masses test
+the selection policy, not physical graph extraction or actual routing.
+New real-profile tests cover repeated graph growth, private roads,
+tie handling, normal versus wider roots, Car/Taxi reference dominance,
+and equal outputs for identical loaded OSM data from PBF and Overpass.
+Full repository CI remains necessary before further changes.

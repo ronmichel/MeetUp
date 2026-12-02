@@ -28,7 +28,6 @@ class ContinuousBounds:
     settled: int
     graph_reason: str
     outside_reason: str
-    full_radius_loaded_seconds: float = 0.
 
 
 def _air(points,caps,free):
@@ -70,7 +69,10 @@ def _hypotheses(plan):
         domain=b.reference.domain
         if domain is None:continue
         for h in domain.strict_hypotheses:
-            key=h.source_index,h.radius
+            # Car compares its wider configured GPS domain while native
+            # Taxi freezes the normal domain. Their normal-radius results
+            # need not agree even on the same immutable graph.
+            key=h.source_index,b.reference_modes[h.source_index],h.radius
             previous=rows.get(key)
             if previous is not None and previous.projections!=h.projections:
                 # The same immutable profile/radius should be deterministic.
@@ -92,11 +94,11 @@ def _loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
     for row in plan.configurations:
         free=[]
         for i,m in enumerate(row):
-            h=roots.get((i,normal[i]))
+            h=roots.get((i,m,normal[i]))
             if m=='walking':r=0.
             elif m=='taxi':r=_actual_free(h,normal[i])
             elif h is not None and h.projections:r=_actual_free(h,normal[i])
-            else:r=_actual_free(roots.get((i,car_expanded[i])),car_expanded[i])
+            else:r=_actual_free(roots.get((i,m,car_expanded[i])),car_expanded[i])
             free.append(r)
         if target is not None:free.append(0.)
         bounds.append(_air(full_points,full_caps,tuple(free)))
@@ -243,4 +245,4 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
                                   clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel)
     return ContinuousBounds(global_floor,max(global_floor,actual_air,graph),graph,
                             max(global_floor,min(full_loaded,outside)),outside,road_cap,
-                            settled,reason,outside_reason,full_loaded)
+                            settled,reason,outside_reason)

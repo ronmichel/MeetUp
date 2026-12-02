@@ -75,8 +75,9 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
             open_nodes=(),cancel=None,_solve_problem=None):
     """Normal -> local alternatives -> expanded GPS/target domain.
 
-    Recovery is conditional on the loaded map. A previously valid strict
-    Car snap is immutable across wider attempts. An open walking component
+    Recovery is conditional on the loaded map. A normal strict Car snap
+    is retained only after comparison with the full configured Car radius.
+    A farther longer network is admitted by the wider stage. An open walking component
     stays pending until map expansion, rather than silently selecting a
     more distant road. Taxi walking network search itself has no range cap.
     """
@@ -89,7 +90,8 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     for i,m in enumerate(modes):
         check_cancelled(cancel)
         if m in ('car','taxi'):
-            found,competing=strict_gps_choices(profiles['car'],points[i],normal[i])
+            found,competing=strict_gps_choices(profiles['car'],points[i],normal[i],
+                comparison_radius=expanded[i] if m=='car' else normal[i])
             # Taxi may expand its *physical* access-walking radius.
             # That must never create a new uncharged GPS hypothesis.
             h=StrictGPSHypothesis(i,points[i],normal[i],tuple(found),frozenset(competing))

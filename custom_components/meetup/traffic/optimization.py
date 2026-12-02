@@ -141,7 +141,8 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                         else:
                             if i in (args.get('strict_start_overrides') or {}):
                                 options=[args['strict_start_overrides'][i]]
-                            else: options,_=strict_gps_choices(profile,args['points'][slot],radii[slot])
+                            else: options,_=strict_gps_choices(profile,args['points'][slot],radii[slot],
+                                comparison_radius=(args.get('strict_comparison_radii') or radii)[slot])
                         if not target and not mixed and anchor is not None and args.get('optimize_zone_target') and args.get('zone_walking_graph') is not None:
                             # Keep the actual strict GPS root for zero-drive
                             # egress. Positive traversals still need known arcs
@@ -202,7 +203,8 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             if optimized:
                 if not target and not (args.get('car_start_walk') or (True,)*len(args['points']))[i]:
                     if i in (args.get('strict_start_overrides') or {}):snap_options[i,target]=[args['strict_start_overrides'][i]]
-                    else:snap_options[i,target],_=strict_gps_choices(profile,p,radius)
+                    else:snap_options[i,target],_=strict_gps_choices(profile,p,radius,
+                        comparison_radius=(args.get('strict_comparison_radii') or (radius,)*len(args['points']))[i])
                     continue
                 # An optimistic superset of the same modeled attachment domain.
                 # Preserve closure boundaries even when reopening the road.

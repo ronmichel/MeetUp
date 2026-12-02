@@ -9,7 +9,7 @@ feasible route with finite pessimistic costs, not merely a low estimated ETA.
 from math import inf, isfinite
 import logging,time
 
-from ..logutil import DetailLogger, run_debug, debug_enabled
+from ..logutil import DetailLogger
 _LOG=DetailLogger(__name__)
 from .matching import Observation
 from ..driving import choices, solve_profiles, position_allowed, open_at, car_attachment_choices, strict_gps_choices, target_attachment_choices, blocks_departure_to_endpoint
@@ -105,7 +105,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     optimized=bool(args.get('optimize_car_snaps'))
     upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources,require_nearest=not optimized) else None
     if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
-        run_debug(_LOG,'TRAFFIC proof upper_s=0 lower_s=0 total_s=%.3f reused_nominal=True',time.monotonic()-proof_started)
+        _LOG.debug('TRAFFIC proof upper_s=0 lower_s=0 total_s=%.3f reused_nominal=True',time.monotonic()-proof_started)
         return upper,nominal,nominal_bounds,False
     allowed={k for k,o in obs.items() if known_arc(o)}
     snaps_ready=known_snaps(nominal,profile,obs,sources,require_nearest=not optimized)
@@ -167,7 +167,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 and upper.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                 and upper.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
                 and initial['travel_seconds']-1e-8<=upper['travel_seconds']<=initial['travel_seconds']+tolerance):
-            run_debug(_LOG,'TRAFFIC proof upper_s=%.3f lower_s=0 total_s=%.3f static_shortcut=True',upper_seconds,time.monotonic()-proof_started)
+            _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=0 total_s=%.3f static_shortcut=True',upper_seconds,time.monotonic()-proof_started)
             return upper,initial,initial_bounds,False
     # In the optimized fixed-radius model the attachment domain is already
     # exhaustive. Keep unambiguous, fully observed vector closures in the
@@ -256,5 +256,5 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
         factor=max(1.,max((rate/base_times[k] for k,v in lower_pieces.items() for _,_,rate in v),default=1.),
                    max((v/base_times[k] for k,v in lower_costs.items() if k not in lower_pieces),default=1.))
         low_bounds={**low_bounds,'rematch_static_scale':factor}
-    run_debug(_LOG,'TRAFFIC proof upper_s=%.3f lower_s=%.3f total_s=%.3f reused_nominal=False',upper_seconds,lower_seconds,time.monotonic()-proof_started)
+    _LOG.debug('TRAFFIC proof upper_s=%.3f lower_s=%.3f total_s=%.3f reused_nominal=False',upper_seconds,lower_seconds,time.monotonic()-proof_started)
     return upper,low,low_bounds,relaxed

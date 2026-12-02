@@ -1237,3 +1237,45 @@ class ReverseSensitivityIntegrationTests(unittest.TestCase):
                            ((b,d),(c,d)),frozenset(),work_limit=0)
         self.assertEqual(len(prepared),3)
         self.assertEqual(solved,{})
+
+
+class LayeredTrafficFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hybrid_primary_vector_failure_uses_raster_fallback(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        from tile_test.tile_grid import xyz
+        w=profile([(1,2,1000,True,True)]);c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c};source=Source('taxi',1.,(at(w,1),),traffic=True)
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),))
+        tile=xyz(w.graph.nodes[1]);calls=[]
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {tile}
+            def observations(self,vector,raster,**kw):
+                return ({(0,d):Observation(100.,100.,100.,'raster_green') for d in (True,False)} if raster else {},{}, {},0)
+            def cost_overlay(self,obs,pieces):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):
+                calls.append(kind)
+                return (None,'http_500') if kind=='vector' else (SimpleNamespace(size_bytes=1,expires=300.),'downloaded')
+        async def execute(fn,*a):return fn(*a)
+        r=await refine(Client(),{'traffic_strategy':'hybrid','optimization_tolerance':0.},
+                       Run.start(),Matcher(),execute,p,pp)
+        self.assertEqual(calls,['vector','raster'])
+        self.assertEqual(r.gap,0.)
+
+    def test_map_deferral_never_masks_a_strictly_better_open_frontier(self):
+        from tile_test.multimodal_runtime import defer_layered_map
+        args=dict(static_ready=True,full_snap_coverage=True,recovery_pending=False,recovered=False,
+                  reason='optimality_unproven',outside=100.,local_lower=200.,incumbent=400.,tolerance=10.)
+        self.assertFalse(defer_layered_map(**args))
+        self.assertTrue(defer_layered_map(**dict(args,outside=250.)))
+        self.assertFalse(defer_layered_map(**dict(args,local_lower=None,incumbent=None)))
+        self.assertTrue(defer_layered_map(**dict(args,local_lower=None,incumbent=None,outside=math.inf)))
+        self.assertFalse(defer_layered_map(**dict(args,recovery_pending=True,outside=500.)))

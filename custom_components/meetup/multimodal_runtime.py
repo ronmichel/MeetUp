@@ -171,6 +171,27 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
     return data
 
 
+def defer_layered_map(*,static_ready,full_snap_coverage,recovery_pending,recovered,
+                      reason,outside,local_lower,incumbent,tolerance):
+    """Prioritize unresolved local evidence without masking a cheaper frontier."""
+    if not full_snap_coverage or recovery_pending or reason=='osm_first':return False
+    if recovered:
+        # The conditional recovery domain cannot establish an exact global
+        # certificate merely by enlarging an already covered snap radius.
+        return True
+    if not static_ready:return False
+    if reason in ('no_api_key','auth_disabled','http_401','http_403','cache_only','ledger_error'):
+        return True
+    if incumbent is not None and outside>=incumbent-tolerance:return True
+    if local_lower is None:
+        # Even the optimistic model found no route: an open map frontier
+        # can matter, despite an excellent prior static route.
+        return not isfinite(outside)
+    if outside<local_lower-tolerance:return False
+    if incumbent is None:return True
+    return incumbent-local_lower>tolerance
+
+
 async def run_layered(c,profiles,index,coverage,points,candidates):
     start=time.monotonic();cancel=c.search_cancel_probe();check_cancelled(cancel)
     inp=inputs(c,points)
@@ -270,8 +291,13 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 elif traffic.nominal is not None and traffic.nominal.routes:
                     selected=traffic.nominal;overlay=traffic.overlay
                 else:
-                    c._traffic_meta=dict(traffic_status='unavailable',traffic_reason='traffic_no_route',traffic_verified=False,
-                                         traffic_map_deferred=bool(static_ready and full_snap_coverage and traffic.reason!='osm_first'))
+                    blocked=traffic.reason if traffic.reason in ('auth_disabled','http_401','http_403','ledger_error','cache_only','osm_first') else 'traffic_no_route'
+                    c._traffic_meta=dict(traffic_status='unavailable',traffic_reason=blocked,traffic_verified=False,
+                        traffic_map_deferred=defer_layered_map(static_ready=static_ready,full_snap_coverage=full_snap_coverage,
+                            recovery_pending=outcome.pending or bool(outcome.frontier),recovered=bool(outcome.recovered),
+                            reason=traffic.reason,outside=static_proof.outside_seconds,
+                            local_lower=traffic.optimistic.travel_seconds if traffic.optimistic.routes else None,
+                            incumbent=None,tolerance=tolerance))
                     c._traffic_expiry=min(traffic.used_expiries,default=None)
                     return None,False
                 c._traffic_expiry=min(traffic.used_expiries,default=None)
@@ -298,6 +324,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # frozen local traffic bound into a global rematching-safe bound.
     # Local proof and geographic sealing are still reported separately.
     global_lower=bound.lower_seconds
+    global_scope='conditional_static_transfer_model'
+    if not isfinite(global_lower) or global_lower>selected.travel_seconds+1e-7:
+        global_lower=min(selected.travel_seconds,geometric_lower_seconds(inp.points,inp.caps,data))
+        global_scope='geometric'
     lower=global_lower
     # Frozen traffic costs are a lower model only for this matched domain.
     # Outside alternatives still use the independently safe static frontier.
@@ -345,6 +375,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if inp.traffic:
         data.update(meta,multimodal_no_car_traffic=no_car_traffic,
                     traffic_joint_lower_seconds=lower,traffic_global_lower_seconds=global_lower,
+                    traffic_global_lower_scope=global_scope,
                     traffic_bound_scope='frozen_matched_model' if traffic is not None else 'static',
                     traffic_incumbent_seconds=selected.travel_seconds if verified else None,
                     traffic_joint_model_within_tolerance=within,
@@ -355,10 +386,13 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_outside_lower_seconds=bound.outside_seconds)
         if within:data['traffic_reason']='local_within_tolerance'
         elif traffic is not None and traffic.reason=='local_within_tolerance':data['traffic_reason']='optimality_unproven'
-        if (static_ready and full_snap_coverage and not within and data.get('traffic_reason')!='osm_first'
-                and (traffic is None or not verified or traffic.gap is None or traffic.gap>tolerance+1e-8)):
+        if not within and defer_layered_map(static_ready=static_ready,full_snap_coverage=full_snap_coverage,
+                recovery_pending=outcome.pending or bound.frontier_pending or bool(outcome.frontier),
+                recovered=bool(outcome.recovered),reason=data.get('traffic_reason'),outside=bound.outside_seconds,
+                local_lower=(traffic.optimistic.travel_seconds if traffic is not None and traffic.optimistic.routes
+                             else static.travel_seconds if no_car_traffic else None),
+                incumbent=selected.travel_seconds if verified else None,tolerance=tolerance):
             data['traffic_map_deferred']=True
-        if outcome.recovered and full_snap_coverage and data.get('traffic_reason')!='osm_first':data['traffic_map_deferred']=True
         c._traffic_meta.update({k:data[k] for k in ('traffic_reason','traffic_map_deferred') if k in data})
         c.detail('TAXI PROOF static_lower_s=%.3f local_lower_s=%s outside_s=%.3f joint_s=%.3f upper_s=%s gap_s=%.3f deferred=%s',
                  global_lower,data.get('traffic_local_lower_seconds'),bound.outside_seconds,lower,data.get('traffic_incumbent_seconds'),gap,data.get('traffic_map_deferred',False))

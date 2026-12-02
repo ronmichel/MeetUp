@@ -323,12 +323,15 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
             pending=[('raster',t) for t in sorted(wanted-set(raster),key=order)]
         else:
             missing=wanted-set(vector)-set(raster)
-            if strategy=='hybrid':
-                primary=missing&(run.hybrid_primary_tiles or frozenset())
-                if primary:missing=primary
+            primary_tiles=run.hybrid_primary_tiles or frozenset()
             for t in sorted(missing,key=order):
-                kind='vector' if strategy=='hybrid' and t in (run.hybrid_primary_tiles or ()) else 'raster'
-                pending.append((kind,t))
+                formats=('vector','raster') if strategy=='hybrid' and t in primary_tiles else ('raster','vector')
+                kind=next((k for k in formats if (k,t) not in run.attempted_tiles),None)
+                if kind is not None:pending.append((kind,t))
+            # A failed primary format may use the alternate. Exhausted
+            # primary tiles must not starve other relevant corridors.
+            primary=[item for item in pending if item[1] in primary_tiles]
+            if strategy=='hybrid' and primary:pending=primary
             if not pending:
                 mandatory=set();halo=set()
                 for j,d in keys:
@@ -382,7 +385,16 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
                    run.iterations,len(pending),fetched,sum(k=='vector' for k,_ in pending),
                    sum(k=='raster' for k,_ in pending),network_s,run.requests)
         if not fetched:
-            reason=terminal_reason or 'unobserved_or_ambiguous_path';break
+            if terminal_reason is not None:reason=terminal_reason;break
+            if run.remaining<=0. or run.requests>=run.max_requests or run.iterations>=run.max_iterations:
+                reason='refresh_limit';break
+            # A nonterminal format failure is not proof of missing road
+            # evidence. Try the other permitted format on the same tile.
+            if strategy in ('hybrid','raster_first') and any(
+                    ('raster' if k=='vector' else 'vector',t) not in run.attempted_tiles
+                    and t not in vector and t not in raster for k,t in pending):
+                continue
+            reason='unobserved_or_ambiguous_path';break
         # Always evaluate successful tiles even if another request failed.
     used=needed(static,problem.sources,matcher)
     expiries=tuple(v.expires for v in (*vector.values(),*raster.values())) if used else ()

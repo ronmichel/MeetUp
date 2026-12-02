@@ -62,3 +62,20 @@ domain. Its combination with the static geographic frontier is not a
 guarantee about future provider snapshots or arbitrary rematching.
 A missing feasible upper witness or exhausted work/network budget is
 not an optimality certificate.
+
+## Joint recovery reference interface (AP8)
+
+The experimental `iter_joint_recoveries` enumerates complete reference
+configurations (each Taxi can remain Taxi or be replaced by Walking or
+Car). For each configuration it runs the existing conditional recovery
+policy, including Car's separately configured GPS recovery radius. A
+feasible reference is lifted into a separate Taxi problem with the same
+charged walking or strict vehicle starts and mapped targets. A failed
+reference is retained as unresolved evidence, not silently discarded.
+The lift never unions roots across different conditional configurations.
+
+This interface is not yet wired into the production coordinator. Before
+doing so, the branch manager must maintain admissible bounds over all
+unresolved domains and refine them against one pinned traffic snapshot.
+A locally feasible reference is not by itself a proof of its geographic
+or traffic recovery conditions.

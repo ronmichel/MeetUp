@@ -85,19 +85,32 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     if len(normal)!=len(all_points) or len(expanded)!=len(normal) or any(
             not isfinite(a) or not isfinite(b) or a<0 or b<a for a,b in zip(normal,expanded)):
         raise ValueError('Invalid recovery radii')
-    strict={}
+    strict={};normal_strict={}
     for i,m in enumerate(modes):
         check_cancelled(cancel)
         if m in ('car','taxi'):
             found,competing=strict_gps_choices(profiles['car'],points[i],normal[i])
             # Taxi may expand its *physical* access-walking radius.
             # That must never create a new uncharged GPS hypothesis.
-            if found or m=='taxi':
-                strict[i]=StrictGPSHypothesis(i,points[i],normal[i],tuple(found),frozenset(competing))
+            h=StrictGPSHypothesis(i,points[i],normal[i],tuple(found),frozenset(competing))
+            normal_strict[i]=h
+            if found or m=='taxi':strict[i]=h
     expanded=tuple(normal[i] if i<len(modes) and modes[i]=='car' and i in strict else r
                    for i,r in enumerate(expanded))
     def attempt(radii,alternatives,stage):
-        domain=RecoveryDomain(tuple(radii),stage,frozenset(alternatives),tuple(strict.values()))
+        # Record the actual strict Car projection even when only a wider
+        # radius was able to establish it. Do not silently widen Taxi's
+        # frozen normal GPS hypothesis.
+        hypotheses=dict(strict)
+        for i,m in enumerate(modes):
+            if m!='car' or i in hypotheses:continue
+            h=normal_strict[i]
+            if radii[i]!=h.radius:
+                found,competing=strict_gps_choices(profiles['car'],points[i],radii[i])
+                h=StrictGPSHypothesis(i,points[i],radii[i],tuple(found),frozenset(competing))
+            hypotheses[i]=h
+        domain=RecoveryDomain(tuple(radii),stage,frozenset(alternatives),
+                              tuple(hypotheses[i] for i in sorted(hypotheses)))
         try:
             p=prepare_local_problem(profiles,points,modes,walking_mps,radii[:len(points)],
                                     traffic_sources=traffic_sources,target_point=target_point,

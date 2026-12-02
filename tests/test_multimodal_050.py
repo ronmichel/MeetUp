@@ -510,6 +510,38 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.domain.strict_hypotheses[0].radius,5.)
 
 
+    async def test_joint_recovery_includes_wider_car_when_native_taxi_is_feasible(self):
+        from tile_test.multimodal_joint_recovery import iter_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        branches=tuple(iter_joint_recoveries(graph,coverage,(p,),('taxi',),(1.,),
+                     (5.,5.),(5.,5.),car_expanded_radii=(150.,),target_point=coords[2]))
+        self.assertEqual([b.reference_modes for b in branches],[('taxi',),('walking',),('car',)])
+        native,walking,car=branches
+        self.assertTrue(native.feasible and walking.feasible and car.feasible)
+        self.assertEqual(native.reference.stage,1)
+        self.assertEqual(car.reference.stage,5)
+        self.assertEqual(car.reference.domain.strict_hypotheses[0].radius,150.)
+        self.assertFalse(native.lifted.problem.sources[0].car_starts)
+        self.assertTrue(car.lifted.problem.sources[0].car_starts)
+        self.assertEqual(car.lifted.problem.sources[0].car_starts[0].seconds,0.)
+        self.assertEqual(car.lifted.problem.sources[0].starts,())
+        self.assertAlmostEqual(car.lifted.result.travel_seconds,car.reference.result.travel_seconds)
+        self.assertLess(car.lifted.result.travel_seconds,native.lifted.result.travel_seconds)
+        self.assertEqual(car.lifted.problem.sources[0].mode,'taxi')
+
+    async def test_joint_reference_configurations_preserve_non_taxi_sources(self):
+        from tile_test.multimodal_joint_recovery import reference_configurations
+        modes=('taxi','walking','taxi','car')
+        rows=reference_configurations(modes)
+        self.assertEqual(rows[0],modes)
+        self.assertEqual(len(set(rows)),9)
+        self.assertTrue(all(r[1]=='walking' and r[3]=='car' for r in rows))
+        self.assertEqual(len(reference_configurations(('taxi',)*4)),81)
+
     async def test_recovery_does_not_replace_open_component_or_shift_coordinates(self):
         from tile_test.multimodal_recovery import recover
         from types import SimpleNamespace

@@ -297,3 +297,39 @@ searches and fixed targets) pass with isolated graph interfaces.
 Integration into the production recovery/traffic/geometry ledger and
 benchmarks on full profiles remain open. This relaxation is not an
 exhaustive generator or verifier of the residual path templates.
+
+### AP12.3: optional refinement of real LocalProblem witnesses
+
+`multimodal_refinement.refine_loaded_problem` connects the loaded-graph
+relaxation to the existing directed solver. First solve the ordinary
+finite problem in the supplied immutable overlay and stopping domain.
+Compute the independent graph and root-aware geometric lower bounds.
+Only if their gap is not already within tolerance, examine a bounded
+number of real shared-segment intervals or mapped zone parking domains.
+
+Order cells by conservative via-position geometry (the interval is
+enclosed by its midpoint and half arc length). Retain separate segment,
+interval, sample and graph-settlement budgets. Sample eligible radius
+boundaries, singleton targets and selected interval midpoints. A new
+parking attachment must pass the actual ZoneApproach radius and mapped
+egress cost check. A new shared transfer must use the identical
+physical segment. Group candidates in batches and rerun the existing
+SplitTopology / LocalProblem solver under the same overlay, arc and
+stop constraints. Preserve the best real witness and its matching
+problem. Rejected samples need not trigger another solver call.
+
+The result's lower bound remains the independent loaded-domain
+relaxation, never the travel time of the finite candidate solution.
+Unvisited, pruned and unresolved cells therefore cannot yield a
+spurious optimum. The exact cell engine is available where complete
+homogeneous path templates are supplied; the graph adapter does not
+yet extract every such template or replace its numerical proof.
+Consequently this is a bounded improvement method with a conservative
+gap, not a guarantee of closing the continuous-domain gap for every
+regional graph. Missing cached segment indices do not trigger a new
+graph-wide scan. The production Coordinator and its shared traffic
+refinement are not yet changed.
+
+Two isolated adapter mechanics tests passed locally. Two additional
+real-profile integration tests exercise mapped zone improvement and
+the moving Taxi baseline witness; these require the repository CI.

@@ -193,7 +193,7 @@ class LocalProblem:
             by_position={(a.edge,a.fraction):a for a in original}
             for j,f,d in choices:
                 if (j,f) not in by_position:
-                    by_position[j,f]=Attachment(j,f,d/source.walking_mps,Layer.DRIVE if source.mode=='taxi' else None)
+                    by_position[j,f]=Attachment(j,f,d/source.walking_mps,Layer.DRIVE if source.mode=='taxi' else None,True)
                     changed=True
             rows=tuple(by_position.values())
             if source.mode=='car':targets[i]=rows
@@ -261,7 +261,10 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
             if mode in ('car','taxi') and 'walking' in profiles:
                 from .zone_approach import get_approach
                 approach=get_approach(profiles['car'],profiles['walking'].graph,target_point,target_radius,zone_cache,cancel=cancel)
-                car_found=approach.choices(cancel=cancel)
+                gps_rows=car_starts if mode=='taxi' else starts
+                gps_cuts={}
+                for a in gps_rows:gps_cuts.setdefault(a.edge,set()).add(a.fraction)
+                car_found=approach.choices(extra_fractions=lambda j:gps_cuts.get(j,()),cancel=cancel)
             try:
                 if mode=='car':
                     found=car_found if approach is not None else car_attachment_choices(profile,target_point,target_radius,target=True)
@@ -270,9 +273,9 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
             except ValueError as exc:
                 if mode!='taxi' or not car_found:raise SnapError(len(points),str(exc)) from exc
             if mode=='taxi' and car_found:
-                sources[-1]=replace(sources[-1],car_targets=tuple(Attachment(j,f,d/v,Layer.DRIVE) for j,f,d in car_found))
+                sources[-1]=replace(sources[-1],car_targets=tuple(Attachment(j,f,d/v,Layer.DRIVE,True) for j,f,d in car_found))
             if not found and not (mode=='taxi' and car_found):raise SnapError(len(points),'No admissible target projection')
-            targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
+            targets.append(tuple(Attachment(j,f,d/v,None,mode=='car' and approach is not None) for j,f,d in found))
             approaches.append(approach)
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
                         tuple(competing),True,tuple(approaches))

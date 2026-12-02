@@ -30,6 +30,7 @@ class Attachment:
     fraction: float
     seconds: float = 0.
     layer: Layer | None = None
+    mapped_egress: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +161,7 @@ class _Search:
         self.start_profile=self.costs.profile(self.initial)
         self.end_profile=self.costs.profile(self.terminal[0])
         self.starts=tuple(source.starts)
+        self.original_starts=self.starts
         self.car_starts=tuple(source.car_starts) if source.mode=='taxi' else ()
         self.targets=None if targets is None else tuple(targets)
         self.car_targets=tuple(source.car_targets) if targets is not None and source.mode=='taxi' else ()
@@ -214,13 +216,15 @@ class _Search:
             e=p.graph.edges[start.edge]
             f=start.fraction
             if layer in self.terminal:self.direct[start.edge].append(start)
-            if layer==Layer.DRIVE and self.costs.source.mode=='taxi':
+            can_drive=layer!=Layer.DRIVE or self.costs.position_open(start.edge,f)
+            if layer==Layer.DRIVE and self.costs.source.mode=='taxi' and can_drive:
                 self.drive_direct[start.edge].append(start)
             if f in (0.,1.):
                 node=e.u if f==0. else e.v
                 entry=getattr(p,'entry_states',None)
                 states=entry(start.edge,f) if layer==Layer.DRIVE and entry is not None else (p.state(node),)
-                for st in states:self.offer(heap,i,(layer,*st),start.seconds,None,None,start)
+                if can_drive:
+                    for st in states:self.offer(heap,i,(layer,*st),start.seconds,None,None,start)
                 if layer==Layer.DRIVE and self.costs.source.mode=='taxi':
                     # Existing vehicle position may be closed to new traffic.
                     # A zero-drive walking continuation needs only a real
@@ -230,7 +234,7 @@ class _Search:
                             and (p.target_edges is None or start.edge in p.target_edges)):
                         step=Transfer(Layer.DRIVE,Layer.WALK_EGRESS,node,start.edge,f,0.)
                         self.offer(heap,i,(Layer.WALK_EGRESS,*walk.state(node)),start.seconds,None,step,start)
-            else:
+            elif can_drive:
                 for a in p.by_edge[start.edge]:
                     end=1. if a.forward else 0.
                     t=start.seconds+self.costs.partial(layer,a,f,end)
@@ -261,8 +265,12 @@ class _Search:
         profile=self.costs.profile(Layer.DRIVE if driving else Layer.WALK_ACCESS)
         e=profile.graph.edges[target.edge]
         f=target.fraction
-        if driving and not self.costs.stop(target.edge,f):
-            return
+        # Existing vehicle position is not a new parking manoeuvre.
+        # Only a mapped, explicit pedestrian egress at the exact original
+        # projection may bypass new-stop/traffic eligibility.
+        immediate=bool(driving and target.mapped_egress and start is not None
+                       and start.edge==target.edge and start.fraction==f)
+        if driving and not immediate and not self.costs.stop(target.edge,f):return
         if state is not None:
             layer,node,*_=state
             if (layer==Layer.DRIVE)!=driving:return
@@ -277,6 +285,7 @@ class _Search:
         else:
             layer=Layer.DRIVE if start.layer==Layer.DRIVE else self.initial
             if (layer==Layer.DRIVE)!=driving or start.edge!=target.edge:return
+            if driving and not immediate and not self.costs.position_open(start.edge,start.fraction):return
             t=start.seconds
             if start.fraction==f:
                 self._finish(t+target.seconds,None,None,start,target)
@@ -470,7 +479,8 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
             for target in s.targets+s.car_targets:
                 layer=Layer.DRIVE if target.layer==Layer.DRIVE or s.initial==Layer.DRIVE else Layer.WALK_ACCESS
                 by_edge[layer,target.edge].append(target)
-            for n,start in enumerate(s.starts+s.car_starts):
+            roots=s.original_starts if s.initial==Layer.DRIVE else s.starts+s.car_starts
+            for n,start in enumerate(roots):
                 if n&255==0:check_cancelled(cancel)
                 layer=Layer.DRIVE if start.layer==Layer.DRIVE else s.initial
                 for target in by_edge[layer,start.edge]:s.consider_target(target,start=start)

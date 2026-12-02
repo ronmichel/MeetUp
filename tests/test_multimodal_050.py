@@ -1083,7 +1083,7 @@ class TrafficZoneTargetDomainTests(unittest.TestCase):
         state={}
         static,lower,nominal,upper,*_=evaluate(p,pp,Matcher(),{}, {},state=state,tolerance=0.)
         extended=state['problem']
-        self.assertIn(Attachment(0,.6,400.,Layer.DRIVE),extended.sources[0].car_targets)
+        self.assertIn(Attachment(0,.6,400.,Layer.DRIVE,True),extended.sources[0].car_targets)
         self.assertEqual(len(p.sources[0].car_targets),1)
         self.assertLessEqual(lower.travel_seconds,upper.travel_seconds+1e-8)
         self.assertLess(upper.travel_seconds,1000.)
@@ -1127,3 +1127,36 @@ class RideAdapterTests(unittest.TestCase):
         self.assertFalse(ride.stop(0,.5))
         self.assertTrue(ride.stop(0,.8))
         self.assertEqual(ride.partial(a,.2,.2),0.)
+
+
+class MappedImmediateEgressTests(unittest.TestCase):
+    def test_closed_car_projection_permits_only_mapped_immediate_egress(self):
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf})
+        target=(48.,11.0015)
+        for mode in ('car','taxi'):
+            if mode=='car':
+                source=Source('car',1.,(Attachment(0,.5),),traffic=True)
+                def solve(egress):
+                    return solve_local(pp,(source,),target_point=target,target_attachments=((Attachment(0,.5,20.,None,egress),),),overlay=overlay)
+            else:
+                def solve(egress):
+                    source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,.5,0.,Layer.DRIVE),),
+                                  car_targets=(Attachment(0,.5,20.,Layer.DRIVE,egress),))
+                    return solve_local(pp,(source,),target_point=target,target_attachments=((),),overlay=overlay)
+            result=solve(True)
+            self.assertAlmostEqual(result.travel_seconds,20.)
+            self.assertFalse(any(isinstance(v,Segment) and v.layer==Layer.DRIVE for v in result.routes[0].steps))
+            self.assertFalse(solve(False).routes)
+
+    def test_closed_taxi_start_cannot_seed_a_free_drive_on_adjacent_road(self):
+        w=profile([(1,2,1000,True,True),(2,3,1000,True,True)])
+        c=profile([(1,2,1000,True,True),(2,3,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,1.,0.,Layer.DRIVE),),
+                      car_targets=(Attachment(1,1.,0.,Layer.DRIVE),))
+        r=solve_local(pp,(source,),target_point=w.graph.nodes[3],target_attachments=((at(w,3),),),
+                      overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf}))
+        self.assertAlmostEqual(r.travel_seconds,1000.)

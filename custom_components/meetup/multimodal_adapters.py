@@ -366,7 +366,7 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     if not sealed or pending:
         return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed',tuple(sorted(frontier)))
     for source,approach in zip(sources,problem.target_approaches):
-        if approach is not None and not approach.complete(coverage,walk_horizon=min(upper_seconds,static.travel_seconds)*source.walking_mps,cancel=cancel):
+        if approach is not None and not approach.complete(coverage,walk_horizon=(upper_seconds if isfinite(upper_seconds) else static.travel_seconds)*source.walking_mps,cancel=cancel):
             return GeographicProof(min(upper_seconds,air),0.,False,False,'zone_walking_domain_incomplete')
     safety=SAFETY_M/min(speed_caps)
     if problem.target_point is None:

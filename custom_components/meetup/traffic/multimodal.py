@@ -4,15 +4,21 @@ All models use the same explicit GPS attachments and finite transfer domain.
 The global lower model remains static so that rematching after a map
 expansion cannot invalidate a previously optimistic traffic assumption.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,field
+from collections import defaultdict,Counter
+import time
+from ..logutil import DetailLogger
+from .lazy import prefetch_witness
 from functools import partial
 from math import inf,isfinite
 from ..cancellation import check_cancelled
 from ..driving import CostOverlay
-from ..multimodal import Layer,Segment,Transfer
+from ..multimodal import Layer,Segment,Transfer,LocalResult
 from ..multimodal_split import SplitTopology,candidate_transfers
 from ..tile_grid import xyz_bbox
 from .optimization import known_arc
+
+_LOG=DetailLogger(__name__)
 
 
 @dataclass(frozen=True,slots=True)
@@ -27,6 +33,12 @@ class TrafficResult:
     stops: dict
     reason: str
     used_expiries: tuple
+    observations: dict = field(default_factory=dict)
+    pieces: dict = field(default_factory=dict)
+    counts: dict = field(default_factory=dict)
+    features: int = 0
+    vector_tiles: frozenset = frozenset()
+    raster_tiles: frozenset = frozenset()
     # Lower and upper are local to the same frozen transfer model.
     @property
     def gap(self):
@@ -37,6 +49,7 @@ class TrafficResult:
 def needed(result,sources,matcher):
     """Only original driven edges and required board/alight/stop evidence."""
     tiles=set()
+    if result is None:return tiles
     for source,route in zip(sources,result.routes):
         if not source.traffic:continue
         edges=set()
@@ -78,7 +91,8 @@ def upper_model(profile,obs,pieces):
             if o.closed and key not in pieces:continue
         total=sum((r-l)*v for l,r,v in rows)
         if any(v<base*(1.-1e-10) for _,_,v in rows):continue
-        allowed.add(key);times[key]=total;rates[key]=rows
+        allowed.add(key)
+        if total!=base or any(v!=base for _,_,v in rows):times[key]=total;rates[key]=rows
         j,_=key
         if profile.target_edges is None or j in profile.target_edges:
             stops.setdefault(j,[]).extend((l,r) for l,r,v in rows if isfinite(v))
@@ -107,121 +121,267 @@ def lower_model(profile,obs,pieces):
         else:continue
         rows=tuple((l,r,max(base,v)) for l,r,v in rows)
         total=sum((r-l)*v for l,r,v in rows)
-        if total!=base:times[key]=total;rates[key]=rows
+        if total!=base or any(v!=base for _,_,v in rows):times[key]=total;rates[key]=rows
     return CostOverlay(profile,times,rates)
 
 
-def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,green=False,cancel=None):
-    """CPU-only complete iteration on one pinned provider snapshot."""
+def path_evidence(result,sources,profile):
+    """Actual directed traversals and legal attachment support, per source."""
+    if result is None:return ()
+    out=[]
+    for source,route in zip(sources,result.routes):
+        keys=set();segments=[]
+        if source.traffic:
+            for step in route.steps:
+                if isinstance(step,Segment) and step.layer==Layer.DRIVE and step.start!=step.end:
+                    keys.add((step.edge,step.forward));segments.append(step)
+            # Zero-drive taxi egress uses an existing GPS position, not
+            # a hypothetical traversal of a currently closed street.
+            if segments or source.mode=='car':
+                edges={step.car_edge for step in route.steps if isinstance(step,Transfer)}
+                if route.car_stop is not None:edges.add(route.car_stop[0])
+                if source.mode=='car' or route.start.layer==Layer.DRIVE:edges.add(route.start.edge)
+                for j in edges:keys.update((a.edge,a.forward) for a in profile.by_edge[j])
+        out.append((keys,segments))
+    return tuple(out)
+
+
+def path_metadata(result,problem,profiles,traffic,matcher):
+    rows=path_evidence(result,problem.sources,profiles['car'])
+    keys=set().union(*(row[0] for row in rows)) if rows else set()
+    obs=traffic.observations
+    states=dict(Counter(obs[k].state if k in obs else 'unknown' for k in keys))
+    used={t for j,_ in keys for t in matcher.edge_tiles(j)}
+    raster={t for j,f in keys if (o:=obs.get((j,f))) is not None and
+            (o.state.startswith('raster') or o.raster_halo) for t in matcher.edge_tiles(j)}
+    data=dict(traffic_path_states=states,traffic_match_counts=traffic.counts,
+              traffic_features=traffic.features,traffic_vector_tiles_used=len(used&traffic.vector_tiles),
+              traffic_raster_tiles_used=len(raster&traffic.raster_tiles),
+              traffic_vector_tiles_matched=len(traffic.vector_tiles),traffic_raster_tiles_matched=len(traffic.raster_tiles),
+              traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
+              traffic_partial_closure_arcs=sum(bool(o.closed) and sum(r-l for l,r in o.closed)<1.-1e-9 for o in obs.values()))
+    if result is traffic.upper and states.get('raster_green'):
+        times=list(result.individual_seconds)
+        for i,(_,segments) in enumerate(rows):
+            for step in segments:
+                key=step.edge,step.forward;o=obs.get(key)
+                if o is None or o.state!='raster_green':continue
+                l,r=sorted((step.start,step.end))
+                if o.raster_fill:
+                    base=profiles['car'].base_times[key]
+                    times[i]-=base*(1/.75-1)*sum(max(0.,min(r,b)-max(l,a)) for a,b in o.raster_fill)
+                else:times[i]-=(o.hi-o.lo)*(r-l)
+        data.update(traffic_raster_freeflow_model='osm_assumed_equal',
+                    traffic_green_nominal_individual_seconds=[max(0.,t) for t in times],
+                    traffic_green_upper_individual_seconds=list(result.individual_seconds))
+    return data
+
+
+def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green=False,
+             static_base=None,open_nodes=(),tolerance=10.,cancel=None):
+    """One frozen observation model; reuse topology/static results safely."""
     check_cancelled(cancel)
-    obs,pieces,_,_=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
+    if state is None:state={}
+    started=time.monotonic()
+    obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
+    state.update(obs=obs,pieces=pieces,counts=counts,features=features)
     costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
     nominal_overlay=CostOverlay(profiles['car'],costs,nominal_pieces)
     upper,allowed,stops=upper_model(profiles['car'],obs,pieces)
     lower=lower_model(profiles['car'],obs,pieces)
+    matched_s=time.monotonic()-started
     candidates=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
                                   overlays=(nominal_overlay,lower,upper),stop_ranges=(stops,),cancel=cancel)
-    topology=SplitTopology(profiles,candidates,cancel=cancel)
+    if 'base_cuts' not in state:
+        state['base_cuts']=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,cancel=cancel)
+    topology_s=0.;static_s=0.;lower_s=0.;nominal_s=0.;upper_s=0.
+    if state.get('cuts')!=candidates or 'topology' not in state:
+        tick=time.monotonic();state['topology']=SplitTopology(profiles,candidates,cancel=cancel)
+        topology_s=time.monotonic()-tick
+        state['cuts']=candidates;state.pop('static',None);state.pop('models',None)
+    topology=state['topology']
     kwargs=dict(target_point=problem.target_point,target_attachments=problem.target_attachments,
-                geometric=getattr(problem,'geometric',False),cancel=cancel)
-    static=topology.solve(problem.sources,**kwargs)
+                geometric=getattr(problem,'geometric',False),open_nodes=open_nodes,cancel=cancel)
+    static=state.get('static')
+    if static is None:
+        tick=time.monotonic()
+        static=static_base if static_base is not None and candidates==state['base_cuts'] else topology.solve(problem.sources,**kwargs)
+        state['static']=static;static_s=time.monotonic()-tick
     if static.routes and all(not source.traffic or (source.mode!='car' and
             not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
             for source,route in zip(problem.sources,static.routes)):
         return static,static,static,static,nominal_overlay,upper,allowed,stops
-    optimistic=topology.solve(problem.sources,overlay=lower,**kwargs) if lower.times else static
-    nominal=(optimistic if nominal_overlay.times==lower.times and nominal_overlay.pieces==lower.pieces
-             else topology.solve(problem.sources,overlay=nominal_overlay,**kwargs)) if costs else static
-    verified=topology.solve(problem.sources,overlay=upper,allowed_arcs=allowed,stop_ranges=stops,**kwargs)
+    # Until any evidence is loaded, use the static witness to request data.
+    # Do not flood the entire walking network to find a pessimistic detour
+    # that merely avoids every unobserved driving arc.
+    if not obs:
+        return static,static,static,LocalResult(None,(),0,()),nominal_overlay,upper,allowed,stops
+    models=state.setdefault('models',{})
+    def solved(name,model,*,arcs=None,ranges=None):
+        old=models.get(name)
+        key=(model.times,model.pieces,arcs,ranges)
+        if old is not None and old[0]==key:return old[1]
+        r=topology.solve(problem.sources,overlay=model,allowed_arcs=arcs,stop_ranges=ranges,**kwargs)
+        models[name]=(key,r)
+        return r
+    tick=time.monotonic();verified=solved('upper',upper,arcs=allowed,ranges=stops);upper_s=time.monotonic()-tick
+    tick=time.monotonic()
+    shortcut=(verified.routes and static.routes and not raster and not any(o.closed for o in obs.values())
+              and static.travel_seconds-1e-7<=verified.travel_seconds<=static.travel_seconds+tolerance+1e-8)
+    optimistic=static if shortcut or not lower.times else solved('lower',lower)
+    lower_s=time.monotonic()-tick
+    tick=time.monotonic()
+    # Do not misrepresent the upper witness as a nominal optimum.
+    if nominal_overlay.times==lower.times and nominal_overlay.pieces==lower.pieces and not shortcut:
+        nominal=optimistic
+    elif not costs:nominal=static
+    elif verified.routes:nominal=None
+    else:nominal=solved('nominal',nominal_overlay)
+    nominal_s=time.monotonic()-tick
     if verified.routes and (not optimistic.routes or verified.travel_seconds+1e-7<optimistic.travel_seconds):
         raise ValueError('Inconsistent layered traffic bounds')
+    _LOG.debug('TAXI PERF matching_s=%.3f topology_s=%.3f static_s=%.3f lower_s=%.3f nominal_s=%.3f upper_s=%.3f static_shortcut=%s',
+               matched_s,topology_s,static_s,lower_s,nominal_s,upper_s,bool(shortcut))
+    _LOG.debug('TAXI LOCAL static_s=%.3f optimistic_s=%.3f nominal_s=%s upper_s=%.3f',
+               static.travel_seconds,optimistic.travel_seconds,None if nominal is None else nominal.travel_seconds,verified.travel_seconds)
     return static,optimistic,nominal,verified,nominal_overlay,upper,allowed,stops
 
 
 async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_only=False,
-                 allow_network=lambda:True,cancel=None):
-    """Bounded lazy loading, with no expiry replacement within a pinned run."""
+                 allow_network=lambda:True,cancel=None,static_base=None,open_nodes=(),
+                 before_fetch=None,previous_witness=()):
+    """Bounded path-directed loading. One iteration may fetch a whole corridor."""
     run.pin(client,settings)
     if run.remaining is None:run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
     strategy=settings.get('traffic_strategy','hybrid')
     if strategy not in ('hybrid','raster_first','vector','raster'):raise ValueError('Invalid traffic strategy')
     green=strategy in ('hybrid','raster_first')
-    memo={};reason='optimality_unproven'
+    memo={};state={};reason='optimality_unproven';terminal_reason=None
     tolerance=settings.get('optimization_tolerance',10.)
     graph=profiles['car'].graph
-    if graph.nodes:
-        south=min(p[0] for p in graph.nodes.values());north=max(p[0] for p in graph.nodes.values())
-        west=min(p[1] for p in graph.nodes.values());east=max(p[1] for p in graph.nodes.values())
-        # Include adjacent raster halo and buffered vector tiles.
+    box=await execute(lambda:graph.bbox)
+    if box is not None:
+        south,west,north,east=box
         margin=max(.001,360/(1<<matcher.zoom))
         def relevant(tile):
-            if tile[0]!=matcher.zoom:return False
+            if tile[0]!=matcher.zoom or not (0<=tile[1]<(1<<tile[0]) and 0<=tile[2]<(1<<tile[0])):return False
             s,w,n,e=xyz_bbox(*tile)
             return s<=north+margin and n>=south-margin and w<=east+margin and e>=west-margin
     else:
         def relevant(tile):return False
+    if not run.traffic_started and not cache_only and strategy!='raster' and previous_witness:
+        allowed_prefetch=before_fetch is None or await before_fetch(static_base)
+        if allowed_prefetch:
+            run.traffic_started=True
+            await prefetch_witness(client,settings,run,tuple(k for k in previous_witness if k[0]=='vector' and relevant(k[1])),allow_network)
     while True:
         check_cancelled(cancel)
         vector={t:v for (k,t),v in run.snapshot.items() if k=='vector' and strategy!='raster' and relevant(t)}
         raster={t:v for (k,t),v in run.snapshot.items() if k=='raster' and strategy!='vector' and relevant(t)}
         static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops=await execute(partial(
-            evaluate,problem,profiles,matcher,vector,raster,memo=memo,green=green,cancel=cancel))
+            evaluate,problem,profiles,matcher,vector,raster,memo=memo,state=state,green=green,
+            static_base=static_base,open_nodes=open_nodes,tolerance=tolerance,cancel=cancel))
         if upper.routes and optimistic.routes and upper.travel_seconds-optimistic.travel_seconds<=tolerance+1e-8:
             reason='local_within_tolerance';break
-        wanted=await execute(needed,optimistic,problem.sources,matcher)
-        wanted.update(await execute(needed,nominal,problem.sources,matcher))
-        wanted.update(await execute(needed,upper,problem.sources,matcher))
+        if terminal_reason is not None:reason=terminal_reason;break
+        obs=state['obs']
+        importance=defaultdict(float);width=defaultdict(float);keys=set();wanted=set()
+        for result in (optimistic,nominal,upper):
+            if result is None or not result.routes:continue
+            for i,(arc_keys,segments) in enumerate(path_evidence(result,problem.sources,profiles['car'])):
+                keys.update(arc_keys)
+                for j,d in arc_keys:
+                    for tile in matcher.edge_tiles(j):
+                        wanted.add(tile);importance[tile]=max(importance[tile],result.routes[i].seconds)
+                for seg in segments:
+                    o=obs.get((seg.edge,seg.forward))
+                    if o is not None and o.state=='raster_green':
+                        for tile in matcher.edge_tiles(seg.edge):width[tile]+=(o.hi-o.lo)*abs(seg.end-seg.start)
         if not wanted:reason='no_relevant_car_evidence';break
         if cache_only or not allow_network():reason='cache_only';break
         if client.disabled:reason='auth_disabled';break
         if run.requests>=run.max_requests or run.iterations>=run.max_iterations or run.remaining<=0.:
             reason='refresh_limit';break
-        formats=('vector',) if strategy=='vector' else ('raster',) if strategy=='raster' else (
-            ('raster','vector') if strategy=='raster_first' else ('vector','raster'))
-        # At most one new format per tile in each iteration. Refine the
-        # optimistic witness first, then the nominal and upper witnesses.
+        if strategy=='hybrid' and run.hybrid_primary_tiles is None:
+            critical=[i for i,s in enumerate(problem.sources) if s.traffic and static.routes and
+                      static.routes[i].seconds>=static.travel_seconds-tolerance]
+            run.hybrid_primary_tiles=frozenset(t for i,(ks,_) in enumerate(path_evidence(static,problem.sources,profiles['car']))
+                                              if i in critical for j,_ in ks for t in matcher.edge_tiles(j))
+        order=lambda t:(-importance[t],-width[t],t)
         pending=[]
-        for tile in sorted(wanted):
-            for kind in formats:
-                item=(kind,tile)
-                if item not in run.snapshot and item not in run.attempted_tiles:
-                    pending.append(item);break
-        if not pending:break
-        pending=pending[:min(3,run.max_requests-run.requests)]
-        run.iterations+=1
-        fetched=0;terminal=False
-        if hasattr(client,'fetch_batch') and len(pending)>1:
-            rows=await client.fetch_batch(pending,settings,remaining=run.remaining,allow_network=allow_network)
+        if strategy=='vector':
+            pending=[('vector',t) for t in sorted(wanted-set(vector),key=order)]
+        elif strategy=='raster':
+            pending=[('raster',t) for t in sorted(wanted-set(raster),key=order)]
         else:
-            rows=[]
-            for kind,tile in pending[:1]:
-                metrics={};started=client.clock()
-                entry,status=await client.fetch(kind,tile,settings,deadline=started+run.remaining,
-                                                metrics=metrics,allow_network=allow_network)
-                rows.append((kind,tile,entry,status,metrics.get('network_seconds',max(0.,client.clock()-started))))
-        for kind,tile,entry,status,spent in rows:
+            missing=wanted-set(vector)-set(raster)
+            if strategy=='hybrid':
+                primary=missing&(run.hybrid_primary_tiles or frozenset())
+                if primary:missing=primary
+            for t in sorted(missing,key=order):
+                kind='vector' if strategy=='hybrid' and t in (run.hybrid_primary_tiles or ()) else 'raster'
+                pending.append((kind,t))
+            if not pending:
+                mandatory=set();halo=set()
+                for j,d in keys:
+                    o=obs.get((j,d))
+                    if o is None or not known_arc(o):
+                        h=set(o.raster_halo) if o is not None else set()
+                        fresh_h={t for t in h if relevant(t) and t not in raster and ('raster',t) not in run.attempted_tiles}
+                        if h and fresh_h==h:halo.update(h)
+                        else:mandatory.update(matcher.edge_tiles(j)-set(vector))
+                pending=[('vector',t) for t in sorted(mandatory,key=order) if ('vector',t) not in run.attempted_tiles]
+                if not pending:pending=[('raster',t) for t in sorted(halo,key=order)]
+                if not pending:
+                    uncertain=sorted((t for t in wanted&set(raster)-set(vector) if ('vector',t) not in run.attempted_tiles),key=order)
+                    pending=[('vector',t) for t in uncertain[:1]]
+        pending=[item for item in pending if item not in run.snapshot and item not in run.attempted_tiles and relevant(item[1])]
+        if not pending:reason='optimality_unproven' if upper.routes else 'unobserved_or_ambiguous_path';break
+        if before_fetch is not None and not await before_fetch(optimistic if optimistic.routes else static):
+            reason='osm_first';break
+        run.traffic_started=True
+        pending=pending[:run.max_requests-run.requests]
+        run.iterations+=1
+        fetched=0;terminal=False;network_s=0.
+        def consume(kind,tile,entry,status,spent):
+            nonlocal fetched,terminal,terminal_reason,network_s
             key=(kind,tile);run.attempted_tiles.add(key)
-            run.remaining=max(0.,run.remaining-spent)
+            network_s+=spent;run.remaining=max(0.,run.remaining-spent)
             if status not in ('cache_hit','budget_exhausted','auth_disabled','backoff','time_limit','ledger_error','cache_only'):
                 run.requests+=1
             if entry is not None and key not in run.snapshot:
                 if sum(v.size_bytes for v in run.snapshot.values())+entry.size_bytes>run.max_snapshot_bytes:
-                    reason='refresh_limit';terminal=True;continue
+                    terminal_reason='refresh_limit';terminal=True;return
                 run.snapshot[key]=entry;fetched+=1
             if status in ('auth_disabled','http_401','http_403','ledger_error','time_limit','budget_exhausted','backoff'):
-                reason=status;terminal=True
-        if terminal or not fetched:
-            # Successful tiles from a partly failed batch must still be used.
-            if fetched:
-                cache_only=True
-                continue
-            if not terminal:reason='unobserved_or_ambiguous_path'
-            break
-    # Even a purely pedestrian upper route can depend on measured traffic:
-    # congestion may have made the previously faster car alternative slower.
-    # Only an optimal STATIC witness without traffic-dependent legs makes
-    # every observation irrelevant to the local objective.
+                terminal_reason=status;terminal=True
+        for offset in range(0,len(pending),3):
+            check_cancelled(cancel)
+            if run.remaining<=0. or run.requests>=run.max_requests or not allow_network():break
+            group=pending[offset:offset+min(3,run.max_requests-run.requests)]
+            if hasattr(client,'fetch_batch') and len(group)>1:
+                for row in await client.fetch_batch(group,settings,remaining=run.remaining,allow_network=allow_network):consume(*row)
+            else:
+                for kind,tile in group:
+                    if run.remaining<=0. or not allow_network() or run.requests>=run.max_requests:break
+                    metrics={};started=client.clock()
+                    entry,status=await client.fetch(kind,tile,settings,deadline=started+run.remaining,
+                                                    metrics=metrics,allow_network=allow_network)
+                    consume(kind,tile,entry,status,metrics.get('network_seconds',max(0.,client.clock()-started)))
+                    if terminal:break
+            if terminal or client.disabled:break
+        _LOG.debug('TAXI SCHEDULER iteration=%d authorized=%d fetched=%d vector=%d raster=%d network_s=%.3f total_requests=%d',
+                   run.iterations,len(pending),fetched,sum(k=='vector' for k,_ in pending),
+                   sum(k=='raster' for k,_ in pending),network_s,run.requests)
+        if not fetched:
+            reason=terminal_reason or 'unobserved_or_ambiguous_path';break
+        # Always evaluate successful tiles even if another request failed.
     used=needed(static,problem.sources,matcher)
     expiries=tuple(v.expires for v in (*vector.values(),*raster.values())) if used else ()
     run.used_expiries=expiries
-    return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries)
+    chosen=upper if upper.routes else nominal
+    used_tiles=needed(chosen,problem.sources,matcher)
+    run.witness_items=tuple(('vector',t) for t in sorted(set(vector),key=lambda t:(t not in used_tiles,t))
+                            if t in used_tiles or reason=='local_within_tolerance')
+    return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries,
+                         state['obs'],state['pieces'],state['counts'],state['features'],frozenset(vector),frozenset(raster))

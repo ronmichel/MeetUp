@@ -791,3 +791,63 @@ class TaxiDirectStartTests(unittest.TestCase):
         self.assertIsNotNone(p.target_approaches[0]);self.assertAlmostEqual(r.travel_seconds,230.,delta=.1)
         geo=route_features(pp,p.sources[0],r.routes[0],a,d,zone_approach=p.target_approaches[0])
         self.assertTrue(any(f['properties']['mode']=='foot' for f in geo))
+
+
+class TaxiTrafficSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hybrid_loads_entire_primary_vector_corridor_before_resolve(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        from tile_test.tile_grid import xyz
+        w=profile([(i,i+1,1000,True,True) for i in range(1,12)])
+        c=profile([(i,i+1,1000,True,True) for i in range(1,12)],car=True)
+        z,x,y=xyz(w.graph.nodes[1]);tiles=tuple((z,x+i%4,y+i//4) for i in range(11))
+        c.graph.__dict__['bbox']=(46.,9.,50.,13.)
+        pp={'walking':w,'car':c};source=Source('taxi',1.,(at(w,1),),traffic=True)
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[12],((at(w,12),),),(frozenset(),))
+        observations=[];calls=[]
+        class Matcher:
+            zoom=z
+            def edge_tiles(self,j):return {tiles[j]}
+            def observations(self,vector,raster,**kw):
+                observations.append((len(vector),len(raster)))
+                return ({(j,d):Observation(100.,100.,100.,'vector') for j,t in enumerate(tiles) if t in vector for d in (True,False)}, {},{},0)
+            def cost_overlay(self,obs,pieces):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):
+                calls.append((kind,tile));return SimpleNamespace(size_bytes=1,expires=300.),'downloaded'
+        async def execute(fn,*a):return fn(*a)
+        run=Run.start();nodes=((1,w.graph.nodes[1]),)
+        initial=p.solve(pp,open_nodes=nodes)
+        result=await refine(Client(),{'traffic_strategy':'hybrid','optimization_tolerance':0.},run,Matcher(),execute,p,pp,static_base=initial,open_nodes=nodes)
+        self.assertEqual(len(calls),11);self.assertTrue(all(k=='vector' for k,t in calls))
+        self.assertEqual(run.iterations,1);self.assertEqual(observations,[(0,0),(11,0)])
+        self.assertIs(result.static,initial);self.assertTrue(result.static.boundary)
+        self.assertEqual(result.gap,0.)
+
+    async def test_real_gate_rejection_does_not_fetch(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.tile_grid import xyz
+        w=profile([(1,2,1000,True,True)]);c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c};p=LocalProblem((Source('taxi',1.,(at(w,1),),traffic=True),),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),))
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {xyz(w.graph.nodes[1])}
+            def observations(self,*a,**kw):return {},{},{},0
+            def cost_overlay(self,*a):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,*a,**kw):raise AssertionError('map gate must prevent network')
+        async def execute(fn,*a):return fn(*a)
+        async def gate(candidate):return False
+        r=await refine(Client(),{'traffic_strategy':'vector'},Run.start(),Matcher(),execute,p,pp,before_fetch=gate)
+        self.assertEqual(r.reason,'osm_first')

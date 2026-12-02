@@ -7,7 +7,8 @@ segments. The zone's configured centre remains the exact destination.
 from heapq import heappop, heappush
 from math import inf, isfinite
 from .cancellation import check_cancelled
-from .routing import distance, interpolate, radius_snaps
+from .routing import distance, interpolate, radius_snaps, unit_vector
+from .multimodal_partition import radius_intervals
 from .route_geometry import line
 from .search import strictly_covered
 
@@ -19,10 +20,30 @@ class ZoneApproach:
         # The air distance is only a finite attachment-domain constraint;
         # obstacle checks apply to the real final walking snap, not to an
         # imaginary straight connector from the parking point to the zone.
-        self.road_choices=tuple(c for c in radius_snaps(car.graph,self.point,radius,
+        base=tuple(c for c in radius_snaps(car.graph,self.point,radius,
             directed_endpoints=True,endpoint_edges=car.by_edge,physical_connector=False)
             if car.target_edges is None or c[0] in car.target_edges)
-        self.road_edges=frozenset(j for j,_,_ in self.road_choices)
+        self.road_edges=frozenset(j for j,_,_ in base)
+        # Exact spherical radius cuts are additional candidate positions,
+        # not free connectors. Include them BEFORE selecting the walking
+        # recovery policy, so a valid boundary egress can retain the
+        # nearest original walking projection.
+        self.radius_domains={}
+        found={(j,f):d for j,f,d in base}
+        vector=unit_vector(self.point)
+        for n,j in enumerate(sorted(self.road_edges)):
+            if n&255==0:check_cancelled(cancel)
+            rows=radius_intervals(car.graph,j,self.point,radius,vector=vector)
+            self.radius_domains[j]=rows
+            e=car.graph.edges[j]
+            a,b=car.graph.nodes[e.u],car.graph.nodes[e.v]
+            for l,r in rows:
+                for f in (l,r):
+                    if (j,f) not in found:
+                        d=distance(self.point,interpolate(a,b,f))
+                        if d<=radius:found[j,f]=d
+        self.road_choices=tuple(sorted(((j,f,d) for (j,f),d in found.items()),
+                                       key=lambda x:(x[2],x[0],x[1])))
         self.shared={}
         self.nodes=set()
         for j in self.road_edges:

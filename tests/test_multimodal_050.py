@@ -498,6 +498,121 @@ class LayeredTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(car.feasible)
         self.assertEqual(car.radii[0],5.)
         self.assertEqual(car.problem.sources[0].starts[0].seconds,0.)
+        self.assertEqual(car.domain.stage,5)
+        self.assertEqual(car.domain.radii,car.radii)
+        self.assertEqual(car.domain.strict_hypotheses[0].radius,5.)
+        self.assertEqual(car.domain.strict_hypotheses[0].origin,coords[1])
+        self.assertEqual(car.domain.strict_hypotheses[0].projections[0][:2],
+                         (car.problem.sources[0].starts[0].edge,car.problem.sources[0].starts[0].fraction))
+        # Taxi has explicitly examined (and found no) normal vehicle snap.
+        self.assertEqual(result.domain.strict_hypotheses[0].projections,())
+        self.assertIn(0,result.domain.strict_choices())
+        self.assertEqual(result.domain.strict_hypotheses[0].radius,5.)
+
+
+    async def test_joint_recovery_includes_wider_car_when_native_taxi_is_feasible(self):
+        from tile_test.multimodal_joint_recovery import iter_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        branches=tuple(iter_joint_recoveries(graph,coverage,(p,),('taxi',),(1.,),
+                     (5.,5.),(5.,5.),car_expanded_radii=(150.,),target_point=coords[2]))
+        self.assertEqual([b.reference_modes for b in branches],[('taxi',),('walking',),('car',)])
+        native,walking,car=branches
+        self.assertTrue(native.feasible and walking.feasible and car.feasible)
+        self.assertEqual(native.reference.stage,1)
+        self.assertEqual(car.reference.stage,5)
+        self.assertEqual(car.reference.domain.strict_hypotheses[0].radius,150.)
+        self.assertFalse(native.lifted.problem.sources[0].car_starts)
+        self.assertTrue(car.lifted.problem.sources[0].car_starts)
+        self.assertEqual(car.lifted.problem.sources[0].car_starts[0].seconds,0.)
+        self.assertEqual(car.lifted.problem.sources[0].starts,())
+        self.assertAlmostEqual(car.lifted.result.travel_seconds,car.reference.result.travel_seconds)
+        self.assertLess(car.lifted.result.travel_seconds,native.lifted.result.travel_seconds)
+        self.assertEqual(car.lifted.problem.sources[0].mode,'taxi')
+
+    async def test_joint_reference_configurations_preserve_non_taxi_sources(self):
+        from tile_test.multimodal_joint_recovery import reference_configurations
+        modes=('taxi','walking','taxi','car')
+        rows=reference_configurations(modes)
+        self.assertEqual(rows[0],modes)
+        self.assertEqual(len(set(rows)),9)
+        self.assertTrue(all(r[1]=='walking' and r[3]=='car' for r in rows))
+        self.assertEqual(len(reference_configurations(('taxi',)*4)),81)
+
+    async def test_joint_bounds_budget_retains_every_unexamined_branch(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        args=(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,5.))
+        kw=dict(car_expanded_radii=(150.,),target_point=coords[2],physical_geometry=True)
+        exhaustive=search_joint_recoveries(*args,**kw)
+        self.assertEqual(len(exhaustive.evaluated)+len(exhaustive.pruned),3)
+        self.assertEqual(exhaustive.best.reference_modes,('car',))
+        self.assertLessEqual(exhaustive.lower_seconds,exhaustive.upper_seconds)
+        self.assertTrue(exhaustive.local_within_tolerance)
+        limited=search_joint_recoveries(*args,max_branches=1,**kw)
+        self.assertEqual(len(limited.evaluated),1)
+        self.assertEqual(set(limited.deferred),{('walking',),('car',)})
+        self.assertEqual(set(dict(limited.branch_bounds)),{('taxi',),('walking',),('car',)})
+        self.assertEqual(limited.lower_seconds,min(dict(limited.branch_bounds).values()))
+        self.assertLessEqual(limited.lower_seconds,exhaustive.upper_seconds)
+        self.assertGreater(limited.upper_seconds,exhaustive.upper_seconds)
+        self.assertFalse(limited.local_within_tolerance)
+        empty=search_joint_recoveries(*args,max_branches=0,**kw)
+        self.assertEqual(len(empty.deferred),3)
+        self.assertIsNone(empty.best)
+        self.assertFalse(empty.local_within_tolerance)
+        self.assertEqual(empty.solves,0)
+
+    async def test_joint_search_reuses_identical_lifted_problem(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);coords=[p,east(p,100),east(p,1000),east(p,1100)]
+        graph=profiles(raw(coords,[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})]))
+        coverage=TileCoverage(frozenset(point_tile(q) for q in coords))
+        result=search_joint_recoveries(graph,coverage,(p,coords[1]),('taxi','walking'),(1.,1.),
+                     (5.,5.),(5.,5.),car_expanded_radii=(150.,5.),max_branches=2)
+        self.assertEqual([b.reference_modes for b in result.evaluated],
+                         [('taxi','walking'),('walking','walking')])
+        self.assertTrue(all(b.feasible for b in result.evaluated))
+        self.assertGreater(result.cache_hits,0)
+        self.assertIs(result.evaluated[0].lifted.result,result.evaluated[1].lifted.result)
+
+    async def test_joint_bounds_use_lifted_speed_and_only_legal_free_radius(self):
+        from tile_test.multimodal_joint_recovery import reference_lower_bounds
+        from test_car_profile import east
+        p=(48.,11.);q=east(p,1000)
+        bounds=reference_lower_bounds((p,),('taxi',),(1.,),(5.,5.),(30.,5.),
+                                      (150.,),target_point=q)
+        self.assertGreater(bounds['walking',],bounds['taxi',])
+        self.assertGreater(bounds['taxi',],bounds['car',])
+        self.assertLess(bounds['walking',],1000./10.)
+
+    async def test_joint_search_prunes_only_against_current_witness(self):
+        from tile_test.multimodal_joint_recovery import search_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);q=east(p,100)
+        graph=profiles(raw([p,q],[((1,2),{'maxspeed':'36'})]))
+        coverage=TileCoverage(frozenset(point_tile(x) for x in (p,q)))
+        args=(graph,coverage,(p,),('taxi',),(1.,),(5.,5.),(5.,5.))
+        kw=dict(car_expanded_radii=(150.,),target_point=q)
+        fast=search_joint_recoveries(*args,tolerance=100.,**kw)
+        self.assertEqual(len(fast.evaluated),1)
+        self.assertEqual(len(fast.pruned),2)
+        self.assertTrue(fast.local_within_tolerance)
+        self.assertEqual(fast.lower_seconds,0.)
+        full=search_joint_recoveries(*args,**kw)
+        self.assertEqual(len(full.evaluated),3)
+        self.assertLessEqual(full.upper_seconds,fast.upper_seconds)
+        self.assertTrue(full.local_within_tolerance)
 
     async def test_recovery_does_not_replace_open_component_or_shift_coordinates(self):
         from tile_test.multimodal_recovery import recover
@@ -690,3 +805,692 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(isinstance(v,Transfer) for v in result.upper.routes[0].steps))
         self.assertEqual(result.gap,0.)
         self.assertEqual(result.used_expiries,(300.,))
+
+
+class SparseSplitTests(unittest.TestCase):
+    def test_sparse_views_preserve_original_indexes(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        t=SplitTopology(pp,{(1,2):(.25,.5)})
+        v=t.profiles['car']
+        self.assertIs(v.graph.edges[1],c.graph.edges[1])
+        self.assertIs(v.arc_by_key[1,True],c.arc_by_key[1,True])
+        self.assertEqual(len(v.arcs),len(c.arcs)+4)
+        self.assertEqual(len(v.graph.edges),4)
+        self.assertEqual(c.adjacency[1][0].v,2)
+        self.assertNotEqual(v.adjacency[1][0].v,2)
+
+    def test_nearly_identical_reversed_fractions(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,2,100,True,True)])
+        c=profile([(2,1,100,True,True)],car=True)
+        t=SplitTopology({'walking':w,'car':c},{(1,2):(1e-20,.25,math.nextafter(.25,1.))})
+        self.assertTrue(all(e.length>0 for p in t.profiles.values() for e in p.graph.edges))
+
+
+class LayeredAStarTests(unittest.TestCase):
+    def test_astar_matches_dijkstra_on_metric_graph(self):
+        from tile_test.routing import distance
+        rng=random.Random(44)
+        for trial in range(50):
+            rows=[(i,i+1,distance((48.,11.+i*.001),(48.,11.+(i+1)*.001)),True,True) for i in range(1,8)]
+            rows.extend((i,j,distance((48.,11.+i*.001),(48.,11.+j*.001)),True,rng.choice((True,False)))
+                        for i,j in [(1,4),(2,6),(4,8)])
+            w=profile(rows);c=profile(rows[::2],car=True);pp={'walking':w,'car':c}
+            sources=tuple(Source('taxi' if i%2==0 else 'walking',rng.uniform(1.,2.),(at(w,n),)) for i,n in enumerate((1,8,3,6)[:2+trial%3]))
+            for fixed_target in (False,True):
+                kw=dict(target_point=w.graph.nodes[7],target_attachments=tuple((at(w,7),) for _ in sources)) if fixed_target else {}
+                a=solve_local(pp,sources,**kw);b=solve_local(pp,sources,geometric=True,**kw)
+                self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=6)
+
+    def test_astar_boundary_is_prefix_not_priority(self):
+        from tile_test.routing import distance
+        length=distance((48.,11.001),(48.,11.002))
+        w=profile([(1,2,length,True,True),(2,3,length,True,True)])
+        c=profile([(1,2,length,True,True)],car=True)
+        r=fixed({'walking':w,'car':c},Source('taxi',1.,(at(w,1),)),3,geometric=True,
+                open_nodes=((2,w.graph.nodes[2]),))
+        self.assertLessEqual(r.boundary[0][2][0],length/10+1e-7)
+
+
+class LayeredFrontierTests(unittest.TestCase):
+    def test_open_index_does_not_scan_unrelated_edges(self):
+        from tile_test.multimodal_adapters import LocalProblem,geographic_proof
+        from tile_test.search import TileCoverage,point_tile,Candidate
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        pp={'walking':w};a=w.graph.nodes[1];b=w.graph.nodes[3]
+        p=LocalProblem((Source('walking',1.,(at(w,1),)),),(a,),b,((at(w,3),),),(frozenset(),))
+        r=p.solve(pp)
+        cov=TileCoverage(frozenset((point_tile(a),point_tile(b))))
+        candidate=Candidate(None,10000.,(500.,500.),(10000.,10000.))
+        result=geographic_proof(pp,p,r,cov,(candidate,),(1.,),(5.,5.),clean=True,open_nodes=())
+        self.assertAlmostEqual(result.lower_seconds,r.travel_seconds)
+
+
+class TaxiDirectStartTests(unittest.TestCase):
+    def test_taxi_admits_strict_car_gps_projection(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        from tile_test.routing import distance
+        a=(48.,11.);b=east(a,1000);p=(a[0]+.0001,a[1])
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        taxi=prepare_local_problem(pp,(p,),('taxi',),(1.,),(100.,),target_point=b,target_radius=5.)
+        car=prepare_local_problem(pp,(p,),('car',),(1.,),(100.,),target_point=b,target_radius=5.)
+        r=taxi.solve(pp)
+        self.assertLessEqual(r.travel_seconds,car.solve(pp).travel_seconds+1e-6)
+        self.assertEqual(r.routes[0].start.layer,Layer.DRIVE)
+        self.assertEqual(r.routes[0].start.seconds,0.)
+        geo=route_features(pp,taxi.sources[0],r.routes[0],p,b)
+        self.assertFalse(geo[0]['properties']['charged'])
+
+    def test_target_only_expansion_not_pending_due_to_open_start(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_recovery import recover
+        from tile_test.search import TileCoverage,point_tile
+        a=(48.,11.);b=east(a,300);p=(b[0]+.0002,b[1])
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        cov=TileCoverage(frozenset(point_tile(x) for x in (a,b,p)))
+        r=recover(pp,cov,(a,),('taxi',),(1.,),(5.,5.),(5.,40.),target_point=p)
+        self.assertTrue(r.feasible);self.assertEqual(r.stage,5);self.assertFalse(r.pending)
+
+    def test_strict_car_target_uses_mapped_foot_egress(self):
+        from test_car_profile import raw,profiles,east
+        from test_car_snap_recovery_0332 import north
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        a=(48.,11.);b=east(a,300);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3,4),{'highway':'footway'})]))
+        p=prepare_local_problem(pp,(a,),('car',),(1.,),(100.,),target_point=d,target_radius=200.)
+        r=p.solve(pp)
+        self.assertIsNotNone(p.target_approaches[0]);self.assertAlmostEqual(r.travel_seconds,230.,delta=.1)
+        geo=route_features(pp,p.sources[0],r.routes[0],a,d,zone_approach=p.target_approaches[0])
+        self.assertTrue(any(f['properties']['mode']=='foot' for f in geo))
+
+
+class TaxiTrafficSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hybrid_loads_entire_primary_vector_corridor_before_resolve(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        from tile_test.tile_grid import xyz
+        w=profile([(i,i+1,1000,True,True) for i in range(1,12)])
+        c=profile([(i,i+1,1000,True,True) for i in range(1,12)],car=True)
+        z,x,y=xyz(w.graph.nodes[1]);tiles=tuple((z,x+i%4,y+i//4) for i in range(11))
+        c.graph.__dict__['bbox']=(46.,9.,50.,13.)
+        pp={'walking':w,'car':c};source=Source('taxi',1.,(at(w,1),),traffic=True)
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[12],((at(w,12),),),(frozenset(),))
+        observations=[];calls=[]
+        class Matcher:
+            zoom=z
+            def edge_tiles(self,j):return {tiles[j]}
+            def observations(self,vector,raster,**kw):
+                observations.append((len(vector),len(raster)))
+                return ({(j,d):Observation(100.,100.,100.,'vector') for j,t in enumerate(tiles) if t in vector for d in (True,False)}, {},{},0)
+            def cost_overlay(self,obs,pieces):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):
+                calls.append((kind,tile));return SimpleNamespace(size_bytes=1,expires=300.),'downloaded'
+        async def execute(fn,*a):return fn(*a)
+        run=Run.start();nodes=((1,w.graph.nodes[1]),)
+        initial=p.solve(pp,open_nodes=nodes)
+        result=await refine(Client(),{'traffic_strategy':'hybrid','optimization_tolerance':0.},run,Matcher(),execute,p,pp,static_base=initial,open_nodes=nodes)
+        self.assertEqual(len(calls),11);self.assertTrue(all(k=='vector' for k,t in calls))
+        self.assertEqual(run.iterations,1);self.assertEqual(observations,[(0,0),(11,0)])
+        self.assertIs(result.static,initial);self.assertTrue(result.static.boundary)
+        self.assertEqual(result.gap,0.)
+
+    async def test_real_gate_rejection_does_not_fetch(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.tile_grid import xyz
+        w=profile([(1,2,1000,True,True)]);c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c};p=LocalProblem((Source('taxi',1.,(at(w,1),),traffic=True),),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),))
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {xyz(w.graph.nodes[1])}
+            def observations(self,*a,**kw):return {},{},{},0
+            def cost_overlay(self,*a):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,*a,**kw):raise AssertionError('map gate must prevent network')
+        async def execute(fn,*a):return fn(*a)
+        async def gate(candidate):return False
+        r=await refine(Client(),{'traffic_strategy':'vector'},Run.start(),Matcher(),execute,p,pp,before_fetch=gate)
+        self.assertEqual(r.reason,'osm_first')
+
+
+class LayeredSensitivityBudgetTests(unittest.TestCase):
+    def test_exact_anchor_reuses_independent_normal_stage(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        pts=((48.,11.),(48.,11.001),(48.,11.002))
+        target=(48.,11.003)
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        def recover(*args,**kwargs):
+            self.assertEqual(len(args[2]),1)
+            t=10.+abs(args[2][0][1]-11.)*1000
+            part=SimpleNamespace(sources=(Source('taxi',1.,(at(w,1),)),),target_attachments=((at(w,2),),))
+            return SimpleNamespace(feasible=True,stage=1,pending=False,problem=part,result=SimpleNamespace(travel_seconds=t))
+        with patch.object(m,'recover',side_effect=recover) as mock:
+            r=m.estimate(pp,cov,pts,('taxi',)*3,(1.,)*3,(5.,5.,5.,0.),target,12.,
+                         (100.,)*4,(500.,)*4,target_point=target,clock=lambda:0.)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['uncertainty_scenarios'],88)
+        self.assertEqual(mock.call_count,27)
+
+    def test_deadline_never_publishes_partial_sensitivity(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        pp={'walking':w,'car':w}
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        a,b=w.graph.nodes[1],w.graph.nodes[2]
+        now=[0.]
+        def recover(*args,**kwargs):
+            now[0]=1.
+            kwargs['cancel']()
+        with patch.object(m,'recover',side_effect=recover):
+            r=m.estimate(pp,cov,(a,),('taxi',),(1.,),(5.,0.),b,10.,
+                         (100.,100.),(500.,500.),target_point=b,clock=lambda:now[0])
+        self.assertEqual(r['uncertainty_status'],'time_limit')
+        self.assertIsNone(r['time_uncertainty_seconds'])
+        self.assertIsNone(r['sampled_latest_seconds'])
+        self.assertEqual(r['uncertainty_scenarios'],0)
+
+
+    def test_joint_transfer_cuts_force_joint_sensitivity(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tile_test import multimodal_uncertainty as m
+        w=profile([(1,2,100,True,True)])
+        c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        a,b=w.graph.nodes[1],w.graph.nodes[2]
+        cov=SimpleNamespace(contains=lambda p:True,clearance=lambda p:10000.)
+        calls=[]
+        def recover(*args,**kwargs):
+            n=len(args[2]);calls.append(n)
+            sources=tuple(Source('taxi',1.,(Attachment(0,.25 if p==a else .75),)) for p in args[2])
+            part=SimpleNamespace(sources=sources,target_attachments=((at(w,2),),)*n)
+            return SimpleNamespace(feasible=True,stage=1,pending=False,problem=part,
+                                   radii=(100.,)*(n+1),result=SimpleNamespace(travel_seconds=10. if n==1 else 8.,point=b))
+        with patch.object(m,'recover',side_effect=recover):
+            r=m.estimate(pp,cov,(a,b),('taxi','taxi'),(1.,1.),(0.,0.,0.),b,8.,
+                         (100.,)*3,(500.,)*3,target_point=b,clock=lambda:0.)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(calls,[1,1,2])
+
+
+class TaxiCarStopDominanceTests(unittest.TestCase):
+    def test_car_only_legal_stop_is_a_taxi_meeting(self):
+        from tile_test.multimodal_split import SplitTopology
+        from tile_test.multimodal_adapters import route_features
+        # Both endpoints have a footpath, but the road's interior is not
+        # a pedestrian segment. A legal vehicle stop remains a meeting.
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        car=tuple(Source('car',1.,(at(c,n),)) for n in (1,2))
+        taxi=tuple(Source('taxi',1.,(at(w,n),),car_starts=(Attachment(0,float(n-1),0.,Layer.DRIVE),)) for n in (1,2))
+        baseline=solve_local(pp,car)
+        r=SplitTopology(pp,{}).solve(taxi)
+        self.assertAlmostEqual(r.travel_seconds,50.)
+        self.assertAlmostEqual(r.travel_seconds,baseline.travel_seconds)
+        for i,route in enumerate(r.routes):
+            self.assertEqual(route.car_stop,(0,.5))
+            self.assertEqual(route_features(pp,taxi[i],route,w.graph.nodes[i+1],r.point)[-1]['properties']['mode'],'car')
+
+    def test_taxi_car_only_stop_requires_all_sources_to_reach_it(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        r=SplitTopology(pp,{}).solve((Source('taxi',1.,(at(w,1),)),Source('walking',1.,(at(w,2),))))
+        self.assertEqual(r.point,w.graph.nodes[2])
+        self.assertAlmostEqual(r.travel_seconds,100.)
+
+
+    def test_zero_drive_terminal_stop_still_requires_evidence(self):
+        from tile_test.multimodal import LocalResult,Route
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import path_evidence
+        from tile_test.multimodal_runtime import _uses_traffic
+        c=profile([(1,2,100,True,True)],car=True)
+        a=c.graph.nodes[1]
+        source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,0.,0.,Layer.DRIVE),))
+        r=LocalResult(a,(Route(0.,source.car_starts[0],(),car_stop=(0,0.)),),0,(0.,))
+        p=LocalProblem((source,),(a,),None,None,(frozenset(),))
+        self.assertTrue(_uses_traffic(p,r))
+        self.assertEqual(path_evidence(r,(source,),c)[0][0],{(0,True),(0,False)})
+
+
+class ContinuousRadiusPartitionTests(unittest.TestCase):
+    def test_radius_cuts_on_spherical_arc(self):
+        from tile_test.multimodal_partition import radius_intervals
+        from tile_test.routing import distance,interpolate
+        p=profile([(1,2,100.,True,True)]).graph
+        a,b=p.nodes[1],p.nodes[2]
+        center=interpolate(a,b,.5)
+        radius=distance(a,b)*.2
+        rows=radius_intervals(p,0,center,radius)
+        self.assertEqual(len(rows),1)
+        lo,hi=rows[0]
+        self.assertAlmostEqual(lo,.3,places=7)
+        self.assertAlmostEqual(hi,.7,places=7)
+        for f in (lo,hi):
+            self.assertLessEqual(distance(center,interpolate(a,b,f)),radius)
+        self.assertEqual(radius_intervals(p,0,center,1000.),((0.,1.),))
+        self.assertEqual(radius_intervals(p,0,(49.,11.),1.),())
+        # Endpoint and tiny intervals must not be discarded.
+        lo,hi=radius_intervals(p,0,a,.001)[0]
+        self.assertEqual(lo,0.)
+        self.assertGreater(hi,0.)
+        self.assertLessEqual(distance(a,interpolate(a,b,hi)),.001)
+
+    def test_reversed_arc_and_partition_preserve_short_cuts(self):
+        from tile_test.multimodal_partition import radius_intervals,partition_fractions
+        from tile_test.routing import interpolate,distance
+        p=profile([(1,2,100.,True,True),(2,1,100.,True,True)]).graph
+        a,b=p.nodes[1],p.nodes[2];center=interpolate(a,b,.3)
+        radius=distance(a,b)*.1
+        lo,hi=radius_intervals(p,0,center,radius)[0]
+        l,r=radius_intervals(p,1,center,radius)[0]
+        self.assertAlmostEqual(lo,1.-r,places=7)
+        self.assertAlmostEqual(hi,1.-l,places=7)
+        self.assertEqual(partition_fractions((.5,.500000000001),(.5,.75)),
+                         (0.,.5,.500000000001,.75,1.))
+        with self.assertRaises(ValueError):partition_fractions((float('nan'),))
+
+    def test_zone_radius_boundary_is_a_real_egress_candidate(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        from tile_test.routing import distance,interpolate
+        a=(48.,11.);b=east(a,300.)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        # Walking is deliberately faster than the car, so a strict car
+        # prefers the first legal parking position on the radius boundary.
+        problem=prepare_local_problem(pp,(a,),('car',),(20.,),(5.,),
+                                      target_point=b,target_radius=100.)
+        result=problem.solve(pp)
+        self.assertTrue(result.routes)
+        route=result.routes[0]
+        edge=pp['car'].graph.edges[route.target.edge]
+        pos=interpolate(pp['car'].graph.nodes[edge.u],pp['car'].graph.nodes[edge.v],route.target.fraction)
+        self.assertAlmostEqual(distance(pos,b),100.,places=4)
+        self.assertAlmostEqual(route.target.seconds,5.,places=4)
+        self.assertLess(result.travel_seconds,30.)
+        self.assertTrue(route_features(pp,problem.sources[0],route,a,b,
+                        zone_approach=problem.target_approaches[0]))
+
+
+class TaxiFixedCarDominanceTests(unittest.TestCase):
+    def test_explicit_car_target_on_unshared_road(self):
+        from tile_test.multimodal_split import SplitTopology
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        taxi=Source('taxi',1.,(at(w,1),),car_starts=(Attachment(0,.1,0.,Layer.DRIVE),),
+                    car_targets=(Attachment(0,.7,20.,Layer.DRIVE),))
+        car=Source('car',1.,(Attachment(0,.1),))
+        target=(48.,11.0017)
+        r=SplitTopology(pp,{}).solve((taxi,),target_point=target,target_attachments=((at(w,2),),))
+        baseline=solve_local(pp,(car,),target_point=target,target_attachments=((Attachment(0,.7,20.),),))
+        self.assertAlmostEqual(r.travel_seconds,80.)
+        self.assertAlmostEqual(r.travel_seconds,baseline.travel_seconds)
+        self.assertEqual(r.routes[0].target.layer,Layer.DRIVE)
+        self.assertEqual(r.routes[0].car_stop,(0,.7))
+
+    def test_zone_adapter_includes_mapped_car_egress_for_taxi(self):
+        from test_car_profile import raw,profiles,east
+        from test_car_snap_recovery_0332 import north
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        a=(48.,11.);b=east(a,300);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3,4),{'highway':'footway'})]))
+        taxi=prepare_local_problem(pp,(a,),('taxi',),(1.,),(100.,),target_point=d,target_radius=200.)
+        car=prepare_local_problem(pp,(a,),('car',),(1.,),(100.,),target_point=d,target_radius=200.)
+        self.assertTrue(taxi.sources[0].car_targets)
+        r=taxi.solve(pp)
+        self.assertLessEqual(r.travel_seconds,car.solve(pp).travel_seconds+1e-7)
+        self.assertTrue(route_features(pp,taxi.sources[0],r.routes[0],a,d,zone_approach=taxi.target_approaches[0]))
+
+
+class LayeredReversePotentialTests(unittest.TestCase):
+    def test_reverse_relaxation_admissible_and_consistent(self):
+        from tile_test.multimodal_potential import fixed_potential
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,False)],car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.,(at(w,1),))
+        h=fixed_potential(pp,source,(at(w,4),))
+        self.assertAlmostEqual(h(1,w.graph.nodes[1]),350.,places=5)
+        self.assertIs(h,fixed_potential(pp,source,(at(w,4),)))
+        for limit in (1,2,3,20000):
+            h=fixed_potential(pp,source,(at(w,4),),max_nodes=limit)
+            for name,p in pp.items():
+                for a in p.arcs:
+                    cost=a.base_time_s if name=='car' else a.length
+                    self.assertLessEqual(h(a.u,p.graph.nodes[a.u]),cost+h(a.v,p.graph.nodes[a.v])+1e-8)
+            self.assertLessEqual(h(1,w.graph.nodes[1]),350.)
+
+    def test_large_metric_fixed_search_matches_reference(self):
+        from tile_test.routing import distance
+        # A long corridor with directed car edges and expensive foot alternatives.
+        rows=[(i,i+1,distance((48.,11.+i*.001),(48.,11.+(i+1)*.001)),True,True) for i in range(1,601)]
+        w=profile(rows);c=profile(rows,car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.4,(at(w,1),))
+        args=dict(target_point=w.graph.nodes[50],target_attachments=((at(w,50),),),geometric=True,
+                  open_nodes=((25,w.graph.nodes[25]),(70,w.graph.nodes[70])))
+        a=solve_local(pp,(source,),reverse_potential=False,**args)
+        b=solve_local(pp,(source,),**args)
+        self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+        self.assertLessEqual(b.settled,a.settled)
+        self.assertLessEqual(b.boundary[0][2][0],a.travel_seconds)
+
+    def test_faster_observation_disables_static_potential(self):
+        from tile_test.multimodal_potential import monotone_overlay
+        c=profile([(1,2,100,True,True)],car=True)
+        self.assertFalse(monotone_overlay(CostOverlay(c,{(0,True):5.})))
+        self.assertTrue(monotone_overlay(CostOverlay(c,{(0,True):15.})))
+
+
+class EarlyInteriorMinimaxTests(unittest.TestCase):
+    def test_four_direct_interior_starts_bound_search_before_common_vertex(self):
+        w=profile([(1,2,10000,True,False)]+[(i,i+1,1000,True,True) for i in range(2,100)])
+        pp={'walking':w}
+        sources=tuple(Source('walking',1.,(Attachment(0,f),)) for f in (.1,.11,.12,.13))
+        a=solve_local(pp,sources,early_interior=False)
+        b=solve_local(pp,sources)
+        self.assertAlmostEqual(a.travel_seconds,300.)
+        self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+        self.assertEqual(a.point,b.point)
+        self.assertLess(b.settled,a.settled)
+
+    def test_early_incumbent_matches_full_envelopes_on_directed_graphs(self):
+        rng=random.Random(222)
+        for trial in range(60):
+            rows=[(i,i+1,rng.randint(10,100),True,rng.choice((True,False))) for i in range(1,8)]
+            w=profile(rows);c=profile(rows[::2],car=True);pp={'walking':w,'car':c}
+            sources=tuple(Source('taxi' if i%2 else 'walking',1.3,(Attachment(rng.randrange(7),rng.random()),)) for i in range(3+trial%2))
+            a=solve_local(pp,sources,early_interior=False,continuous_alight=True)
+            b=solve_local(pp,sources,continuous_alight=True)
+            self.assertEqual(bool(a.routes),bool(b.routes))
+            if a.routes:self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+
+
+class TrafficZoneTargetDomainTests(unittest.TestCase):
+    def test_partial_closure_cut_adds_mapped_target_to_both_models(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import evaluate
+        from tile_test.traffic.matching import Observation
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        class Approach:
+            road_edges={0}
+            def choices(self,extra_fractions=None,**kwargs):
+                return [(0,f,1000*(1.-f)) for f in sorted({1.,*(extra_fractions(0) if extra_fractions else ())})]
+        source=Source('taxi',1.,(at(w,1),),traffic=True,
+                      car_starts=(Attachment(0,0.,0.,Layer.DRIVE),),
+                      car_targets=(Attachment(0,1.,0.,Layer.DRIVE),))
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),),False,(Approach(),))
+        obs={(0,True):Observation(math.inf,math.inf,math.inf,'vector',closed=((.6,1.),)),
+             (0,False):Observation(100.,100.,100.,'vector')}
+        pieces={(0,True):((0.,.6,100.),(.6,1.,math.inf))}
+        class Matcher:
+            def observations(self,*args,**kwargs):return obs,pieces,{},0
+            def cost_overlay(self,*args):return {(0,True):math.inf},pieces
+        state={}
+        static,lower,nominal,upper,*_=evaluate(p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        extended=state['problem']
+        self.assertIn(Attachment(0,.6,400.,Layer.DRIVE,True),extended.sources[0].car_targets)
+        self.assertEqual(len(p.sources[0].car_targets),1)
+        self.assertLessEqual(lower.travel_seconds,upper.travel_seconds+1e-8)
+        self.assertLess(upper.travel_seconds,1000.)
+
+
+class TaxiExactTargetTests(unittest.TestCase):
+    def test_selected_car_only_interior_can_be_rechecked(self):
+        from tile_test.multimodal_uncertainty import exact_targets,at_exact_point
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.routing import interpolate,distance
+        w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        # Distinct geometry, not coincident parallel OSM ways.
+        w.graph.nodes[3]=(48.01,11.003)
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        point=interpolate(c.graph.nodes[1],c.graph.nodes[2],.5)
+        targets=exact_targets(pp,('taxi','car'),point)
+        self.assertTrue(all(targets))
+        self.assertEqual(targets[0][0].layer,Layer.DRIVE)
+        self.assertFalse(any(exact_targets(pp,('taxi','walking'),point)))
+        source=Source('taxi',1.,(at(w,1),),car_starts=(Attachment(0,0.,0.,Layer.DRIVE),))
+        p=LocalProblem((source,Source('car',1.,(at(c,2),))),(w.graph.nodes[1],c.graph.nodes[2]),None,None,(frozenset(),frozenset()))
+        r=at_exact_point(p,point,targets).solve(pp)
+        self.assertAlmostEqual(r.travel_seconds,50.,places=5)
+        self.assertLess(distance(r.point,point),.001)
+
+
+class RideAdapterTests(unittest.TestCase):
+    def test_frozen_road_adapter_respects_partial_closures_and_lower_contract(self):
+        from tile_test.ride_adapter import RoadRideAdapter
+        c=profile([(1,2,1000,True,True)],car=True)
+        a=c.arc_by_key[0,True]
+        overlay=CostOverlay(c,{(0,True):math.inf},
+                            {(0,True):((0.,.3,100.),(.3,.7,math.inf),(.7,1.,200.))})
+        ride=RoadRideAdapter(c,overlay,{(0,True)},{0:((0.,.3),(.7,1.))})
+        self.assertTrue(ride.time_independent)
+        self.assertEqual(ride.lower_duration(a),100.)
+        self.assertEqual(ride.duration(a,12345.),math.inf)
+        self.assertAlmostEqual(ride.partial(a,.7,1.),60.)
+        self.assertEqual(ride.partial(a,.2,.8),math.inf)
+        self.assertFalse(ride.stop(0,.5))
+        self.assertTrue(ride.stop(0,.8))
+        self.assertEqual(ride.partial(a,.2,.2),0.)
+
+
+class MappedImmediateEgressTests(unittest.TestCase):
+    def test_closed_car_projection_permits_only_mapped_immediate_egress(self):
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf})
+        target=(48.,11.0015)
+        for mode in ('car','taxi'):
+            if mode=='car':
+                source=Source('car',1.,(Attachment(0,.5),),traffic=True)
+                def solve(egress):
+                    return solve_local(pp,(source,),target_point=target,target_attachments=((Attachment(0,.5,20.,None,egress),),),overlay=overlay)
+            else:
+                def solve(egress):
+                    source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,.5,0.,Layer.DRIVE),),
+                                  car_targets=(Attachment(0,.5,20.,Layer.DRIVE,egress),))
+                    return solve_local(pp,(source,),target_point=target,target_attachments=((),),overlay=overlay)
+            result=solve(True)
+            self.assertAlmostEqual(result.travel_seconds,20.)
+            self.assertFalse(any(isinstance(v,Segment) and v.layer==Layer.DRIVE for v in result.routes[0].steps))
+            self.assertFalse(solve(False).routes)
+
+    def test_closed_taxi_start_cannot_seed_a_free_drive_on_adjacent_road(self):
+        w=profile([(1,2,1000,True,True),(2,3,1000,True,True)])
+        c=profile([(1,2,1000,True,True),(2,3,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,1.,0.,Layer.DRIVE),),
+                      car_targets=(Attachment(1,1.,0.,Layer.DRIVE),))
+        r=solve_local(pp,(source,),target_point=w.graph.nodes[3],target_attachments=((at(w,3),),),
+                      overlay=CostOverlay(c,{(0,True):math.inf,(0,False):math.inf}))
+        self.assertAlmostEqual(r.travel_seconds,1000.)
+
+
+class ExactLayeredReverseTests(unittest.TestCase):
+    def test_reverse_batch_matches_forward_with_turns_closure_and_splits(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.routing import interpolate
+        w=profile([(1,2,100,True,True),(2,3,200,True,True),(2,4,50,True,True),(4,3,60,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,200,True,False),(2,4,50,True,True),(4,3,60,True,True)],car=True)
+        c.rules={2:[(100,101,'no_straight_on')]}
+        pp={'walking':w,'car':c}
+        overlay=CostOverlay(c,{(1,True):math.inf},
+                            {(1,True):((0.,.4,20.),(.4,.6,math.inf),(.6,1.,20.))})
+        stops={0:((0.,1.),),1:((0.,.4),(.6,1.)),2:((0.,1.),),3:((0.,1.),)}
+        point=interpolate(w.graph.nodes[2],w.graph.nodes[3],.6)
+        for mode in ('walking','car','taxi'):
+            name='car' if mode=='car' else 'walking';profile_=pp[name]
+            targets=(Attachment(1,.6,3.),)
+            problems=[]
+            for n in (1,2,3,4):
+                source=Source(mode,1.2,(at(profile_,n),),traffic=mode!='walking',
+                    car_starts=(Attachment(at(c,n).edge,at(c,n).fraction,0.,Layer.DRIVE),) if mode=='taxi' else (),
+                    car_targets=(Attachment(1,.6,3.,Layer.DRIVE,True),) if mode=='taxi' else ())
+                problems.append(LocalProblem((source,),(profile_.graph.nodes[n],),point,(targets,),(frozenset(),)))
+            expected=tuple(p.solve(pp,overlay=overlay,stop_ranges=stops).travel_seconds for p in problems)
+            actual,work=solve_fixed_batch(pp,problems,overlay=overlay,stop_ranges=stops)
+            self.assertIsNotNone(actual)
+            for a,b in zip(actual,expected):
+                if math.isinf(b):self.assertEqual(a,b)
+                else:self.assertAlmostEqual(a,b,places=7)
+
+    def test_reverse_batch_refuses_different_interior_transfer_domains(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        w=profile([(1,2,100,True,True)]);c=profile([(1,2,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        problems=tuple(LocalProblem((Source('taxi',1.,(Attachment(0,f),)),),(w.graph.nodes[1],),
+                       w.graph.nodes[2],((at(w,2),),),(frozenset(),)) for f in (.2,.4))
+        with self.assertRaises(ValueError):solve_fixed_batch(pp,problems)
+
+    def test_reverse_work_budget_is_not_a_certificate(self):
+        from tile_test.multimodal_reverse import solve_fixed_batch
+        from tile_test.multimodal_adapters import LocalProblem
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        c=profile([(1,2,100,True,True),(2,3,100,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        p=LocalProblem((Source('taxi',1.,(at(w,1),)),),(w.graph.nodes[1],),w.graph.nodes[3],
+                       ((at(w,3),),),(frozenset(),))
+        result,work=solve_fixed_batch(pp,(p,),work_limit=0)
+        self.assertIsNone(result)
+        self.assertGreater(work,0)
+
+
+class ReverseSensitivityIntegrationTests(unittest.TestCase):
+    def test_equal_domain_prepared_batch_matches_forward_costs(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_uncertainty import prepare_fixed_batches
+        a=(48.,11.);b=east(a,100);c=east(a,200);d=east(a,300)
+        pp=profiles(raw([a,b,c,d],[((1,2,3,4),{'maxspeed':'36'})]))
+        prepared,solved=prepare_fixed_batches(pp,(a,d),('taxi',),(1.2,),(5.,5.),
+                                             ((b,d),(c,d)),frozenset())
+        self.assertEqual(len(prepared),3)
+        self.assertEqual(len(solved),3)
+        for key,(part,domain) in prepared.items():
+            value,_,cuts=solved[key]
+            self.assertEqual(cuts,domain)
+            self.assertAlmostEqual(value,part.solve(pp).travel_seconds,places=7)
+
+    def test_work_limited_reverse_keeps_forward_preparation(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_uncertainty import prepare_fixed_batches
+        a=(48.,11.);b=east(a,100);c=east(a,200);d=east(a,300)
+        pp=profiles(raw([a,b,c,d],[((1,2,3,4),{'maxspeed':'36'})]))
+        prepared,solved=prepare_fixed_batches(pp,(a,d),('taxi',),(1.2,),(5.,5.),
+                           ((b,d),(c,d)),frozenset(),work_limit=0)
+        self.assertEqual(len(prepared),3)
+        self.assertEqual(solved,{})
+
+
+class LayeredTrafficFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hybrid_primary_vector_failure_uses_raster_fallback(self):
+        from types import SimpleNamespace
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import refine
+        from tile_test.traffic.lazy import Run
+        from tile_test.traffic.matching import Observation
+        from tile_test.tile_grid import xyz
+        w=profile([(1,2,1000,True,True)]);c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c};source=Source('taxi',1.,(at(w,1),),traffic=True)
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),))
+        tile=xyz(w.graph.nodes[1]);calls=[]
+        class Matcher:
+            zoom=13
+            def edge_tiles(self,j):return {tile}
+            def observations(self,vector,raster,**kw):
+                return ({(0,d):Observation(100.,100.,100.,'raster_green') for d in (True,False)} if raster else {},{}, {},0)
+            def cost_overlay(self,obs,pieces):return {},{}
+        class Client:
+            disabled=False;cache={}
+            def purge(self):pass
+            def clock(self):return 0.
+            async def fetch(self,kind,tile,settings,**kw):
+                calls.append(kind)
+                return (None,'http_500') if kind=='vector' else (SimpleNamespace(size_bytes=1,expires=300.),'downloaded')
+        async def execute(fn,*a):return fn(*a)
+        r=await refine(Client(),{'traffic_strategy':'hybrid','optimization_tolerance':0.},
+                       Run.start(),Matcher(),execute,p,pp)
+        self.assertEqual(calls,['vector','raster'])
+        self.assertEqual(r.gap,0.)
+
+    def test_map_deferral_never_masks_a_strictly_better_open_frontier(self):
+        from tile_test.multimodal_runtime import defer_layered_map
+        args=dict(static_ready=True,full_snap_coverage=True,recovery_pending=False,recovered=False,
+                  reason='optimality_unproven',outside=100.,local_lower=200.,incumbent=400.,tolerance=10.)
+        self.assertFalse(defer_layered_map(**args))
+        self.assertTrue(defer_layered_map(**dict(args,outside=250.)))
+        self.assertFalse(defer_layered_map(**dict(args,local_lower=None,incumbent=None)))
+        self.assertTrue(defer_layered_map(**dict(args,local_lower=None,incumbent=None,outside=math.inf)))
+        self.assertFalse(defer_layered_map(**dict(args,recovery_pending=True,outside=500.)))
+
+
+class TaxiDomainDominanceTests(unittest.TestCase):
+    def test_dominates_each_reference_mode_on_same_directed_domain(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        rng=random.Random(5603)
+        for trial in range(60):
+            rows=[(i,i+1,rng.randint(30,300),True,rng.choice((True,False))) for i in range(1,8)]
+            rows.extend((u,v,rng.randint(30,300),True,True) for u,v in ((1,4),(2,6),(4,8)))
+            w=profile(rows)
+            c=profile(rows[:7]+rows[7::2],car=True)
+            pp={'walking':w,'car':c}
+            count=2+trial%3
+            nodes=rng.sample(range(1,9),count)
+            speeds=tuple(rng.uniform(1.,2.) for _ in nodes)
+            arc=c.arcs[rng.randrange(len(c.arcs))]
+            key=(arc.edge,arc.forward)
+            base=arc.base_time_s
+            overlay=CostOverlay(c,{key:math.inf},{key:((0.,.3,base),(.3,.6,math.inf),(.6,1.,base))})
+            for mode in ('walking','car'):
+                profile_=pp[mode]
+                source=tuple(Source(mode,v,(at(profile_,n),),traffic=mode=='car') for n,v in zip(nodes,speeds))
+                for fixed in (False,True):
+                    target=8 if fixed else None
+                    targets=tuple((at(profile_,target),) for _ in nodes) if fixed else None
+                    point=profile_.graph.nodes[target] if fixed else None
+                    args=dict(target_point=point,target_attachments=targets,overlay=overlay)
+                    baseline=solve_local(pp,source,**args)
+                    if not baseline.routes:continue
+                    for i in range(count):
+                        taxi=Source('taxi',speeds[i],(at(w,nodes[i]),),traffic=True,
+                               car_starts=(Attachment(at(c,nodes[i]).edge,at(c,nodes[i]).fraction,0.,Layer.DRIVE),),
+                               car_targets=(Attachment(at(c,target).edge,at(c,target).fraction,0.,Layer.DRIVE),) if fixed else ())
+                        sources=tuple(taxi if j==i else a for j,a in enumerate(source))
+                        terminal=None if not fixed else tuple((at(w,target),) if j==i else t for j,t in enumerate(targets))
+                        problem=LocalProblem(sources,tuple(w.graph.nodes[n] for n in nodes),point,terminal,
+                                             tuple(frozenset() for _ in nodes))
+                        result=problem.solve(pp,overlay=overlay)
+                        with self.subTest(trial=trial,mode=mode,fixed=fixed,source=i):
+                            self.assertTrue(result.routes)
+                            self.assertLessEqual(result.travel_seconds,baseline.travel_seconds+1e-7)

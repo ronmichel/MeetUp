@@ -3,7 +3,7 @@
 These functions are deliberately not connected to the production coordinator.
 Their premises must be established by the map/traffic provider adapters.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,field,replace
 from math import inf,isfinite
 from .cancellation import check_cancelled
 from .driving import CostOverlay,choices,strict_gps_choices,car_attachment_choices
@@ -17,17 +17,18 @@ def _projection(profile,attachment):
     return interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],attachment.fraction)
 
 
-def route_features(profiles,source,route,origin,destination,*,cancel=None):
+def route_features(profiles,source,route,origin,destination,*,zone_approach=None,cancel=None):
     """Render the actual layer witness; GPS connectors remain separate."""
-    initial=profiles['car' if source.mode=='car' else 'walking']
+    car_start=source.mode=='car' or route.start.layer==Layer.DRIVE
+    initial=profiles['car' if car_start else 'walking']
     start=_projection(initial,route.start)
     out=[]
     def add(points,mode,**kw):
         feature=line(points,mode,**kw)
         if feature is not None:out.append(feature)
-    add((origin,start),'snap',charged=source.mode!='car',purpose='gps_correction' if source.mode=='car' else 'walking_access')
+    add((origin,start),'snap',charged=not car_start,purpose='gps_correction' if car_start else 'walking_access')
     points=[start]
-    active=Layer.DRIVE if source.mode=='car' else Layer.WALK_ACCESS
+    active=Layer.DRIVE if car_start else Layer.WALK_ACCESS
     def flush():
         add(points,'car' if active==Layer.DRIVE else 'foot',
             purpose='driving' if active==Layer.DRIVE else 'walking_access' if active==Layer.WALK_ACCESS else 'walking_egress')
@@ -48,15 +49,20 @@ def route_features(profiles,source,route,origin,destination,*,cancel=None):
         if last!=points[-1]:points.append(last)
     flush()
     if route.target is not None:
-        target=_projection(profiles['car' if source.mode=='car' else 'walking'],route.target)
+        car_target=source.mode=='car' or route.target.layer==Layer.DRIVE
+        target=_projection(profiles['car' if car_target else 'walking'],route.target)
         if distance(points[-1],target)>1e-4:raise ValueError('Disconnected target witness')
-        add((target,destination),'snap',purpose='walking_egress')
+        if zone_approach is not None and car_target:
+            geometry=zone_approach.geometry(route.target.edge,route.target.fraction)
+            if geometry is None:raise ValueError('Missing mapped zone egress')
+            out.extend(geometry)
+        else:add((target,destination),'snap',purpose='walking_egress')
     elif distance(points[-1],destination)>1e-4:raise ValueError('Disconnected meeting witness')
     return out
 
 
 def first_attachment_lower(result, origins, speed_caps, *, free_start_m=None, fixed_target=None,
-                           sealed=False):
+                           sealed=False,scores=None):
     """Lower bound on *routes using new roads*, conditional on sealed snaps.
 
     Caller must independently establish clean, monotonically additive OSM
@@ -72,6 +78,7 @@ def first_attachment_lower(result, origins, speed_caps, *, free_start_m=None, fi
         raise ValueError('Invalid geographic bound metadata')
     if fixed_target is None and len(origins)<2:raise ValueError('Missing mobile sources')
     values=[inf]*len(origins)
+    from .graph_bounds import OpenNodeIndex
     for _,p,labels in result.boundary:
         if len(labels)!=len(origins):raise ValueError('Boundary dimension mismatch')
         air=[max(0.,distance(p,q)-d) for q,d in zip(origins,free)]
@@ -83,6 +90,7 @@ def first_attachment_lower(result, origins, speed_caps, *, free_start_m=None, fi
                 bound=max(t,*( (caps[i]*t+air[j])/(caps[i]+caps[j])
                                for j in range(len(origins)) if j!=i))
             values[i]=min(values[i],bound)
+            for row in OpenNodeIndex.rank_targets(p,scores):row[i]=min(row[i],bound)
     return tuple(values)
 
 
@@ -156,8 +164,44 @@ class LocalProblem:
     target_point: tuple | None
     target_attachments: tuple | None
     competing_components: tuple
+    geometric: bool = False
+    target_approaches: tuple = ()
+
+    def with_traffic_targets(self,overlays=(),stop_ranges=None,*,cancel=None):
+        """Unite mapped zone egress candidates across all compared models.
+
+        Provider cut positions are not free straight-line connectors. A
+        cut contributes only when ZoneApproach supplies a real pedestrian
+        witness inside the existing target domain. No radius is changed.
+        """
+        if self.target_point is None or not any(self.target_approaches):return self
+        cuts={}
+        for overlay in overlays:
+            if overlay is None:continue
+            for n,((j,_),rows) in enumerate(overlay.pieces.items()):
+                if n&255==0:check_cancelled(cancel)
+                cuts.setdefault(j,set()).update(f for lo,hi,_ in rows for f in (lo,hi) if 0.<f<1.)
+        for n,(j,rows) in enumerate((stop_ranges or {}).items()):
+            if n&255==0:check_cancelled(cancel)
+            cuts.setdefault(j,set()).update(f for lo,hi in rows for f in (lo,hi) if 0.<f<1.)
+        if not any(cuts.values()):return self
+        sources=list(self.sources);targets=list(self.target_attachments);changed=False
+        for i,(source,approach) in enumerate(zip(sources,self.target_approaches)):
+            if approach is None or not source.traffic or not any(cuts.get(j) for j in approach.road_edges):continue
+            choices=approach.choices(extra_fractions=lambda j:cuts.get(j,()),cancel=cancel)
+            original=targets[i] if source.mode=='car' else source.car_targets
+            by_position={(a.edge,a.fraction):a for a in original}
+            for j,f,d in choices:
+                if (j,f) not in by_position:
+                    by_position[j,f]=Attachment(j,f,d/source.walking_mps,Layer.DRIVE if source.mode=='taxi' else None,True)
+                    changed=True
+            rows=tuple(by_position.values())
+            if source.mode=='car':targets[i]=rows
+            else:sources[i]=replace(source,car_targets=rows)
+        return replace(self,sources=tuple(sources),target_attachments=tuple(targets)) if changed else self
 
     def solve(self,profiles,*,overlay=None,interior_transfers=True,cancel=None,**kwargs):
+        kwargs.setdefault('geometric',self.geometric)
         if interior_transfers and any(s.mode=='taxi' for s in self.sources):
             from .multimodal_split import SplitTopology,candidate_transfers
             candidates=candidate_transfers(profiles,self.sources,target_attachments=self.target_attachments,
@@ -171,7 +215,7 @@ class LocalProblem:
 
 def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic_sources=(),
                           target_point=None,target_radius=None,alternative_walk=False,
-                          strict_starts=None,cancel=None):
+                          strict_starts=None,zone_cache=None,cancel=None):
     """Use existing obstacle-safe snap helpers, not a new snap heuristic.
 
     Fixed target is external to the mobile sources. Pure Car retains the
@@ -186,13 +230,18 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
     if target_point is not None:
         target_point=tuple(target_point)
         if target_radius is None or not isfinite(target_radius) or target_radius<0:raise ValueError('Invalid target radius')
-    sources=[];targets=[];competing=[]
+    sources=[];targets=[];competing=[];approaches=[]
+    if zone_cache is None:zone_cache={}
     traffic=frozenset(traffic_sources)
     strict_starts=strict_starts or {}
     for i,(p,mode,v,radius) in enumerate(zip(points,modes,walking_mps,radii)):
         check_cancelled(cancel)
         if mode not in ('walking','car','taxi'):raise ValueError('Invalid source mode')
         profile=profiles['car' if mode=='car' else 'walking']
+        car_starts=()
+        if mode=='taxi':
+            direct,car_components=(strict_starts[i] if i in strict_starts else strict_gps_choices(profiles['car'],p,radius))
+            car_starts=tuple(Attachment(j,f,0.,Layer.DRIVE) for j,f,_ in direct)
         try:
             if mode=='car':
                 found,components=(strict_starts[i] if i in strict_starts else strict_gps_choices(profile,p,radius))
@@ -200,24 +249,37 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
                 alternatives=alternative_walk if isinstance(alternative_walk,bool) else i in alternative_walk
                 found=choices(profile,p,radius,all_snaps=alternatives,
                               endpoint_edges=profile.by_edge if alternatives else ())
-                components=()
+                components=car_components if mode=='taxi' else ()
         except ValueError as exc:
-            raise SnapError(i,str(exc)) from exc
-        if not found:raise SnapError(i,'No admissible starting projection')
+            if not car_starts:raise SnapError(i,str(exc)) from exc
+            found=();components=car_components
+        if not found and not car_starts:raise SnapError(i,'No admissible starting projection')
         starts=tuple(Attachment(j,f,0. if mode=='car' else d/v) for j,f,d in found)
-        sources.append(Source(mode,v,starts,i in traffic))
+        sources.append(Source(mode,v,starts,i in traffic,car_starts=car_starts))
         competing.append(frozenset(components))
         if target_point is not None:
+            approach=None;car_found=();found=()
+            if mode in ('car','taxi') and 'walking' in profiles:
+                from .zone_approach import get_approach
+                approach=get_approach(profiles['car'],profiles['walking'].graph,target_point,target_radius,zone_cache,cancel=cancel)
+                gps_rows=car_starts if mode=='taxi' else starts
+                gps_cuts={}
+                for a in gps_rows:gps_cuts.setdefault(a.edge,set()).add(a.fraction)
+                car_found=approach.choices(extra_fractions=lambda j:gps_cuts.get(j,()),cancel=cancel)
             try:
-                found=(car_attachment_choices(profile,target_point,target_radius,target=True)
-                       if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True,
-                                                       endpoint_edges=profile.by_edge))
+                if mode=='car':
+                    found=car_found if approach is not None else car_attachment_choices(profile,target_point,target_radius,target=True)
+                else:
+                    found=choices(profile,target_point,target_radius,all_snaps=True,endpoint_edges=profile.by_edge)
             except ValueError as exc:
-                raise SnapError(len(points),str(exc)) from exc
-            if not found:raise SnapError(len(points),'No admissible target projection')
-            targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
+                if mode!='taxi' or not car_found:raise SnapError(len(points),str(exc)) from exc
+            if mode=='taxi' and car_found:
+                sources[-1]=replace(sources[-1],car_targets=tuple(Attachment(j,f,d/v,Layer.DRIVE,True) for j,f,d in car_found))
+            if not found and not (mode=='taxi' and car_found):raise SnapError(len(points),'No admissible target projection')
+            targets.append(tuple(Attachment(j,f,d/v,None,mode=='car' and approach is not None) for j,f,d in found))
+            approaches.append(approach)
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
-                        tuple(competing))
+                        tuple(competing),True,tuple(approaches))
 
 
 def layered_attachment_lower(profiles,result,origins,speed_caps,*,taxi_indices,
@@ -286,10 +348,11 @@ class GeographicProof:
     frontier_pending: bool
     reason: str
     frontier: tuple = ()
+    frontier_scores: dict = field(default_factory=dict)
 
 
 def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap_radii,
-                     *,clean,upper_seconds=inf,cancel=None):
+                     *,clean,upper_seconds=inf,open_nodes=None,cancel=None):
     """Combine static local and geographic bounds; never certify nominal traffic.
 
     All radii are full modeled domains, including the fixed target if present.
@@ -310,7 +373,7 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
         raise ValueError('Invalid proof dimension')
     if any(not isfinite(r) or r<0 for r in radii) or any(not isfinite(v) or v<=0 for v in speed_caps):
         raise ValueError('Invalid proof domain')
-    free=tuple(r if s.mode=='car' else 0. for s,r in zip(sources,radii))
+    free=tuple(r if s.mode=='car' or (s.mode=='taxi' and problem.geometric) else 0. for s,r in zip(sources,radii))
     free_full=free+(() if problem.target_point is None else (0.,))
     free_seconds=tuple(r/v for r,v in zip(free,speed_caps))
     air=geometric_lower_seconds(points,speeds,{'gps_free_snap_m':free_full})
@@ -318,9 +381,14 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
                     if coverage.contains(p) else 0. for i,p in enumerate(points))
     sealed=clean and all(d>r+SAFETY_M for d,r in zip(clearance,radii))
     boxes={}
+    from .graph_bounds import OpenNodeIndex
+    if open_nodes is None:
+        open_nodes=tuple({(n,p) for profile in profiles.values() for n,p in profile.graph.nodes.items()
+                          if not strictly_covered(p,coverage.keys,boxes)})
+    opens=set(open_nodes)
     car=profiles.get('car')
     pending=False;frontier=set()
-    if car is not None and any(s.mode=='car' for s in sources):
+    if car is not None and any(s.mode in ('car','taxi') for s in sources):
         # A competing LOCAL snap component can gain length or join the
         # main component as the clean snapshot expands. A closed smaller
         # competitor cannot grow; an unrelated new remote component without
@@ -330,13 +398,16 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
             from .graph_bounds import OpenNodeIndex
             components,_=car.gps_components
             cells={c.key:c.key for c in candidates if c.key is not None}
-            for n,(node,component) in enumerate(components.items()):
+            for n,(node,p) in enumerate(open_nodes):
                 if n&255==0:check_cancelled(cancel)
-                if component in wanted and not strictly_covered(car.graph.nodes[node],coverage.keys,boxes):
+                if components.get(node) in wanted and car.graph.nodes.get(node)==p:
                     pending=True
                     frontier.update(OpenNodeIndex.rank_targets(car.graph.nodes[node],cells))
     if not sealed or pending:
         return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed',tuple(sorted(frontier)))
+    for source,approach in zip(sources,problem.target_approaches):
+        if approach is not None and not approach.complete(coverage,walk_horizon=(upper_seconds if isfinite(upper_seconds) else static.travel_seconds)*source.walking_mps,cancel=cancel):
+            return GeographicProof(min(upper_seconds,air),0.,False,False,'zone_walking_domain_incomplete')
     safety=SAFETY_M/min(speed_caps)
     if problem.target_point is None:
         escape=max(0.,min((c.lower_cost for c in candidates),default=inf)-max(free_seconds,default=0.)-safety)
@@ -349,37 +420,52 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     # Prefix labels from the static search strengthen first-new-arc
     # attachment bounds. The index must describe the full original open
     # node set; if no labels were requested, use geometry only.
+    scores={c.key:[inf]*len(sources) for c in candidates if c.key is not None}
     if static.boundary:
         node_bounds=first_attachment_lower(static,problem.origins,speed_caps,
-                    free_start_m=free,fixed_target=problem.target_point,sealed=True)
+                    free_start_m=free,fixed_target=problem.target_point,sealed=True,scores=scores)
         outside=[max(b,max(0.,v-safety)) for b,v in zip(outside,node_bounds)]
-    # A full way may extend outside the loaded cells. Unknown parallel
-    # incidence on an old segment can permit a new interior transfer or
-    # meeting point without visiting an old open node first. Use a purely
-    # geometric box bound for all sources on such segments, independent
-    # of uncertain turn/restriction topology.
+    # A new parallel incidence can attach at an old edge INTERIOR.
+    # An endpoint-only proof is not sufficient: the suffix may be
+    # shorter in the interior than at either endpoint. Enumerate only
+    # old segments incident to two open nodes (the full-way premise).
+    # If the first novel transfer is in such a segment, its old prefix
+    # must enter at an endpoint OR start on that physical segment.
     from .routing import unit_vector
     from .graph_bounds import _arc_box,_box_distance
     vectors=tuple(unit_vector(p) for p in problem.origins)
     target=unit_vector(problem.target_point) if problem.target_point is not None else None
+    labels={(n,p):row for n,p,row in static.boundary}
+    starts=[]
+    for source in sources:
+        profile=profiles['car' if source.mode=='car' else 'walking']
+        starts.append({tuple(sorted((profile.graph.edges[a.edge].u,profile.graph.edges[a.edge].v)))
+                       for a in source.starts}|{tuple(sorted((profiles['car'].graph.edges[a.edge].u,profiles['car'].graph.edges[a.edge].v)))
+                                               for a in source.car_starts})
     seen=set()
     for profile in profiles.values():
         g=profile.graph
-        for n,e in enumerate(g.edges):
+        for n,(node,p) in enumerate(open_nodes):
             if n&255==0:check_cancelled(cancel)
-            a,b=g.nodes[e.u],g.nodes[e.v]
-            if strictly_covered(a,coverage.keys,boxes) or strictly_covered(b,coverage.keys,boxes):continue
-            key=tuple(sorted((a,b)))
-            if key in seen:continue
-            seen.add(key)
-            box=_arc_box(unit_vector(a),unit_vector(b))
-            ds=tuple(max(0.,_box_distance(v,box)-r) for v,r in zip(vectors,free))
-            for i,cap in enumerate(speed_caps):
-                prefix=ds[i]/cap
-                bound=(prefix+_box_distance(target,box)/cap if target is not None else
-                       max(prefix,*((ds[i]+ds[j])/(cap+speed_caps[j])
-                                   for j in range(len(ds)) if j!=i)))
-                outside[i]=min(outside[i],max(0.,bound-safety))
+            if g.nodes.get(node)!=p:continue
+            for arc in (*profile.adjacency.get(node,()),*profile.incoming.get(node,())):
+                e=g.edges[arc.edge]
+                u,v=sorted((e.u,e.v));a,b=g.nodes[u],g.nodes[v]
+                if (u,a) not in opens or (v,b) not in opens:continue
+                key=(u,v,a,b)
+                if key in seen:continue
+                seen.add(key)
+                box=_arc_box(unit_vector(a),unit_vector(b))
+                ds=tuple(max(0.,_box_distance(vv,box)-r) for vv,r in zip(vectors,free))
+                aa=labels.get((u,a));bb=labels.get((v,b))
+                for i,cap in enumerate(speed_caps):
+                    prefix=ds[i]/cap
+                    if aa is not None and bb is not None and (u,v) not in starts[i]:
+                        prefix=max(prefix,min(aa[i],bb[i]))
+                    bound=(prefix+_box_distance(target,box)/cap if target is not None else
+                           max(prefix,*((cap*prefix+ds[j])/(cap+speed_caps[j])
+                                       for j in range(len(ds)) if j!=i)))
+                    outside[i]=min(outside[i],max(0.,bound-safety))
     # No-route local cases cannot establish a finite incumbent; outside
     # estimates are still useful but never infer global infeasibility here.
     if not static.routes:
@@ -390,4 +476,4 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
     else:
         lower=min(static.travel_seconds,min(outside))
     return GeographicProof(min(upper_seconds,max(air,lower)),min(outside),True,False,
-                           'conditional_static_transfer_model')
+                           'conditional_static_transfer_model',frontier_scores=scores)

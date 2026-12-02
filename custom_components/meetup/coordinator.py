@@ -382,10 +382,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._gps_traffic_sensitivity=None
         self._static_mixed_memo=None
         self._traffic_witness=None
+        self._layered_traffic_witness=None
         self._clear_car_graph_memos()
         self._zone_local_walk_memo=None
 
     def _clear_car_graph_memos(self):
+        self._layered_static_memo=None
+        self._layered_uncertainty_context=None
         self._zone_walk_graph_memo=None
         self._static_recovery_memo=None
         self._static_outside_memo=None
@@ -1429,6 +1432,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._walking_search_memo={}
         self._static_mixed_memo=None
         self._traffic_witness=None
+        self._layered_traffic_witness=None
         self._clear_car_graph_memos()
         self._zone_local_walk_memo=None
         self.graph=saved['graph'];self._graph_kind=saved['kind']

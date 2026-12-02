@@ -4,14 +4,51 @@ Use existing nearest/public-network helpers. Never move a coordinate,
 invent a water shortcut, or replace a normal strict Car projection in
 order to make a route faster.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from .cancellation import check_cancelled
 from .driving import strict_gps_choices
 from .routing import SnapError,nearest
-from .snap_recovery import Components
-from .search import SAFETY_M
+from .search import SAFETY_M,strictly_covered
+from .graph_bounds import OpenNodeIndex
 from .multimodal_adapters import prepare_local_problem
+
+
+@dataclass(frozen=True,slots=True)
+class StrictGPSHypothesis:
+    """A GPS correction, NOT a charged physical access walk.
+
+    An empty projection tuple is meaningful: the normal vehicle hypothesis
+    was examined and no admissible projection was found. It must not be
+    confused with a missing (not yet evaluated) hypothesis.
+    """
+    source_index: int
+    origin: tuple
+    radius: float
+    projections: tuple
+    competing_components: frozenset
+
+    def choices(self):
+        return self.projections,self.competing_components
+
+
+@dataclass(frozen=True,slots=True)
+class RecoveryDomain:
+    """One conditional joint attempt on a single graph generation.
+
+    Radii describe physical attachments (including the target, if present).
+    Frozen GPS corrections carry their own original radius. They cannot be
+    widened by changing a physical radius. A walking alternative is a
+    charged access path; its eligibility is conditional on recovery.
+    This is metadata, not a proof that all other hypotheses were excluded.
+    """
+    radii: tuple
+    stage: int
+    alternative_walk: frozenset
+    strict_hypotheses: tuple
+
+    def strict_choices(self):
+        return {h.source_index:h.choices() for h in self.strict_hypotheses}
 
 
 @dataclass(frozen=True,slots=True)
@@ -25,6 +62,7 @@ class RecoveryOutcome:
     frontier: tuple
     failed_index: int | None = None
     reason: str | None = None
+    domain: RecoveryDomain | None = None
 
     @property
     def feasible(self):
@@ -34,7 +72,7 @@ class RecoveryOutcome:
 def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
             *,target_point=None,traffic_sources=(),candidates=(),clean=True,
             defer_wide=False,overlay=None,allowed_arcs=None,stop_ranges=None,
-            open_nodes=(),cancel=None):
+            open_nodes=(),cancel=None,_solve_problem=None):
     """Normal -> local alternatives -> expanded GPS/target domain.
 
     Recovery is conditional on the loaded map. A previously valid strict
@@ -47,24 +85,44 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     if len(normal)!=len(all_points) or len(expanded)!=len(normal) or any(
             not isfinite(a) or not isfinite(b) or a<0 or b<a for a,b in zip(normal,expanded)):
         raise ValueError('Invalid recovery radii')
-    strict={}
+    strict={};normal_strict={}
     for i,m in enumerate(modes):
         check_cancelled(cancel)
-        if m=='car':
+        if m in ('car','taxi'):
             found,competing=strict_gps_choices(profiles['car'],points[i],normal[i])
-            if found:strict[i]=(found,competing)
-    expanded=tuple(normal[i] if i in strict else r for i,r in enumerate(expanded))
+            # Taxi may expand its *physical* access-walking radius.
+            # That must never create a new uncharged GPS hypothesis.
+            h=StrictGPSHypothesis(i,points[i],normal[i],tuple(found),frozenset(competing))
+            normal_strict[i]=h
+            if found or m=='taxi':strict[i]=h
+    expanded=tuple(normal[i] if i<len(modes) and modes[i]=='car' and i in strict else r
+                   for i,r in enumerate(expanded))
     def attempt(radii,alternatives,stage):
+        # Record the actual strict Car projection even when only a wider
+        # radius was able to establish it. Do not silently widen Taxi's
+        # frozen normal GPS hypothesis.
+        hypotheses=dict(strict)
+        for i,m in enumerate(modes):
+            if m!='car' or i in hypotheses:continue
+            h=normal_strict[i]
+            if radii[i]!=h.radius:
+                found,competing=strict_gps_choices(profiles['car'],points[i],radii[i])
+                h=StrictGPSHypothesis(i,points[i],radii[i],tuple(found),frozenset(competing))
+            hypotheses[i]=h
+        domain=RecoveryDomain(tuple(radii),stage,frozenset(alternatives),
+                              tuple(hypotheses[i] for i in sorted(hypotheses)))
         try:
             p=prepare_local_problem(profiles,points,modes,walking_mps,radii[:len(points)],
                                     traffic_sources=traffic_sources,target_point=target_point,
                                     target_radius=radii[-1] if target_point is not None else None,
-                                    alternative_walk=alternatives,strict_starts=strict,cancel=cancel)
+                                    alternative_walk=domain.alternative_walk,strict_starts=domain.strict_choices(),cancel=cancel)
         except SnapError as exc:
-            return RecoveryOutcome(None,None,radii,stage,(),False,(),exc.index,str(exc))
-        r=p.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,
-                  open_nodes=open_nodes,cancel=cancel)
-        return RecoveryOutcome(p,r,radii,stage,tuple(sorted(alternatives)),False,())
+            return RecoveryOutcome(None,None,radii,stage,(),False,(),exc.index,str(exc),domain)
+        p=p.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
+        r=(_solve_problem(p) if _solve_problem is not None else
+           p.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,
+                   open_nodes=open_nodes,cancel=cancel))
+        return RecoveryOutcome(p,r,radii,stage,tuple(sorted(alternatives)),False,(),domain=domain)
     first=attempt(normal,(),1)
     if first.feasible:return first
     if not clean:return first
@@ -75,34 +133,49 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     frontier={c.key for c in candidates if c.key is not None and any(
         c.clearance_m[i]<=normal[i]+SAFETY_M for i in unresolved)}
     if unresolved:
-        return RecoveryOutcome(first.problem,first.result,normal,2,(),True,tuple(sorted(frontier)),
-                               first.failed_index,first.reason or 'Attachment domain incomplete')
-    components=Components(profiles['walking'].graph,coverage,cancel)
-    alternatives=set();open_labels=set()
+        return replace(first,stage=2,recovered=(),pending=True,frontier=tuple(sorted(frontier)),
+                       reason=first.reason or 'Attachment domain incomplete')
+    graph=profiles['walking'].graph
+    boxes={};closed_nodes=set();open_sources=set()
+    cells={c.key:c.key for c in candidates if c.key is not None}
+    def inspect(root):
+        if root in closed_nodes:return True,()
+        seen={root};queue=[root]
+        for n,u in enumerate(queue):
+            if n&255==0:check_cancelled(cancel)
+            p=graph.nodes[u]
+            if not strictly_covered(p,coverage.keys,boxes):return False,OpenNodeIndex.rank_targets(p,cells)
+            if len(seen)>10000:return False,()  # inconclusive, never sealed
+            for j in graph.incidence.get(u,()):
+                e=graph.edges[j];v=e.v if e.u==u else e.u
+                if v not in seen:seen.add(v);queue.append(v)
+        closed_nodes.update(seen)
+        return True,()
+    alternatives=set()
     for i,m in enumerate(modes):
         if m=='car':continue
         try:choice=nearest(profiles['walking'].graph,points[i],max_distance=normal[i])
         except ValueError:continue
-        label=components.label(choice)
-        if components.closed[label]:alternatives.add(i)
-        else:open_labels.add(label)
+        closed,nearby=inspect(graph.edges[choice[0]].u)
+        if closed:alternatives.add(i)
+        else:open_sources.add(i);frontier.update(nearby)
     if alternatives:
         retry=attempt(normal,alternatives,2)
         if retry.feasible:
             # Even a feasible alternate is provisional if another original
             # component or a car transfer can still change its reachability.
-            return RecoveryOutcome(retry.problem,retry.result,normal,2,retry.recovered,
-                                   bool(open_labels),components.frontier(open_labels,candidates))
+            return retry
         first=retry
-    frontier.update(components.frontier(open_labels,candidates))
+    if first.failed_index is None and open_sources and not alternatives and frontier:
+        return replace(first,stage=2,recovered=(),pending=True,frontier=tuple(sorted(frontier)),
+                       failed_index=None,reason=None)
     # A wider source/zone attachment can establish feasibility without
     # selecting an alternative on an unresolved original component.
     if expanded!=normal and not defer_wide:
         retry=attempt(expanded,alternatives,5)
         if retry.feasible:
-            pending=bool(open_labels) or any(not coverage.contains(p) or coverage.clearance(p)<=r+SAFETY_M
-                                              for p,r in zip(all_points,expanded))
-            return RecoveryOutcome(retry.problem,retry.result,expanded,5,retry.recovered,pending,tuple(sorted(frontier)))
+            pending=any(not coverage.contains(p) or coverage.clearance(p)<=r+SAFETY_M
+                            for p,r in zip(all_points,expanded))
+            return replace(retry,pending=pending,frontier=tuple(sorted(frontier)))
         first=retry
-    return RecoveryOutcome(first.problem,first.result,first.radii,first.stage,first.recovered,
-                           bool(open_labels),tuple(sorted(frontier)),first.failed_index,first.reason)
+    return replace(first,pending=bool(open_sources),frontier=tuple(sorted(frontier)))

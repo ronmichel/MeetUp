@@ -35,6 +35,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--side',type=int,default=40)
     parser.add_argument('--repeat',type=int,default=3)
+    parser.add_argument('--fixed-only',action='store_true',help='Compare fixed-target reverse A* on the same host')
     args=parser.parse_args()
     if args.side<4 or args.repeat<1:parser.error('Invalid dimensions')
     raw,nodes=grid(args.side)
@@ -44,6 +45,27 @@ def main():
     corners=[(nodes[i]['lat'],nodes[i]['lon']) for i in (0,args.side-1,-1,-args.side)]
     report={'side':args.side,'graph_build_s':build,'walking_edges':len(profiles['walking'].graph.edges),
             'car_edges':len(profiles['car'].graph.edges),'scenarios':{}}
+    if args.fixed_only:
+        target=corners[2]
+        for modes in (('taxi',),('taxi','walking'),('taxi','taxi','taxi')):
+            count=len(modes);starts=(corners[0],corners[1],corners[3])[:count]
+            begin=time.perf_counter()
+            p=prepare_local_problem(profiles,starts,modes,(1.4,)*count,(5.,)*count,target_point=target,target_radius=5.)
+            prepare_s=time.perf_counter()-begin
+            results={}
+            # Both modes solve identical legal attachments and a fixed target.
+            for name,enabled in (('reference',False),('reverse',True)):
+                times=[]
+                for _ in range(args.repeat):
+                    begin=time.perf_counter();r=p.solve(profiles,reverse_potential=enabled)
+                    times.append(time.perf_counter()-begin)
+                    if not r.routes:raise RuntimeError('No local fixed route')
+                results[name]={'first_s':times[0],'median_s':statistics.median(times),
+                               'settled':r.settled,'meeting_seconds':r.travel_seconds}
+            if abs(results['reference']['meeting_seconds']-results['reverse']['meeting_seconds'])>1e-6:
+                raise RuntimeError('Reverse heuristic changed the exact fixed-target optimum')
+            report['scenarios']['+'.join(modes)]={'prepare_s':prepare_s,**results}
+        print(json.dumps(report,indent=2));return
     for modes in (('taxi','taxi'),('walking','taxi'),('taxi',)*4,('walking',)*4):
         count=len(modes)
         p=prepare_local_problem(profiles,corners[:count],modes,(1.4,)*count,(5.,)*count)

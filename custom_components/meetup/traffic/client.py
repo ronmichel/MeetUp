@@ -16,6 +16,7 @@ from .mvt import decode, MAX_BYTES
 from ..cancellation import drain_owned_task
 
 from ..logutil import DetailLogger, run_debug
+from ..slowlog import capture_message
 _LOG=logging.getLogger(__name__)
 _DETAIL=DetailLogger(__name__)
 MAX_CACHE_BYTES=64*1024*1024
@@ -273,6 +274,7 @@ class Client:
             if not await self.reserve(kind,settings.get('traffic_'+kind+'_limit',190000),settings.get('traffic_reset_day',1)):
                 return None,'budget_exhausted'
         except Exception as exc:
+            capture_message(_LOG.name,'TRAFFIC ledger blocked (%s)',type(exc).__name__,level='WARNING')
             _LOG.warning('TRAFFIC ledger blocked (%s)',type(exc).__name__);return None,'ledger_error'
         # Reservation is durable; if storage was slow, keep the conservative
         # reservation but do not issue an HTTP request after the deadline.
@@ -298,6 +300,7 @@ class Client:
                 if code!=200:
                     if code in (401,403): self.disabled=True
                     self.backoff[kind]=max(self.backoff.get(kind,0),self.clock()+(300 if code==429 else 60))
+                    capture_message(_LOG.name,'TRAFFIC HTTP %s format=%s tile=%s used=%s',code,kind,tile,self.used.get(kind),level='WARNING')
                     _LOG.warning('TRAFFIC HTTP %s format=%s tile=%s used=%s',code,kind,tile,self.used.get(kind))
                     return None,'http_'+str(code)
                 data=bytearray()
@@ -335,6 +338,7 @@ class Client:
         except Exception as exc:
             self.backoff[kind]=max(self.backoff.get(kind,0),self.clock()+60)
             # Never print exception text, response body, request headers or key.
+            capture_message(_LOG.name,'TRAFFIC fetch failed format=%s tile=%s error_type=%s elapsed=%.3fs retry_s=%.1f',kind,tile,type(exc).__name__,self.clock()-started,max(0.,self.backoff[kind]-self.clock()),level='WARNING')
             _LOG.warning('TRAFFIC fetch failed format=%s tile=%s error_type=%s elapsed=%.3fs retry_s=%.1f',kind,tile,type(exc).__name__,self.clock()-started,max(0.,self.backoff[kind]-self.clock()))
             return None,'fetch_error'
         finally:

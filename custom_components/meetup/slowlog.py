@@ -32,6 +32,11 @@ class SlowRefreshCapture:
         self.entry=sha256(str(entry).encode()).hexdigest()[:10]
         self.run=run
         self.version=version
+        self.filename=(f'meetup-slow-{self.utc:%Y%m%dT%H%M%S.%fZ}-'
+                       f'{self.entry}-run{self.run:04d}-{uuid.uuid4().hex[:8]}.log')
+        self.destination=None
+        self.final_written=False
+        self.checkpoint_requested=False
         self.secrets=tuple(str(s) for s in secrets if s)
         self.limit=limit
         self.head=[];self.tail=deque()
@@ -73,19 +78,27 @@ class SlowRefreshCapture:
             # Diagnostics must not change routing or raise on a log argument.
             return
 
+    def _payload(self,elapsed,outcome):
+        header=(f'MeetUp {self.version} | run={self.run:04d} | entry={self.entry}\n'
+                f'Started UTC: {self.utc.isoformat()}\n'
+                f'Duration: {elapsed:.3f}s | outcome={outcome}\n'
+                'Private diagnostic: may contain exact GPS coordinates and entity identifiers.\n\n').encode()
+        gap=(f'\n[... {self.dropped} intermediate records omitted: buffer limit ...]\n\n'.encode()
+             if self.dropped else b'')
+        return (header,*self.head,gap,*self.tail)
+
+    def checkpoint(self,elapsed):
+        """One interim snapshot for a still-running slow computation."""
+        with self.lock:
+            if self.closed or self.checkpoint_requested or elapsed<=SLOW_REFRESH_SECONDS:return None
+            self.checkpoint_requested=True
+            return self._payload(elapsed,'running')
+
     def close(self,elapsed,outcome):
         """Freeze only slow runs; release memory and credentials on every path."""
         with self.lock:
             self.closed=True
-            if elapsed>SLOW_REFRESH_SECONDS:
-                header=(f'MeetUp {self.version} | run={self.run:04d} | entry={self.entry}\n'
-                        f'Started UTC: {self.utc.isoformat()}\n'
-                        f'Duration: {elapsed:.3f}s | outcome={outcome}\n'
-                        'Private diagnostic: may contain exact GPS coordinates and entity identifiers.\n\n').encode()
-                gap=(f'\n[... {self.dropped} intermediate records omitted: buffer limit ...]\n\n'.encode()
-                     if self.dropped else b'')
-                payload=(header,*self.head,gap,*self.tail)
-            else:payload=None
+            payload=self._payload(elapsed,outcome) if elapsed>SLOW_REFRESH_SECONDS else None
             self.head.clear();self.tail.clear()
             self.head_bytes=self.tail_bytes=0
             self.secrets=()
@@ -103,27 +116,32 @@ def capture_message(name,message,*args,level='DEBUG'):
         capture.append(name,message,args,level=level)
 
 
-def save_slow_refresh(capture,payload,directories):
+def save_slow_refresh(capture,payload,directories,final=True):
     """Write one complete UTF-8 file atomically, retaining only recent logs.
 
     A media mount is optional. Do not create a missing /media root; use
     the private configuration fallback if it is absent or not writable.
     """
-    filename=(f'meetup-slow-{capture.utc:%Y%m%dT%H%M%S.%fZ}-'
-              f'{capture.entry}-run{capture.run:04d}-{uuid.uuid4().hex[:8]}.log')
     last_error=None
     with _WRITE_LOCK:
-        for folder in map(Path,directories):
+        # A late checkpoint must never replace a completed log.
+        if capture.final_written:return capture.destination
+        folders=list(map(Path,directories))
+        if capture.destination is not None:
+            folders=list(dict.fromkeys([capture.destination.parent,*folders]))
+        for folder in folders:
             temporary=None
             try:
-                if not folder.parent.exists():raise OSError('log parent unavailable')
+                if folder==Path('/media/meetup') and not folder.parent.is_dir():raise OSError('media mount unavailable')
                 folder.mkdir(mode=0o700,parents=True,exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=folder,prefix='.meetup-',suffix='.tmp',delete=False) as handle:
                     temporary=Path(handle.name)
                     handle.writelines(payload)
-                destination=folder/filename
+                destination=folder/capture.filename
                 os.replace(temporary,destination)
                 temporary=None
+                capture.destination=destination
+                capture.final_written=final
                 # Only rotate files owned by this feature; never other logs.
                 try:
                     files=sorted(folder.glob('meetup-slow-*.log'),key=lambda p:p.name,reverse=True)

@@ -2535,7 +2535,20 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     secrets=(self.settings.get('traffic_api_key'),)) if directories else None
         capture_token=CAPTURE.set(capture)
         outcome='ok'
-        self._refresh_trace=RefreshTrace(self) if debug_enabled(_LOGGER) else None
+        def checkpoint(now):
+            if capture is None:return
+            payload=capture.checkpoint(now-start)
+            if payload is None:return
+            # The normal refresh continues while the single checkpoint is
+            # saved in the executor. A completed log always wins any race.
+            try:
+                job=asyncio.ensure_future(self.hass.async_add_executor_job(save_slow_refresh,capture,payload,directories,False))
+                def done(task):
+                    if not task.cancelled():task.exception()
+                job.add_done_callback(done)
+            except Exception:
+                pass  # final save retries; do not interrupt the watchdog
+        self._refresh_trace=RefreshTrace(self,on_heartbeat=checkpoint) if debug_enabled(_LOGGER) else None
         self.detail('BEGIN refresh version=%s',VERSION)
         try:
             raw = await self._calculate_checked()
@@ -2590,7 +2603,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             raise
         except Exception as exc:
             outcome=type(exc).__name__
-            capture_message(_LOGGER.name,'Unexpected refresh failure: %s: %s',type(exc).__name__,exc,level='ERROR')
+            from traceback import format_exc
+            capture_message(_LOGGER.name,'Unexpected refresh failure: %s',format_exc(),level='ERROR')
             _LOGGER.exception('[%s run=%04d] Unexpected refresh failure after %.3fs',getattr(self,'entry_tag','meetup'),self.run_number,time.monotonic()-start)
             raise
         finally:

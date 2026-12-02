@@ -83,8 +83,9 @@ def install_quiet_refresh_filter(logger):
 
 class RefreshTrace:
     """Report waiting stages at bounded intervals; no background worker."""
-    def __init__(self,coordinator):
+    def __init__(self,coordinator,on_heartbeat=None):
         self.coordinator=coordinator
+        self.on_heartbeat=on_heartbeat
         self.owner=asyncio.current_task()
         self.loop=asyncio.get_running_loop()
         self.started=self.phase_started=time.monotonic()
@@ -96,6 +97,7 @@ class RefreshTrace:
         now=time.monotonic()
         self.coordinator.log("WAIT refresh elapsed=%.1fs phase=%s phase_elapsed=%.1fs",
                              now-self.started,self.phase,now-self.phase_started)
+        if self.on_heartbeat is not None:self.on_heartbeat(now)
         self.handle=self.loop.call_later(HEARTBEAT_SECONDS,self.heartbeat)
 
     def close(self):

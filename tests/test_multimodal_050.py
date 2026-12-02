@@ -1056,3 +1056,34 @@ class EarlyInteriorMinimaxTests(unittest.TestCase):
             b=solve_local(pp,sources,continuous_alight=True)
             self.assertEqual(bool(a.routes),bool(b.routes))
             if a.routes:self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+
+
+class TrafficZoneTargetDomainTests(unittest.TestCase):
+    def test_partial_closure_cut_adds_mapped_target_to_both_models(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import evaluate
+        from tile_test.traffic.matching import Observation
+        w=profile([(1,2,1000,True,True)])
+        c=profile([(1,2,1000,True,True)],car=True)
+        pp={'walking':w,'car':c}
+        class Approach:
+            road_edges={0}
+            def choices(self,extra_fractions=None,**kwargs):
+                return [(0,f,1000*(1.-f)) for f in sorted({1.,*(extra_fractions(0) if extra_fractions else ())})]
+        source=Source('taxi',1.,(at(w,1),),traffic=True,
+                      car_starts=(Attachment(0,0.,0.,Layer.DRIVE),),
+                      car_targets=(Attachment(0,1.,0.,Layer.DRIVE),))
+        p=LocalProblem((source,),(w.graph.nodes[1],),w.graph.nodes[2],((at(w,2),),),(frozenset(),),False,(Approach(),))
+        obs={(0,True):Observation(math.inf,math.inf,math.inf,'vector',closed=((.6,1.),)),
+             (0,False):Observation(100.,100.,100.,'vector')}
+        pieces={(0,True):((0.,.6,100.),(.6,1.,math.inf))}
+        class Matcher:
+            def observations(self,*args,**kwargs):return obs,pieces,{},0
+            def cost_overlay(self,*args):return {(0,True):math.inf},pieces
+        state={}
+        static,lower,nominal,upper,*_=evaluate(p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        extended=state['problem']
+        self.assertIn(Attachment(0,.6,400.,Layer.DRIVE),extended.sources[0].car_targets)
+        self.assertEqual(len(p.sources[0].car_targets),1)
+        self.assertLessEqual(lower.travel_seconds,upper.travel_seconds+1e-8)
+        self.assertLess(upper.travel_seconds,1000.)

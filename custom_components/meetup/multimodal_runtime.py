@@ -4,7 +4,7 @@ Legacy Walking and strict Car-only dispatch remain untouched. This module
 owns no OSM tiles or traffic client; it consumes the coordinator's current
 maintenance-locked graph and pinned Run.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from functools import partial
 from math import inf,isfinite
 import time
@@ -262,6 +262,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 c._layered_traffic_witness=(witness_key,inp.points,run.witness_items) if run.witness_items else None
                 check_cancelled(cancel)
                 static=traffic.static
+                if traffic.problem is not None:
+                    problem=traffic.problem
+                    outcome=replace(outcome,problem=problem)
                 if traffic.upper.routes:
                     selected=traffic.upper;overlay=traffic.upper_overlay;allowed=traffic.allowed;stops=traffic.stops;verified=True
                 elif traffic.nominal is not None and traffic.nominal.routes:

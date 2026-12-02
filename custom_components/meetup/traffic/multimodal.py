@@ -39,6 +39,7 @@ class TrafficResult:
     features: int = 0
     vector_tiles: frozenset = frozenset()
     raster_tiles: frozenset = frozenset()
+    problem: object = None
     # Lower and upper are local to the same frozen transfer model.
     @property
     def gap(self):
@@ -190,10 +191,17 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
     upper,allowed,stops=upper_model(profiles['car'],obs,pieces)
     lower=lower_model(profiles['car'],obs,pieces)
     matched_s=time.monotonic()-started
+    base_problem=problem
+    problem=problem.with_traffic_targets((nominal_overlay,lower,upper),stops,cancel=cancel)
+    domain=(problem.sources,problem.target_attachments)
+    if state.get('target_domain')!=domain:
+        state.pop('static',None);state.pop('models',None)
+        state['target_domain']=domain
+    state['problem']=problem
     candidates=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
                                   overlays=(nominal_overlay,lower,upper),stop_ranges=(stops,),cancel=cancel)
     if 'base_cuts' not in state:
-        state['base_cuts']=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,cancel=cancel)
+        state['base_cuts']=candidate_transfers(profiles,base_problem.sources,target_attachments=base_problem.target_attachments,cancel=cancel)
     topology_s=0.;static_s=0.;lower_s=0.;nominal_s=0.;upper_s=0.
     if state.get('cuts')!=candidates or 'topology' not in state:
         tick=time.monotonic();state['topology']=SplitTopology(profiles,candidates,cancel=cancel)
@@ -205,7 +213,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
     static=state.get('static')
     if static is None:
         tick=time.monotonic()
-        static=static_base if static_base is not None and candidates==state['base_cuts'] else topology.solve(problem.sources,**kwargs)
+        static=static_base if static_base is not None and problem is base_problem and candidates==state['base_cuts'] else topology.solve(problem.sources,**kwargs)
         state['static']=static;static_s=time.monotonic()-tick
     if static.routes and all(not source.traffic or (source.mode!='car' and
             route.car_stop is None and not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
@@ -384,4 +392,4 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
     run.witness_items=tuple(('vector',t) for t in sorted(set(vector),key=lambda t:(t not in used_tiles,t))
                             if t in used_tiles or reason=='local_within_tolerance')
     return TrafficResult(static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops,reason,expiries,
-                         state['obs'],state['pieces'],state['counts'],state['features'],frozenset(vector),frozenset(raster))
+                         state['obs'],state['pieces'],state['counts'],state['features'],frozenset(vector),frozenset(raster),state['problem'])

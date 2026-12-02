@@ -167,6 +167,39 @@ class LocalProblem:
     geometric: bool = False
     target_approaches: tuple = ()
 
+    def with_traffic_targets(self,overlays=(),stop_ranges=None,*,cancel=None):
+        """Unite mapped zone egress candidates across all compared models.
+
+        Provider cut positions are not free straight-line connectors. A
+        cut contributes only when ZoneApproach supplies a real pedestrian
+        witness inside the existing target domain. No radius is changed.
+        """
+        if self.target_point is None or not any(self.target_approaches):return self
+        cuts={}
+        for overlay in overlays:
+            if overlay is None:continue
+            for n,((j,_),rows) in enumerate(overlay.pieces.items()):
+                if n&255==0:check_cancelled(cancel)
+                cuts.setdefault(j,set()).update(f for lo,hi,_ in rows for f in (lo,hi) if 0.<f<1.)
+        for n,(j,rows) in enumerate((stop_ranges or {}).items()):
+            if n&255==0:check_cancelled(cancel)
+            cuts.setdefault(j,set()).update(f for lo,hi in rows for f in (lo,hi) if 0.<f<1.)
+        if not any(cuts.values()):return self
+        sources=list(self.sources);targets=list(self.target_attachments);changed=False
+        for i,(source,approach) in enumerate(zip(sources,self.target_approaches)):
+            if approach is None or not source.traffic or not any(cuts.get(j) for j in approach.road_edges):continue
+            choices=approach.choices(extra_fractions=lambda j:cuts.get(j,()),cancel=cancel)
+            original=targets[i] if source.mode=='car' else source.car_targets
+            by_position={(a.edge,a.fraction):a for a in original}
+            for j,f,d in choices:
+                if (j,f) not in by_position:
+                    by_position[j,f]=Attachment(j,f,d/source.walking_mps,Layer.DRIVE if source.mode=='taxi' else None)
+                    changed=True
+            rows=tuple(by_position.values())
+            if source.mode=='car':targets[i]=rows
+            else:sources[i]=replace(source,car_targets=rows)
+        return replace(self,sources=tuple(sources),target_attachments=tuple(targets)) if changed else self
+
     def solve(self,profiles,*,overlay=None,interior_transfers=True,cancel=None,**kwargs):
         kwargs.setdefault('geometric',self.geometric)
         if interior_transfers and any(s.mode=='taxi' for s in self.sources):

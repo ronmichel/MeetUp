@@ -65,6 +65,7 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
                                     alternative_walk=alternatives,strict_starts=strict,cancel=cancel)
         except SnapError as exc:
             return RecoveryOutcome(None,None,radii,stage,(),False,(),exc.index,str(exc))
+        p=p.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
         r=p.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,
                   open_nodes=open_nodes,cancel=cancel)
         return RecoveryOutcome(p,r,radii,stage,tuple(sorted(alternatives)),False,())

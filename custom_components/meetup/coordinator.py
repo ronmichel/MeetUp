@@ -1495,6 +1495,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # yields before each network batch if the map can still improve.
         self._traffic_map_first=True
         self._search_tile_memo=OrderedDict()
+        self._layered_refinement_budget=dict(max_solves=2,max_samples=8,max_segments=512)
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
                                local_search_cache_hits=0,local_search_pbf_tiles_generated=0,local_tile_reads=0)
@@ -1505,6 +1506,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._map_priority_result=None
             self._search_perf=None
             self._search_tile_memo=None
+            self._layered_refinement_budget=None
 
     def require_current_mode(self):
         generation=getattr(self,'_mode_generation_snapshot',None)

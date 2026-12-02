@@ -771,6 +771,13 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(result['lower_bound_seconds'],result['travel_seconds'])
             self.assertAlmostEqual(result['travel_seconds'],30.,delta=.1)
             self.assertEqual(result['car_start_snap_correction_seconds'][1],0.)
+            # AP13.3a's local continuous floor is tight on this road.
+            # AP13.3b must skip additional solves without converting the
+            # local certificate into a global geographic proof.
+            self.assertTrue(result['multimodal_loaded_continuous_within_tolerance'])
+            self.assertEqual(result['multimodal_refinement_reason'],'loaded_within_tolerance')
+            self.assertEqual(result['multimodal_refinement_solves'],0)
+            self.assertFalse(result['multimodal_refinement_improved'])
 
 
     async def test_coordinator_joint_recovery_selects_wider_car_reference(self):

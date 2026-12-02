@@ -17,11 +17,12 @@ from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
 from .multimodal_domain_bounds import continuous_domain_bounds
+from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
 from .routing import distance,interpolate,SnapError
 from .search import SAFETY_M
 from .traffic.lazy import Run
 from .traffic.matching import Matcher
-from .traffic.multimodal import path_metadata
+from .traffic.multimodal import path_metadata,needed
 from .uncertainty import empty_estimate
 
 
@@ -226,10 +227,37 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # recovery domains and tolerance. Do not retain cancellation callbacks.
     execute=getattr(c,'_executor_job',c.hass.async_add_executor_job)
     tolerance=c.tolerance_seconds()
+    # Share optional work across ALL graph expansions in this map search.
+    # Direct solver calls (tests/diagnostics) receive the same small default.
+    radii=tuple(max(a,b) for a,b in zip(inp.expanded,inp.car_expanded))
+    full_snap_coverage=clean and all(coverage.contains(p) and coverage.clearance(p)>r+SAFETY_M
+                                    for p,r in zip(inp.points,radii))
+    refinement_budget=getattr(c,'_layered_refinement_budget',None)
+    def remaining():
+        return dict(refinement_budget) if refinement_budget is not None else dict(max_solves=2,max_samples=8,max_segments=512)
+    def charge(result):
+        if result is not None and refinement_budget is not None:
+            for k,v in (('max_solves',result.solves),('max_samples',result.samples),('max_segments',result.scanned)):
+                refinement_budget[k]=max(0,refinement_budget[k]-v)
+    refinement_enabled=bool(full_snap_coverage and not getattr(c,'_defer_wide_snap',False)
+        and not getattr(c,'_recheck_cache_only',False) and not getattr(c,'_traffic_pause',False))
     key=(inp,coverage.keys,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
+    def refine_static(p):
+        return refine_candidates(profiles,
+            (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible),
+            p.continuous_bounds,p.floors,tolerance=tolerance,open_nodes=index.nodes,
+            enabled=refinement_enabled and not any(b.reference.pending for b in p.branches),
+            cancel=cancel,**remaining())
     memo=getattr(c,'_layered_static_memo',None)
     if memo is not None and memo[0] is profiles and memo[1]==key:
         plan=memo[2]
+        extra=plan.static_refinement
+        if not inp.traffic and refinement_enabled and all(remaining().values()) and (
+                extra is None or (extra.attempted==0 and extra.reason in ('deferred_map_or_cache','work_limit'))):
+            extra=await execute(partial(refine_static,plan))
+            check_cancelled(cancel);charge(extra)
+            plan=replace(plan,static_refinement=extra)
+            c._layered_static_memo=(profiles,key,plan)
     else:
         def build_plan():
             car_expanded=inp.mobile_values(inp.car_expanded)
@@ -241,14 +269,16 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
-            return replace(p,continuous_bounds=bounds)
+            p=replace(p,continuous_bounds=bounds)
+            return p if inp.traffic else replace(p,static_refinement=refine_static(p))
         plan=await execute(build_plan)
         check_cancelled(cancel)
+        charge(plan.static_refinement)
         c._layered_static_memo=(profiles,key,plan) if plan.best is not None else None
+    refinement=plan.static_refinement
     branch=plan.best
     outcome=plan.native if branch is None else branch.lifted
     # The winning branch cannot shrink the map-search envelope.
-    radii=tuple(max(a,b) for a,b in zip(inp.expanded,inp.car_expanded))
     free=tuple(r if m in ('car','taxi') else 0. for m,r in zip(inp.modes,radii))
     frontier=tuple(sorted({k for b in plan.branches for k in b.reference.frontier}))
     pending=any(b.reference.pending for b in plan.branches)
@@ -267,16 +297,16 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     static_with_labels=static
     static_problem=problem
     static_outcome=outcome
-    def proof(r,upper=inf):
-        return geographic_proof(profiles,problem,r,coverage,ordered_candidates,
-                    inp.mobile_values(inp.caps),outcome.radii,
-                    clean=clean and not outcome.pending and not outcome.recovered,
+    def proof(r,upper=inf,proof_outcome=None):
+        o=outcome if proof_outcome is None else proof_outcome
+        return geographic_proof(profiles,o.problem,r,coverage,ordered_candidates,
+                    inp.mobile_values(inp.caps),o.radii,
+                    clean=clean and not o.pending and not o.recovered,
                     upper_seconds=upper,open_nodes=index.nodes,cancel=cancel)
     static_proof=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static)
     static_ready=static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
-    full_snap_coverage=clean and all(coverage.contains(p) and coverage.clearance(p)>r+SAFETY_M
-                                    for p,r in zip(inp.points,radii))
     selected=static;overlay=None;allowed=None;stops=None
+    finite_outcome=None
     traffic=None;verified=not inp.traffic
     no_car_traffic=bool(inp.traffic and not _uses_traffic(problem,static))
     joint_traffic=None
@@ -343,31 +373,71 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     c._traffic_meta=dict(traffic_status='unavailable',traffic_reason=blocked,traffic_verified=False,
                         traffic_map_deferred=False)
                     return None,False
+                # Every candidate below was verified against the same
+                # final pinned snapshot by refine_joint_domains.
+                if chosen.verified:
+                    rows=tuple(RefinementCandidate(row.branch,
+                        row.traffic.problem if row.traffic.problem is not None else row.branch.lifted.problem,
+                        row.result,row.traffic.upper_overlay,row.traffic.allowed,row.traffic.stops,row)
+                        for row in joint_traffic.evaluated if row.verified)
+                    refinement=await execute(partial(refine_candidates,profiles,rows,plan.continuous_bounds,
+                        plan.floors,tolerance=tolerance,open_nodes=index.nodes,
+                        enabled=refinement_enabled and bool(run.snapshot) and not pending,
+                        cancel=cancel,**remaining()))
+                    check_cancelled(cancel)
+                    charge(refinement)
+                    if refinement.improved:chosen=refinement.chosen.payload
                 branch=chosen.branch;outcome=branch.lifted;traffic=chosen.traffic
                 static=traffic.static
                 problem=traffic.problem if traffic.problem is not None else outcome.problem
                 outcome=replace(outcome,problem=problem)
+                finite_outcome=outcome
                 selected=chosen.result;verified=chosen.verified
                 if verified:overlay=traffic.upper_overlay;allowed=traffic.allowed;stops=traffic.stops
                 else:overlay=traffic.overlay
+                improved=bool(refinement and refinement.improved)
+                path_traffic=traffic
+                if improved:
+                    selected=refinement.chosen.result;problem=refinement.chosen.problem
+                    outcome=replace(outcome,problem=problem)
+                    # Keep finite optimistic/static diagnostics on their
+                    # ORIGINAL domain. Only the path metadata uses the new
+                    # upper witness. No new network data are requested.
+                    path_traffic=replace(traffic,upper=selected,problem=problem)
+                    used=await execute(needed,selected,problem.sources,matcher)
+                    if used:
+                        items=tuple(('vector',t) for t in sorted(used&traffic.vector_tiles))
+                        run.witness_items=tuple(dict.fromkeys(items+run.witness_items))[:run.max_requests]
+                        expiries=tuple(v.expires for (k,t),v in run.snapshot.items()
+                            if (k=='vector' and t in traffic.vector_tiles) or (k=='raster' and t in traffic.raster_tiles))
+                        run.used_expiries=tuple(sorted(set(run.used_expiries+expiries)))
+                        c._traffic_expiry=min(run.used_expiries,default=None)
+                        c._layered_traffic_witness=(witness_key,inp.points,run.witness_items) if run.witness_items else None
                 no_car_traffic=not _uses_traffic(problem,selected)
-                details=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(path_metadata,selected,problem,profiles,traffic,matcher)
-                local_complete=bool(verified and traffic.gap is not None and traffic.gap<=tolerance+1e-8)
+                details=await execute(path_metadata,selected,problem,profiles,path_traffic,matcher)
+                local_complete=bool(not improved and verified and traffic.gap is not None and traffic.gap<=tolerance+1e-8)
                 status=('green_interval_model' if details['traffic_path_states'].get('raster_green') else 'vector_model') if local_complete else ('partial' if verified or any(v for k,v in details['traffic_path_states'].items() if k!='unknown') else 'pending')
                 meta=dict(details,traffic_status=status,traffic_reason=traffic.reason,traffic_verified=verified,
                           traffic_model_complete=local_complete,traffic_path_model_complete=verified,
-                          traffic_local_lower_seconds=traffic.optimistic.travel_seconds if traffic.optimistic.routes else None,
-                          traffic_local_gap_seconds=traffic.gap,
+                          traffic_local_lower_seconds=traffic.optimistic.travel_seconds if not improved and traffic.optimistic.routes else None,
+                          traffic_local_gap_seconds=None if improved else traffic.gap,
                           traffic_pending=traffic.reason in ('osm_first','refresh_limit'))
                 for name in ('traffic_green_nominal_individual_seconds','traffic_green_upper_individual_seconds'):
                     if name in meta:meta[name]=inp.expand(meta[name],0.)
+    if not inp.traffic and refinement is not None and refinement.improved:
+        branch=refinement.chosen.branch;finite_outcome=branch.lifted
+        static=finite_outcome.result;problem=refinement.chosen.problem
+        outcome=replace(finite_outcome,problem=problem)
+        selected=refinement.chosen.result
+    if finite_outcome is None:finite_outcome=outcome
+    improved=bool(refinement is not None and refinement.improved)
     c._traffic_meta=meta
     data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(pack,profiles,inp,outcome,selected,overlay,cancel=cancel))
     check_cancelled(cancel)
     # Keep the finite proof solely as a diagnostic; it cannot exclude
     # continuous transfers or other conditional GPS domains.
-    bound=(static_proof if static is static_with_labels and problem is static_problem and outcome is static_outcome else
-           await execute(proof,static,selected.travel_seconds))
+    bound=(static_proof if static is static_with_labels and finite_outcome.problem is static_problem and finite_outcome is static_outcome else
+           await execute(proof,static,selected.travel_seconds,finite_outcome))
     finite_lower=bound.lower_seconds
     if traffic is not None and bound.snap_covered and traffic.optimistic.routes:
         finite_lower=max(finite_lower,min(traffic.optimistic.travel_seconds,bound.outside_seconds))
@@ -392,14 +462,24 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_pruned=len(plan.pruned),
                 multimodal_recovery_unresolved=len(joint_traffic.unresolved if joint_traffic else plan.unresolved),
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,
-                multimodal_finite_lower_seconds=min(finite_lower,selected.travel_seconds),
-                multimodal_finite_within_tolerance=bool(bound.snap_covered and verified and
+                multimodal_finite_lower_seconds=None if improved else min(finite_lower,selected.travel_seconds),
+                multimodal_finite_within_tolerance=bool(not improved and bound.snap_covered and verified and
                     selected.travel_seconds-finite_lower<=tolerance+1e-8),
                 multimodal_global_lower_seconds=lower,
                 multimodal_selected_snap_domain_m=list(data['snap_domain_m']),
                 multimodal_search_snap_domain_m=list(radii),gps_free_snap_m=free,
                 gps_snap_frontier_keys=frontier,gps_snap_network_pending=pending,
                 walking_snap_network_pending=pending)
+    if refinement is not None:
+        data.update(multimodal_refinement_reason=refinement.reason,
+                    multimodal_refinement_attempted=refinement.attempted,
+                    multimodal_refinement_solves=refinement.solves,
+                    multimodal_refinement_samples=refinement.samples,
+                    multimodal_refinement_scanned=refinement.scanned,
+                    multimodal_refinement_pruned=refinement.pruned,
+                    multimodal_refinement_improved=improved,
+                    multimodal_refinement_gain_seconds=refinement.initial.result.travel_seconds-selected.travel_seconds
+                        if improved else 0.)
     if continuous is not None:
         # Distinguish loaded-map bounds from bounds conditional on a
         # full-way extension with known source edges. Neither can prove
@@ -434,7 +514,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_bound_scope='joint_recovery_continuous_geometric',
                     traffic_incumbent_seconds=selected.travel_seconds if verified else None,
                     traffic_joint_model_within_tolerance=within,
-                    traffic_model_local_within_tolerance=bool(traffic is not None and traffic.gap is not None
+                    traffic_model_local_within_tolerance=bool(not improved and traffic is not None and traffic.gap is not None
                                                                and traffic.gap<=tolerance+1e-8) or bool(traffic is None and verified and all_no_car),
                     traffic_model_complete=within,
                     traffic_model_gap_seconds=gap if verified else None,

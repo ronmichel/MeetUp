@@ -22,6 +22,7 @@ class JointPlan:
     solves: int
     cache_hits: int
     continuous_bounds: object = None
+    static_refinement: object = None
 
     @property
     def native(self):

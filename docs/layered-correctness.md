@@ -455,3 +455,53 @@ No claim of a universal speed or latency improvement is made until
 full CI and benchmarks. The next integration step must use the loaded
 gap for bounded candidate refinement and resolve the remaining
 attachment-coverage premise before stronger global certification.
+
+### AP13.3b: bounded adaptive improvement of verified joint witnesses
+
+The loaded continuous lower bound can now prevent redundant refinement:
+if it already reaches the selected feasible upper within tolerance,
+there are no extra solver calls. Otherwise refine evaluated branches in
+order of admissible floors (finite times only break ties). Reuse each
+branch's real finite incumbent instead of solving it again. The
+existing AP12 interval sampler is bounded by a shared maximum of two
+extra solver calls, eight samples and 512 scanned segments per map
+search, not per recovery branch or tile activation. Initial interval
+creation is bounded separately. Profiles over 50,000 combined edges,
+unsealed snap coverage, deferred wide recovery, cache-only retries
+and traffic pause skip optional refinement. The limits are initial
+engineering defaults, not measured regional performance guarantees.
+
+Static refinements are cached alongside the immutable joint plan but
+do not modify the original reference outcomes. Traffic refinement
+runs only after comparison on the final pinned snapshot and only
+uses verified upper witnesses, the matching upper overlay, allowed
+arcs and legal stop intervals. No new HTTP calls are made. A strictly
+faster real witness from another branch can win; a rejected sample or
+worse result cannot replace the original. Restore the selected route's
+matching domain and update its evidence hints and expiry information.
+An expanded candidate domain invalidates comparison with the old
+finite optimistic optimum; suppress that diagnostic rather than
+clamping it into a false certificate.
+
+This uses AP12's bounded candidate refinement; it does not enumerate
+all affine path templates, close every continuous interval or resolve
+the unknown-OSM-attachment premise. The global geometric floor is
+unchanged. Unexamined branches and intervals still retain their
+independent bounds.
+
+Shared-segment sampling gives priority to the actual feasible witness's
+segments rather than regional insertion order. This is a ranking hint
+only; untouched intervals remain covered by the independent floor.
+A transient budget/coverage skip is retried when the same cached
+static plan is later eligible; a completed bounded refinement is
+reused. Candidate changes below numerical roundoff do not displace
+the incumbent.
+
+Local verification: nine isolated regression tests (including six joint
+scheduler tests and the three non-OSM adapter cases) and 2,500 randomized
+scheduler comparisons with one to 81 reference configurations passed.
+The randomized provider is a deterministic seeded synthetic solver;
+it tests allocation, selected-domain identity, retaining the best
+verified witness and bound consistency, not physical OSM routing.
+The additional real stopping-domain test and Coordinator fast-path
+assertions require repository CI.

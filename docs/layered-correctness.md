@@ -101,3 +101,23 @@ or future traffic certificate. The static incumbent must never prune
 a later traffic snapshot; each new model requires a fresh ledger.
 Coordinator/traffic integration still requires a shared provider
 refinement loop and global geographic/continuous-domain proof.
+
+## Spherical radius partition (AP10)
+
+The fixed-zone road domain now includes the intersections of the actual
+great-circle road geometry with the configured target radius, not just
+the nearest projection and OSM endpoints. Distance along a shorter
+great-circle arc is monotone between projections of the target and its
+antipode. Crossing roots are bracketed inward to floating-point precision;
+no fixed-distance sampling is used. Closed intervals, including a
+representable tangent, are retained without merging excluded gaps.
+
+These candidates must still have a real directed walking egress via
+`ZoneApproach`. No new straight-line connector is introduced. The same
+zone approach is used by Car and Taxi. The shared partition primitive
+preserves short distinct cuts for the split topology.
+
+This establishes the geographic radius boundaries, not yet the full
+continuous transfer theorem (in particular coupled boarding/alighting
+and all endpoint/eligibility cases). It does not upgrade the global
+optimality scope.

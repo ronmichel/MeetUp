@@ -16,6 +16,7 @@ from .cancellation import check_cancelled
 from .driving import Arc,Profile,CostOverlay
 from .routing import Edge,Graph,interpolate
 from .multimodal import Layer,Segment,Transfer,solve_local
+from .multimodal_partition import partition_fractions
 
 
 def _max_node(graph):
@@ -172,8 +173,9 @@ class SplitTopology:
             if (not 0<=u<v or key not in walk.meeting_segments or key not in car.meeting_segments
                     or walk.graph.nodes[u]!=car.graph.nodes[u] or walk.graph.nodes[v]!=car.graph.nodes[v]):
                 raise ValueError('Transfer must be on the same eligible OSM segment')
-            fs=sorted(set(fractions))
-            if any(not isfinite(f) or not 0.<f<1. for f in fs):raise ValueError('Invalid transfer fraction')
+            fractions=tuple(fractions)
+            if any(not isfinite(f) or not 0.<f<1. for f in fractions):raise ValueError('Invalid transfer fraction')
+            fs=partition_fractions(fractions)[1:-1]
             shared=[]
             # Merge only fractions indistinguishable in either orientation.
             # Do not discard genuine short closure intervals by metric epsilon.

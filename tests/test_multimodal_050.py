@@ -1078,6 +1078,65 @@ class TaxiCarStopDominanceTests(unittest.TestCase):
         self.assertEqual(path_evidence(r,(source,),c)[0][0],{(0,True),(0,False)})
 
 
+class ContinuousRadiusPartitionTests(unittest.TestCase):
+    def test_radius_cuts_on_spherical_arc(self):
+        from tile_test.multimodal_partition import radius_intervals
+        from tile_test.routing import distance,interpolate
+        p=profile([(1,2,100.,True,True)]).graph
+        a,b=p.nodes[1],p.nodes[2]
+        center=interpolate(a,b,.5)
+        radius=distance(a,b)*.2
+        rows=radius_intervals(p,0,center,radius)
+        self.assertEqual(len(rows),1)
+        lo,hi=rows[0]
+        self.assertAlmostEqual(lo,.3,places=7)
+        self.assertAlmostEqual(hi,.7,places=7)
+        for f in (lo,hi):
+            self.assertLessEqual(distance(center,interpolate(a,b,f)),radius)
+        self.assertEqual(radius_intervals(p,0,center,1000.),((0.,1.),))
+        self.assertEqual(radius_intervals(p,0,(49.,11.),1.),())
+        # Endpoint and tiny intervals must not be discarded.
+        lo,hi=radius_intervals(p,0,a,.001)[0]
+        self.assertEqual(lo,0.)
+        self.assertGreater(hi,0.)
+        self.assertLessEqual(distance(a,interpolate(a,b,hi)),.001)
+
+    def test_reversed_arc_and_partition_preserve_short_cuts(self):
+        from tile_test.multimodal_partition import radius_intervals,partition_fractions
+        from tile_test.routing import interpolate,distance
+        p=profile([(1,2,100.,True,True),(2,1,100.,True,True)]).graph
+        a,b=p.nodes[1],p.nodes[2];center=interpolate(a,b,.3)
+        radius=distance(a,b)*.1
+        lo,hi=radius_intervals(p,0,center,radius)[0]
+        l,r=radius_intervals(p,1,center,radius)[0]
+        self.assertAlmostEqual(lo,1.-r,places=7)
+        self.assertAlmostEqual(hi,1.-l,places=7)
+        self.assertEqual(partition_fractions((.5,.500000000001),(.5,.75)),
+                         (0.,.5,.500000000001,.75,1.))
+        with self.assertRaises(ValueError):partition_fractions((float('nan'),))
+
+    def test_zone_radius_boundary_is_a_real_egress_candidate(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        from tile_test.routing import distance,interpolate
+        a=(48.,11.);b=east(a,300.)
+        pp=profiles(raw([a,b],[((1,2),{'maxspeed':'36'})]))
+        # Walking is deliberately faster than the car, so a strict car
+        # prefers the first legal parking position on the radius boundary.
+        problem=prepare_local_problem(pp,(a,),('car',),(20.,),(5.,),
+                                      target_point=b,target_radius=100.)
+        result=problem.solve(pp)
+        self.assertTrue(result.routes)
+        route=result.routes[0]
+        edge=pp['car'].graph.edges[route.target.edge]
+        pos=interpolate(pp['car'].graph.nodes[edge.u],pp['car'].graph.nodes[edge.v],route.target.fraction)
+        self.assertAlmostEqual(distance(pos,b),100.,places=4)
+        self.assertAlmostEqual(route.target.seconds,5.,places=4)
+        self.assertLess(result.travel_seconds,30.)
+        self.assertTrue(route_features(pp,problem.sources[0],route,a,b,
+                        zone_approach=problem.target_approaches[0]))
+
+
 class TaxiFixedCarDominanceTests(unittest.TestCase):
     def test_explicit_car_target_on_unshared_road(self):
         from tile_test.multimodal_split import SplitTopology

@@ -58,6 +58,48 @@ class JointLazyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(result)
         self.assertFalse(meta['traffic_model_complete'])
 
+    async def test_speculative_rejection_rechecks_optimistic_gate(self):
+        args,a,b,c,slow=detours()
+        initial,bb=solve_profiles(**args)
+        client=FakeClient({('vector',b):()})
+        client.cache['vector',a]=Tile((slow,),time.monotonic()+120)
+        calls=[]
+        async def gate(candidate,bounds,obs,rasters):
+            calls.append(dict(bounds))
+            return not bounds.get('traffic_gate_speculative')
+        result,_,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),Matcher(args['profiles']['car']),
+                                    self.execute,args,initial,bb,{0},before_fetch=gate)
+        self.assertTrue(calls[0]['traffic_gate_speculative'])
+        self.assertTrue(any(v.get('traffic_optimistic_model') for v in calls[1:]))
+        self.assertTrue(client.calls)
+        self.assertNotEqual(meta['traffic_reason'],'osm_first')
+
+    async def test_speculative_rejection_with_actual_closure_reaches_real_gate(self):
+        args,a,b,c,slow=detours()
+        initial,bb=solve_profiles(**args)
+        # Close the direct central road in both directions. The missing
+        # detour tile still needs observations, regardless of that closure.
+        graph=args['profiles']['car'].graph
+        edge=graph.edges[1]
+        x,y=graph.nodes[edge.u],graph.nodes[edge.v]
+        features=(Feature((x,y),'residential',0.,0.,True,True),
+                  Feature((y,x),'residential',0.,0.,True,True))
+        client=FakeClient({})
+        client.cache['vector',a]=Tile(features,time.monotonic()+120)
+        calls=[]
+        async def gate(candidate,bounds,obs,rasters):
+            calls.append((bool(bounds.get('traffic_gate_speculative')),
+                          any(o.estimate==math.inf for o in obs.values())))
+            return not bounds.get('traffic_gate_speculative')
+        result,_,meta,_=await route(client,{'traffic_strategy':'vector'},Run.start(),Matcher(args['profiles']['car']),
+                                    self.execute,args,initial,bb,{0},before_fetch=gate)
+        self.assertTrue(calls[0][0])
+        self.assertTrue(calls[0][1])
+        self.assertIn((False,True),calls)
+        self.assertTrue(client.calls)
+        self.assertIsNotNone(result)
+        self.assertNotEqual(meta['traffic_reason'],'osm_first')
+
     async def test_static_shortcut_avoids_all_alternative_tiles(self):
         args,a,b,c,_=detours();p=Matcher(args['profiles']['car']);r,bb=solve_profiles(**args)
         client=FakeClient({})
@@ -75,13 +117,14 @@ class JointLazyTests(unittest.IsolatedAsyncioTestCase):
         client=FakeClient({('vector',a):(slow,)})
         decisions=[]
         async def gate(candidate,bounds,obs,rasters):
-            decisions.append(candidate['travel_seconds'])
+            decisions.append((candidate['travel_seconds'],bool(bounds.get('traffic_gate_speculative'))))
             return len(decisions)==1
         run=Run.start()
         result,_,meta,_=await route(client,{},run,p,self.execute,args,r,bb,{0},before_fetch=gate)
         self.assertEqual(client.calls,[('vector',a)])
-        self.assertEqual(len(decisions),2)
-        self.assertGreater(decisions[1],decisions[0])
+        self.assertGreaterEqual(len(decisions),2)
+        self.assertGreater(decisions[1][0],decisions[0][0])
+        self.assertFalse(decisions[-1][1])
         self.assertEqual(meta['traffic_reason'],'osm_first')
         self.assertTrue(meta['traffic_pending'])
         self.assertEqual(result['travel_seconds'],meta['traffic_incumbent_seconds'])

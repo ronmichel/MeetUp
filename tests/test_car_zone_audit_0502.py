@@ -269,3 +269,24 @@ class FixedZoneAudit(unittest.TestCase):
         self.assertIsNone(batch)
         self.assertEqual(status,'time_limit')
         self.assertGreater(result['travel_seconds'],0.)
+
+    def test_normal_zone_graph_does_not_eagerly_build_wider_graph(self):
+        from tile_test.zone_approach import ZoneWalkingGraphs,get_approach
+        a=BASE;b=east(a,100)
+        pp=profiles(raw([a,b],[((1,2),{})]))
+        local=pp['walking'].graph
+        full=profiles(raw([a,b,north(b,50)],[((1,2,3),{})]))['walking'].graph
+        calls=[]
+        def build(cancel):
+            calls.append(cancel)
+            return full
+        graphs=ZoneWalkingGraphs(local,{100.},build)
+        cache={}
+        normal=get_approach(pp['car'],graphs,b,100.,cache)
+        self.assertIs(normal.walk,local)
+        self.assertEqual(calls,[])
+        current_cancel=lambda:False
+        wider=get_approach(pp['car'],graphs,b,500.,cache,cancel=current_cancel)
+        self.assertIs(wider.walk,full)
+        self.assertIs(get_approach(pp['car'],graphs,b,500.,cache),wider)
+        self.assertEqual(calls,[current_cancel])

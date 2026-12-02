@@ -241,7 +241,6 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     while True:
         check_cancelled(cancel)
         gate_preapproved=False
-        gate_rejected=False
         fresh=run.snapshot
         vector_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='vector' and strategy!='raster' and relevant(tile)}
         raster_tiles={tile:v for (kind,tile),v in fresh.items() if kind=='raster' and strategy!='vector' and (green_intervals or tile not in vector_tiles) and relevant(tile)}
@@ -305,7 +304,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                             radius=min(float(settings.get('car_gps_recovery_m',500)),float(acc or 0.))
                             coverage=solve_kwargs.get('coverage')
                             if coverage is not None:
-                                radius=min(radius,max(0.,coverage.clearance(solve_kwargs['points'][i])-2.))
+                                radius=min(radius,max(0.,coverage.clearance(solve_kwargs['points'][i])-2.01))
                             if radius>d:
                                 pf=position_allowed(profile,costs,pieces)
                                 alternate=await execute(open_gps_recovery_choice,profile,solve_kwargs['points'][i],radius,pf,
@@ -348,9 +347,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 # Do not prioritize downloads over map expansion. If the
                 # nominal gate rejects, fall back to the regular proof.
                 if defer and before_fetch is not None:
-                    defer=await before_fetch(result,bounds,obs,raster_tiles)
+                    defer=await before_fetch(result,{**bounds,'traffic_gate_speculative':True,
+                        'traffic_gate_recovery':active_kwargs is not solve_kwargs},obs,raster_tiles)
                     gate_preapproved=defer
-                    gate_rejected=not defer
             if defer:
                 incumbent=optimistic=None;optimistic_bounds={};relaxed=True;local_gap=None
                 proof_pending=True;proof_deferred+=1
@@ -369,8 +368,6 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         if local_gap is not None and local_gap<=tolerance+1e-8:
             _DETAIL.debug('TRAFFIC model stop incumbent=%.3f lower=%.3f gap=%.3f',incumbent['travel_seconds'],optimistic['travel_seconds'],local_gap)
             break
-        if gate_rejected:
-            blocked='osm_first';break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
         query_result=optimistic if optimistic is not None and (incumbent is not None or result is None) else result or incumbent
@@ -450,6 +447,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         gate_candidate=optimistic if optimistic is not None else query_result
         gate_bounds=({**optimistic_bounds,'traffic_optimistic_model':not relaxed or optimistic_bounds.get('optimistic_boundary',False),
                       'traffic_relaxed_snap_domain':relaxed} if gate_candidate is optimistic else bounds)
+        gate_bounds={**gate_bounds,'traffic_gate_recovery':active_kwargs is not solve_kwargs}
         if before_fetch is not None and not gate_preapproved and not await before_fetch(gate_candidate,gate_bounds,obs,raster_tiles):
             blocked='osm_first';break
         if run.requests>=run.max_requests or run.iterations>=run.max_iterations or run.remaining<=0.:

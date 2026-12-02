@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.4 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.5.5 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -1703,3 +1703,7 @@ The existing strict Car GPS projection can be the final stopping point with zero
 ### v0.5.4: Car audit follow-up
 
 Zone egress completeness now uses two-sided boundary distances, minimum driving time, and sealed pedestrian components. Local walking graphs are reused by tile content. Tiny endpoint closure slivers are discarded only when the same feature supplies a genuine closure on a connected adjacent edge; isolated slivers remain ambiguous. Optional fixed-Car GPS sensitivity is work- and time-bounded, using the existing open-node index. Blocked starts are detected after preserving legal partial drives, including for mobile meetings. Graph-dependent memos are released on graph replacement and cache reset; prefetch tolerates 3 km of movement and unrelated closures. No migration or cache deletion required.
+
+### v0.5.5: Traffic/map scheduler
+
+A rejected speculative nominal gate now falls back to the real optimistic proof and cannot set map-expansion priority. Conditional GPS/zone egress recovery can fetch traffic evidence once static map coverage is ready; it remains uncertified, and an unfinished static map cannot be deferred. GPS recovery retains a strict coverage margin. Local zone walking graph fingerprints are checked in the worker and memo updates committed on the event loop; an uncovered wider recovery domain builds its full graph only when actually requested. No migration or cache deletion required.

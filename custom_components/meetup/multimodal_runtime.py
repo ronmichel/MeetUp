@@ -102,7 +102,8 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
         profile=profiles['car' if source.mode=='car' else 'walking']
         start=_projection(profiles['car'] if direct_car else profile,route.start)
         target=None if route.target is None else _projection(profile,route.target)
-        start_m=distance(origin,start);end_m=0. if target is None else distance(target,result.point)
+        approach=problem.target_approaches[i] if problem.target_approaches else None
+        start_m=distance(origin,start);end_m=0. if target is None else (route.target.seconds*source.walking_mps if approach is not None else distance(target,result.point))
         access=route.start.seconds;egress=0. if route.target is None else route.target.seconds
         travelled=(0. if direct_car else start_m)+end_m
         drive=0.;car_start=start if direct_car else None
@@ -132,7 +133,7 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
         rows.append(dict(seconds=route.seconds,metres=travelled,offset=start_m,
                          target_offset=end_m,access=access,egress=egress,drive=drive,
                          start=car_start,target=car_target,paths=car_steps,evidence=evidence,
-                         geometry=route_features(profiles,source,route,origin,result.point,cancel=cancel)))
+                         geometry=route_features(profiles,source,route,origin,result.point,zone_approach=approach,cancel=cancel)))
     def values(key,default=0.):return inp.expand([r[key] for r in rows],default)
     offsets=values('offset')
     if inp.anchor is not None:offsets[inp.anchor]=max((r['target_offset'] for r in rows),default=0.)

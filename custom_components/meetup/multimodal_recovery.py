@@ -50,10 +50,13 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     strict={}
     for i,m in enumerate(modes):
         check_cancelled(cancel)
-        if m=='car':
+        if m in ('car','taxi'):
             found,competing=strict_gps_choices(profiles['car'],points[i],normal[i])
-            if found:strict[i]=(found,competing)
-    expanded=tuple(normal[i] if i in strict else r for i,r in enumerate(expanded))
+            # Taxi may expand its *physical* access-walking radius.
+            # That must never create a new uncharged GPS hypothesis.
+            if found or m=='taxi':strict[i]=(found,competing)
+    expanded=tuple(normal[i] if i<len(modes) and modes[i]=='car' and i in strict else r
+                   for i,r in enumerate(expanded))
     def attempt(radii,alternatives,stage):
         try:
             p=prepare_local_problem(profiles,points,modes,walking_mps,radii[:len(points)],

@@ -17,7 +17,7 @@ def _projection(profile,attachment):
     return interpolate(profile.graph.nodes[e.u],profile.graph.nodes[e.v],attachment.fraction)
 
 
-def route_features(profiles,source,route,origin,destination,*,cancel=None):
+def route_features(profiles,source,route,origin,destination,*,zone_approach=None,cancel=None):
     """Render the actual layer witness; GPS connectors remain separate."""
     car_start=source.mode=='car' or route.start.layer==Layer.DRIVE
     initial=profiles['car' if car_start else 'walking']
@@ -51,7 +51,11 @@ def route_features(profiles,source,route,origin,destination,*,cancel=None):
     if route.target is not None:
         target=_projection(profiles['car' if source.mode=='car' else 'walking'],route.target)
         if distance(points[-1],target)>1e-4:raise ValueError('Disconnected target witness')
-        add((target,destination),'snap',purpose='walking_egress')
+        if zone_approach is not None:
+            geometry=zone_approach.geometry(route.target.edge,route.target.fraction)
+            if geometry is None:raise ValueError('Missing mapped zone egress')
+            out.extend(geometry)
+        else:add((target,destination),'snap',purpose='walking_egress')
     elif distance(points[-1],destination)>1e-4:raise ValueError('Disconnected meeting witness')
     return out
 
@@ -160,6 +164,7 @@ class LocalProblem:
     target_attachments: tuple | None
     competing_components: tuple
     geometric: bool = False
+    target_approaches: tuple = ()
 
     def solve(self,profiles,*,overlay=None,interior_transfers=True,cancel=None,**kwargs):
         kwargs.setdefault('geometric',self.geometric)
@@ -191,7 +196,7 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
     if target_point is not None:
         target_point=tuple(target_point)
         if target_radius is None or not isfinite(target_radius) or target_radius<0:raise ValueError('Invalid target radius')
-    sources=[];targets=[];competing=[]
+    sources=[];targets=[];competing=[];approaches=[];zone_cache={}
     traffic=frozenset(traffic_sources)
     strict_starts=strict_starts or {}
     for i,(p,mode,v,radius) in enumerate(zip(points,modes,walking_mps,radii)):
@@ -219,15 +224,22 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
         competing.append(frozenset(components))
         if target_point is not None:
             try:
-                found=(car_attachment_choices(profile,target_point,target_radius,target=True)
-                       if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True,
+                approach=None
+                if mode=='car' and 'walking' in profiles:
+                    from .zone_approach import get_approach
+                    approach=get_approach(profile,profiles['walking'].graph,target_point,target_radius,zone_cache,cancel=cancel)
+                    found=approach.choices(cancel=cancel)
+                else:
+                    found=(car_attachment_choices(profile,target_point,target_radius,target=True)
+                           if mode=='car' else choices(profile,target_point,target_radius,all_snaps=True,
                                                        endpoint_edges=profile.by_edge))
             except ValueError as exc:
                 raise SnapError(len(points),str(exc)) from exc
             if not found:raise SnapError(len(points),'No admissible target projection')
             targets.append(tuple(Attachment(j,f,d/v) for j,f,d in found))
+            approaches.append(approach)
     return LocalProblem(tuple(sources),points,target_point,tuple(targets) if target_point is not None else None,
-                        tuple(competing),True)
+                        tuple(competing),True,tuple(approaches))
 
 
 def layered_attachment_lower(profiles,result,origins,speed_caps,*,taxi_indices,
@@ -353,6 +365,9 @@ def geographic_proof(profiles,problem,static,coverage,candidates,speed_caps,snap
                     frontier.update(OpenNodeIndex.rank_targets(car.graph.nodes[node],cells))
     if not sealed or pending:
         return GeographicProof(min(upper_seconds,air),0.,False,pending,'snap_or_map_unsealed',tuple(sorted(frontier)))
+    for source,approach in zip(sources,problem.target_approaches):
+        if approach is not None and not approach.complete(coverage,walk_horizon=min(upper_seconds,static.travel_seconds)*source.walking_mps,cancel=cancel):
+            return GeographicProof(min(upper_seconds,air),0.,False,False,'zone_walking_domain_incomplete')
     safety=SAFETY_M/min(speed_caps)
     if problem.target_point is None:
         escape=max(0.,min((c.lower_cost for c in candidates),default=inf)-max(free_seconds,default=0.)-safety)

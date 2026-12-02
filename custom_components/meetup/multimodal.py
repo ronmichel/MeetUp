@@ -211,7 +211,7 @@ class _Search:
         self.car_starts=tuple(source.car_starts) if source.mode=='taxi' else ()
         self.targets=None if targets is None else tuple(targets)
         for group,profile in ((self.starts,self.start_profile),(self.targets or (),self.end_profile),
-                              (self.car_starts,profiles['car'])):
+                              (self.car_starts,profiles.get('car'))):
             for a in group:
                 if not 0<=a.edge<len(profile.graph.edges) or not 0<=a.fraction<=1 or not isfinite(a.seconds) or a.seconds<0:
                     raise ValueError('Invalid attachment')
@@ -272,7 +272,8 @@ class _Search:
                     # A zero-drive walking continuation needs only a real
                     # shared pedestrian node, not an open driving interval.
                     walk=self.costs.profiles['walking']
-                    if node>=0 and walk.graph.nodes.get(node)==p.graph.nodes[node] and node in walk.stops:
+                    if (node>=0 and walk.graph.nodes.get(node)==p.graph.nodes[node] and node in walk.stops
+                            and (p.target_edges is None or start.edge in p.target_edges)):
                         step=Transfer(Layer.DRIVE,Layer.WALK_EGRESS,node,start.edge,f,0.)
                         self.offer(heap,i,(Layer.WALK_EGRESS,*walk.state(node)),start.seconds,None,step,start)
             else:

@@ -779,3 +779,15 @@ class TaxiDirectStartTests(unittest.TestCase):
         cov=TileCoverage(frozenset(point_tile(x) for x in (a,b,p)))
         r=recover(pp,cov,(a,),('taxi',),(1.,),(5.,5.),(5.,40.),target_point=p)
         self.assertTrue(r.feasible);self.assertEqual(r.stage,5);self.assertFalse(r.pending)
+
+    def test_strict_car_target_uses_mapped_foot_egress(self):
+        from test_car_profile import raw,profiles,east
+        from test_car_snap_recovery_0332 import north
+        from tile_test.multimodal_adapters import prepare_local_problem,route_features
+        a=(48.,11.);b=east(a,300);c=north(b,100);d=east(c,100)
+        pp=profiles(raw([a,b,c,d],[((1,2),{'maxspeed':'36'}),((2,3,4),{'highway':'footway'})]))
+        p=prepare_local_problem(pp,(a,),('car',),(1.,),(100.,),target_point=d,target_radius=200.)
+        r=p.solve(pp)
+        self.assertIsNotNone(p.target_approaches[0]);self.assertAlmostEqual(r.travel_seconds,230.,delta=.1)
+        geo=route_features(pp,p.sources[0],r.routes[0],a,d,zone_approach=p.target_approaches[0])
+        self.assertTrue(any(f['properties']['mode']=='foot' for f in geo))

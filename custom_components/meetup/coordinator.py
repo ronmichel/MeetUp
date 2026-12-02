@@ -4107,12 +4107,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     air=geometric_lower_seconds(points,self.routing_speeds(points),result)
                     rematch=data.get('traffic_rematch_lower_seconds')
                     global_lower=max(air,rematch) if rematch is not None and isfinite(rematch) and rematch<=data['travel_seconds']+1e-8 else air
+                    if result.get('multimodal_joint_domain'):
+                        global_lower=result['multimodal_global_lower_seconds']
+                        chosen=None
+                        data['traffic_bound_scope']='joint_recovery_continuous_geometric'
+                    else:
+                        joint=data.get('traffic_joint_lower_seconds')
+                        local=data.get('traffic_local_lower_seconds')
+                        chosen=None if data.get('traffic_gps_recovery_assumed') else max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
+                        data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
-                    joint=data.get('traffic_joint_lower_seconds')
-                    local=data.get('traffic_local_lower_seconds')
-                    chosen=None if data.get('traffic_gps_recovery_assumed') else max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
                     data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
-                    data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
                     data['reason']='Alternative GPS projection; actual vehicle position uncertain' if data.get('traffic_gps_recovery_assumed') else reason or 'Traffic estimates; live optimality not certified'
                     data['held_previous_point']=False
@@ -4120,7 +4125,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if 'traffic_green_nominal_individual_seconds' in result:
                     apply_green_eta(data,result,groups)
                 if result.get('snap_strategy') == 'time_optimized':
-                    data['bound_scope'] += '_finite_attachment_domain'
+                    data['bound_scope'] += '_joint_recovery_continuous_geometric' if result.get('multimodal_joint_domain') else '_finite_attachment_domain'
                     if result.get('snap_recovery_uncertain'):
                         data['reason']='Expanded mobile GPS snap recovery; position and connector uncertain'
                         data['status']='provisional'

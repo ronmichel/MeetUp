@@ -4,7 +4,7 @@ Finite candidate times are upper witnesses, never continuous-domain lower
 bounds. Keep complete branch identities and geometric floors even when a
 branch is not solved. Only compare traffic witnesses on one final snapshot.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from math import inf, isfinite
 
 from .cancellation import check_cancelled
@@ -121,7 +121,7 @@ class _SnapshotVersion:
 
 async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles,*,
                                cache_only=False,allow_network=lambda:True,cancel=None,
-                               open_nodes=(),before_fetch=None,previous_witness=(),_refine=None):
+                               open_nodes=(),before_fetch=None,previous_witness=(),independent_upper=None,_refine=None):
     """Refine each evaluated recovery branch under one shared Run.
 
     Divide remaining request and iteration allowances between live branches
@@ -144,6 +144,12 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
                       static_base=branch.lifted.result,open_nodes=open_nodes,
                       before_fetch=None if before_fetch is None else gate,previous_witness=hint)
         check_cancelled(cancel)
+        if independent_upper is not None:
+            witness=independent_upper(branch)
+            # Caller contract: route is valid in the lifted model and uses
+            # no traffic-controlled operation; only the true upper changes.
+            if witness is not None and witness.routes and (not tr.upper.routes or witness.travel_seconds<tr.upper.travel_seconds):
+                tr=replace(tr,upper=witness)
         return BranchTraffic(branch,tr,tuple(run.witness_items),tuple(run.used_expiries),versions.read(run))
     try:
         for i,branch in enumerate(branches):

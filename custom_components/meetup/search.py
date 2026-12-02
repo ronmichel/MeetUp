@@ -252,7 +252,11 @@ def relevant_candidates(candidates, result, speeds, tolerance):
     certification always takes priority, even when no time gain is possible.
     """
     safety = SAFETY_M/min(v for v in speeds if v)
-    threshold = result['optimal_travel_seconds'] - tolerance
+    joint=bool(result.get('multimodal_joint_domain'))
+    # A nominal or static traffic route is not a verified upper bound.
+    # Never use it to exclude a potentially better joint-domain tile.
+    if joint and result.get('upper_bound_seconds') is None:return list(candidates)
+    threshold = result['upper_bound_seconds'] if joint else result['optimal_travel_seconds'] - tolerance
     free=gps_free_seconds(result,speeds)
     ranked = []
     for c in candidates:
@@ -266,7 +270,7 @@ def relevant_candidates(candidates, result, speeds, tolerance):
             # improved here. Re-evaluate after each newly loaded snapshot;
             # this is only a ranking, not an exclusion/certification rule.
             possible = [(t, b) for v, t, b in zip(speeds, result['individual_seconds'], (max(0.,b-f) for b,f in zip(c.source_lower_seconds,free)))
-                        if v and t >= threshold - 1e-8 and b <= threshold + SAFETY_M/v]
+                        if v and (joint or t >= threshold - 1e-8) and b <= threshold + SAFETY_M/v]
             bottleneck = max((t for t, _ in possible), default=0.)
             # Within the bottleneck tier, use the bound of that source, not
             # a deceptively small bound belonging to a noncritical source.

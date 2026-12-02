@@ -1,5 +1,6 @@
 """AP13 joint conditional-domain scheduling and snapshot identity."""
 import unittest
+from dataclasses import dataclass
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -56,6 +57,22 @@ class JointPlanTests(unittest.TestCase):
         self.assertFalse(b.pruned)
 
 
+    def test_map_filter_keeps_other_branch_bottlenecks_and_nominal_alternatives(self):
+        from tile_test.search import Candidate,relevant_candidates
+        from math import inf
+        tile=Candidate((1,2),20.,(1000.,1000.,1000.),(120.,20.,inf))
+        result=dict(optimal_travel_seconds=100.,upper_bound_seconds=100.,
+                    individual_seconds=(100.,30.,0.),snap_domain_m=(5.,5.,5.),
+                    gps_free_snap_m=(0.,0.,0.))
+        self.assertEqual(relevant_candidates((tile,),result,(1.,1.,0.),5.),[])
+        result['multimodal_joint_domain']=True
+        self.assertEqual([x.key for x in relevant_candidates((tile,),result,(1.,1.,0.),5.)],[(1,2)])
+        far=Candidate((2,2),200.,(1000.,1000.,1000.),(200.,200.,inf))
+        self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[])
+        result['upper_bound_seconds']=None
+        self.assertEqual(relevant_candidates((far,),result,(1.,1.,0.),5.),[far])
+
+
 class JointTrafficTests(unittest.IsolatedAsyncioTestCase):
     def fixture(self):
         rows=(('taxi',),('car',),('walking',))
@@ -96,6 +113,21 @@ class JointTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.chosen.branch.reference_modes,('walking',))
         self.assertEqual(run.used_expiries,(101.,102.))
         self.assertEqual(run.witness_items,(('taxi',),('car',)))
+
+    async def test_independent_upper_remains_available_without_observations(self):
+        p,run=self.fixture()
+        @dataclass(frozen=True)
+        class Traffic:
+            upper: object
+            nominal: object
+        async def fake(*args,**kw):
+            return Traffic(NS(routes=(),travel_seconds=float('inf')),NS(routes=(1,),travel_seconds=2.))
+        def fallback(b):
+            return NS(routes=(1,),travel_seconds=30.) if b.reference_modes==('walking',) else None
+        out=await refine_joint_domains(None,{},run,None,None,p,{},_refine=fake,independent_upper=fallback)
+        self.assertTrue(out.chosen.verified)
+        self.assertEqual(out.chosen.branch.reference_modes,('walking',))
+        self.assertEqual(out.chosen.result.travel_seconds,30.)
 
     async def test_caps_restored_on_failure(self):
         p,run=self.fixture()

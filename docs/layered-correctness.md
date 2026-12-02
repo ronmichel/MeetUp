@@ -367,3 +367,38 @@ integration still requires CI. The production Coordinator is not yet
 switched to this ledger. Subsequent steps must handle global versus
 finite proof scopes in the publication path, mapped/continuous
 refinement, map-expansion decisions and GPS uncertainty consistently.
+
+### AP13.2: production joint-domain selection
+
+The layered Coordinator uses the joint plan on each immutable graph and
+input generation, including the configured expanded pure-Car radius.
+The native, Car and Walking reference outcomes remain distinct. The
+fastest feasible static lifted witness is used; traffic branches are
+compared using the final shared Run. The map-search radius/free GPS
+envelope covers all reference domains, rather than only the winning
+branch. Fixed-target frontier filtering cannot exclude a source just
+because it was not the bottleneck in the currently selected branch.
+
+At this intermediate stage the global continuous lower bound is the
+minimum of the AP13.1 branch geometric floors. The prior finite proof
+is retained as a separate diagnostic and not used to certify the joint
+continuous optimum or stop map expansion. Final traffic publication
+must retain the joint floor instead of substituting the winning
+branch's optimistic finite time. This intentionally makes some formerly
+certified finite-only cases provisional until AP13.3 strengthens the
+bound. Native-only uncertainty and previous-point hysteresis are not
+used for the new joint result until their matching domain is proved.
+No new migration, configuration option, or legacy Car/Walking dispatch.
+
+The shared scheduler also preserves a traffic-independent reference
+witness when the lifted static optimum drives but the reference walks.
+Only unchanged route layers and unchanged walking attachments are
+eligible; raw Car-to-Taxi witnesses require a translated DRIVE root.
+This verified upper is available even without a traffic API key.
+
+Map pruning uses the verified joint upper bound without a tolerance
+discount, preserving strict reference comparisons. With no verified
+upper, nominal/static traffic routes can guide ranking but cannot
+exclude frontier cells. The old winning-source bottleneck filter is
+disabled for joint fixed-target searches. The prior native-only
+uncertainty estimate is explicitly unavailable rather than misleading.

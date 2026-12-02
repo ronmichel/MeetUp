@@ -686,7 +686,9 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as td:
             c,_=CoordinatorTests().make(td,limit=1000)
             init_modes(c,2);c.trackers=['person.driver','zone.target']
-            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6)
+            # Isolate the paid walk example: the separate wider-Car
+            # regression explicitly enables free GPS recovery.
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6,car_gps_recovery_m=0)
             c.gps_accuracy=[5.,0.]
             c.set_travel_mode(0,'taxi')
             self.assertFalse(c.car_only_graph())
@@ -762,11 +764,59 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
             await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
             result,checked=await c.run_solver([p,q])
-            self.assertTrue(checked)
-            self.assertTrue(result['within_tolerance'])
+            self.assertFalse(checked)
+            self.assertFalse(result['within_tolerance'])
+            self.assertTrue(result['multimodal_finite_within_tolerance'])
+            self.assertEqual(result['multimodal_proof_scope'],'joint_recovery_continuous_geometric')
+            self.assertLess(result['lower_bound_seconds'],result['travel_seconds'])
             self.assertAlmostEqual(result['travel_seconds'],30.,delta=.1)
             self.assertEqual(result['car_start_snap_correction_seconds'][1],0.)
 
+
+    async def test_coordinator_joint_recovery_selects_wider_car_reference(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q,r,z=xy(-500),xy(-300),xy(300),xy(500)
+        data=raw([p,q,r,z],[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.driver','zone.target']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6,
+                              max_snap=5,car_gps_recovery_m=500)
+            c.gps_accuracy=[5.,0.]
+            c.set_travel_mode(0,'taxi')
+            await c.activate({KEY:record(KEY,data['elements'])})
+            result,checked=await c.run_mixed_solver([p,r])
+            self.assertIsNotNone(result)
+            self.assertEqual(result['multimodal_reference_modes'],['car','stationary'])
+            self.assertAlmostEqual(result['travel_seconds'],60.,delta=.1)
+            self.assertAlmostEqual(result['snap_m'][0],200.,delta=.1)
+            self.assertEqual(result['car_start_walk_seconds'][0],0.)
+            self.assertEqual(result['snap_recovery_stage'],5)
+            self.assertTrue(result['snap_recovery_uncertain'])
+            self.assertEqual(result['gps_free_snap_m'][0],505.)
+            self.assertFalse(checked)
+            self.assertLessEqual(result['lower_bound_seconds'],result['travel_seconds'])
+
+    async def test_traffic_independent_witness_retains_pure_walk_reference(self):
+        from tile_test.multimodal_runtime import traffic_independent_witness
+        from tile_test.multimodal_joint_recovery import iter_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);q=east(p,300)
+        pp=profiles(raw([p,q],[((1,2),{'maxspeed':'36'})]))
+        coverage=TileCoverage(frozenset(point_tile(x) for x in (p,q)))
+        rows=tuple(iter_joint_recoveries(pp,coverage,(p,),('taxi',),(1.,),
+                    (5.,5.),(5.,5.),car_expanded_radii=(5.,),target_point=q,traffic_sources=(0,)))
+        walking=next(b for b in rows if b.reference_modes==('walking',))
+        self.assertTrue(walking.feasible)
+        self.assertLess(walking.lifted.result.travel_seconds,walking.reference.result.travel_seconds)
+        self.assertIs(traffic_independent_witness(walking),walking.reference.result)
+        car=next(b for b in rows if b.reference_modes==('car',))
+        self.assertIsNone(traffic_independent_witness(car))
 
     async def test_walk_only_traffic_result_retains_evidence_ttl_after_congestion(self):
         from types import SimpleNamespace

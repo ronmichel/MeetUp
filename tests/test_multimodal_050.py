@@ -992,3 +992,43 @@ class TaxiFixedCarDominanceTests(unittest.TestCase):
         r=taxi.solve(pp)
         self.assertLessEqual(r.travel_seconds,car.solve(pp).travel_seconds+1e-7)
         self.assertTrue(route_features(pp,taxi.sources[0],r.routes[0],a,d,zone_approach=taxi.target_approaches[0]))
+
+
+class LayeredReversePotentialTests(unittest.TestCase):
+    def test_reverse_relaxation_admissible_and_consistent(self):
+        from tile_test.multimodal_potential import fixed_potential
+        w=profile([(1,2,100,True,True),(2,3,2000,True,True),(3,4,50,True,True)])
+        c=profile([(2,3,2000,True,False)],car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.,(at(w,1),))
+        h=fixed_potential(pp,source,(at(w,4),))
+        self.assertAlmostEqual(h(1,w.graph.nodes[1]),350.,places=5)
+        self.assertIs(h,fixed_potential(pp,source,(at(w,4),)))
+        for limit in (1,2,3,20000):
+            h=fixed_potential(pp,source,(at(w,4),),max_nodes=limit)
+            for name,p in pp.items():
+                for a in p.arcs:
+                    cost=a.base_time_s if name=='car' else a.length
+                    self.assertLessEqual(h(a.u,p.graph.nodes[a.u]),cost+h(a.v,p.graph.nodes[a.v])+1e-8)
+            self.assertLessEqual(h(1,w.graph.nodes[1]),350.)
+
+    def test_large_metric_fixed_search_matches_reference(self):
+        from tile_test.routing import distance
+        # A long corridor with directed car edges and expensive foot alternatives.
+        rows=[(i,i+1,distance((48.,11.+i*.001),(48.,11.+(i+1)*.001)),True,True) for i in range(1,601)]
+        w=profile(rows);c=profile(rows,car=True)
+        pp={'walking':w,'car':c}
+        source=Source('taxi',1.4,(at(w,1),))
+        args=dict(target_point=w.graph.nodes[50],target_attachments=((at(w,50),),),geometric=True,
+                  open_nodes=((25,w.graph.nodes[25]),(70,w.graph.nodes[70])))
+        a=solve_local(pp,(source,),reverse_potential=False,**args)
+        b=solve_local(pp,(source,),**args)
+        self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=7)
+        self.assertLessEqual(b.settled,a.settled)
+        self.assertLessEqual(b.boundary[0][2][0],a.travel_seconds)
+
+    def test_faster_observation_disables_static_potential(self):
+        from tile_test.multimodal_potential import monotone_overlay
+        c=profile([(1,2,100,True,True)],car=True)
+        self.assertFalse(monotone_overlay(CostOverlay(c,{(0,True):5.})))
+        self.assertTrue(monotone_overlay(CostOverlay(c,{(0,True):15.})))

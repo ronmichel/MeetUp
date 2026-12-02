@@ -433,7 +433,7 @@ class _Search:
 
 def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
                 overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(),
-                continuous_alight=False, geometric=False, cancel=None):
+                continuous_alight=False, geometric=False, reverse_potential=True, cancel=None):
     """Synchronized label-setting search on explicit transfer layers.
 
     Moving: exact continuous minimax on shared terminal segments in the
@@ -478,29 +478,39 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
     def remaining(p):
         if fixed:return distance(p,target_point)*(1.-1e-9)
         return tuple(max(0.,distance(p,b[0])-b[1])*(1.-1e-9) if b is not None else 0. for b in balls)
-    def f(i,layer,p,t):
+    potentials=[None]*len(sources)
+    if fixed and geometric and reverse_potential:
+        from .multimodal_potential import fixed_potential,monotone_overlay
+        for i,source in enumerate(sources):
+            if sum(len(p.graph.edges) for p in profiles.values())>=1000 and monotone_overlay(overlay if source.traffic else None):
+                potentials[i]=fixed_potential(profiles,source,target_attachments[i],cancel=cancel)
+    def f(i,layer,node,p,t):
         if not geometric:return t
         v=caps[i]
         if fixed:
             speed=sources[i].walking_mps if layer==Layer.WALK_EGRESS or sources[i].mode=='walking' else v
-            return t+remaining(p)/speed
+            h=remaining(p)/speed
+            if potentials[i] is not None:h=max(h,potentials[i](node,p))
+            return t+h
         ds=remaining(p)
         return max(t,*( (v*t+caps[j]*ball[2]+ds[j])/(v+caps[j])
                          for j,ball in enumerate(balls) if j!=i and ball is not None),0.)
-    def prefix_floor(i,p,priority):
+    def prefix_floor(i,node,p,priority):
         # A* cutoff is a priority, not an arrival label. Invert the
         # weakest possible priority constraint over all source layers.
         if not geometric or not isfinite(priority):return priority
         v=caps[i]
         if fixed:
             speed=min(v,sources[i].walking_mps) if sources[i].mode=='taxi' else v
-            return max(0.,priority-remaining(p)/speed)
+            h=remaining(p)/speed
+            if potentials[i] is not None:h=max(h,potentials[i](node,p))
+            return max(0.,priority-h)
         ds=remaining(p)
         return max(0.,min(priority,*( ((v+caps[j])*priority-caps[j]*ball[2]-ds[j])/v
                         for j,ball in enumerate(balls) if j!=i and ball is not None),priority))
     if geometric:
         for i,s in enumerate(searches):
-            s.priority=lambda state,t,i=i,s=s:f(i,state[0],s.costs.profile(state[0]).graph.nodes[state[1]],t)
+            s.priority=lambda state,t,i=i,s=s:f(i,state[0],state[1],s.costs.profile(state[0]).graph.nodes[state[1]],t)
     heap=[]
     for i,s in enumerate(searches):
         s.seed(heap,i,cancel)
@@ -625,6 +635,6 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                 layer,node,*_=state
                 key=(node,s.costs.profile(layer).graph.nodes[node])
                 if key in requested:labels[i][key]=min(t,labels[i].get(key,inf))
-    boundary=tuple((node,p,tuple(min(labels[i].get((node,p),inf),prefix_floor(i,p,cutoff[i]))
+    boundary=tuple((node,p,tuple(min(labels[i].get((node,p),inf),prefix_floor(i,node,p,cutoff[i]))
                                  for i in range(len(sources)))) for node,p in open_nodes)
     return LocalResult(point,routes,sum(len(s.settled) for s in searches),cutoff,boundary)

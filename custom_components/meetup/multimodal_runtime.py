@@ -16,6 +16,7 @@ from .driving import CostOverlay
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
+from .multimodal_domain_bounds import continuous_domain_bounds
 from .routing import distance,interpolate,SnapError
 from .search import SAFETY_M
 from .traffic.lazy import Run
@@ -230,11 +231,18 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if memo is not None and memo[0] is profiles and memo[1]==key:
         plan=memo[2]
     else:
-        plan=await execute(partial(plan_joint_domains,*args,
-                    car_expanded_radii=inp.mobile_values(inp.car_expanded),
+        def build_plan():
+            car_expanded=inp.mobile_values(inp.car_expanded)
+            p=plan_joint_domains(*args,car_expanded_radii=car_expanded,
                     target_point=inp.target,traffic_sources=inp.traffic,candidates=ordered_candidates,
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
-                    tolerance=tolerance,physical_geometry=True,cancel=cancel))
+                    tolerance=tolerance,physical_geometry=True,cancel=cancel)
+            if p.best is None:return p
+            bounds=continuous_domain_bounds(profiles,p,*args[2:],
+                    car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
+                    physical_geometry=True,cancel=cancel)
+            return replace(p,continuous_bounds=bounds)
+        plan=await execute(build_plan)
         check_cancelled(cancel)
         c._layered_static_memo=(profiles,key,plan) if plan.best is not None else None
     branch=plan.best
@@ -363,7 +371,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     finite_lower=bound.lower_seconds
     if traffic is not None and bound.snap_covered and traffic.optimistic.routes:
         finite_lower=max(finite_lower,min(traffic.optimistic.travel_seconds,bound.outside_seconds))
-    global_lower=plan.global_lower_seconds
+    continuous=plan.continuous_bounds
+    global_lower=continuous.global_seconds if continuous is not None else plan.global_lower_seconds
     if not isfinite(global_lower) or global_lower>selected.travel_seconds+1e-7:
         raise ValueError('Joint global lower bound exceeds selected witness')
     lower=min(selected.travel_seconds,global_lower)
@@ -391,6 +400,28 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_search_snap_domain_m=list(radii),gps_free_snap_m=free,
                 gps_snap_frontier_keys=frontier,gps_snap_network_pending=pending,
                 walking_snap_network_pending=pending)
+    if continuous is not None:
+        # Distinguish loaded-map bounds from bounds conditional on a
+        # full-way extension with known source edges. Neither can prove
+        # away a currently unseen GPS root; the public global floor stays
+        # rematching-safe physical geometry.
+        local_consistent=continuous.loaded_seconds<=selected.travel_seconds+1e-6
+        conditional_consistent=continuous.conditional_seconds<=selected.travel_seconds+1e-6
+        loaded=min(selected.travel_seconds,continuous.loaded_seconds) if local_consistent else None
+        conditional=min(selected.travel_seconds,continuous.conditional_seconds) if conditional_consistent else None
+        data.update(multimodal_loaded_continuous_lower_seconds=loaded,
+                    multimodal_loaded_continuous_gap_seconds=max(0.,selected.travel_seconds-loaded) if verified and loaded is not None else None,
+                    multimodal_loaded_continuous_within_tolerance=bool(verified and loaded is not None and
+                        selected.travel_seconds-loaded<=tolerance+1e-8),
+                    multimodal_loaded_graph_lower_seconds=continuous.graph_seconds if isfinite(continuous.graph_seconds) else None,
+                    multimodal_loaded_road_cap_kmh=continuous.road_cap_mps*3.6,
+                    multimodal_continuous_graph_settled=continuous.settled,
+                    multimodal_continuous_graph_reason=continuous.graph_reason,
+                    multimodal_known_start_extension_lower_seconds=conditional,
+                    multimodal_known_start_extension_scope='conditional_additive_full_way_known_source_edges',
+                    multimodal_known_start_outside_lower_seconds=continuous.outside_seconds if isfinite(continuous.outside_seconds) else None,
+                    multimodal_known_start_outside_infinite=continuous.outside_seconds==inf,
+                    multimodal_known_start_outside_reason=continuous.outside_reason)
     data.update(optimal_travel_seconds=optimal_seconds,optimal_distance_m=optimal_distance,
                 optimal_latitude=optimal_point[0],optimal_longitude=optimal_point[1],
                 lower_bound_seconds=lower,upper_bound_seconds=selected.travel_seconds if verified else None,optimality_gap_seconds=gap,within_tolerance=within,

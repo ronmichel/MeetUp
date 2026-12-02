@@ -410,3 +410,48 @@ conservative joint free-displacement bound. The legacy paid-access
 regression now explicitly checks the native reference and the faster
 independently recovered Car winner, including the original download
 budget, rather than expecting the native hypothesis to always win.
+
+### AP13.3a: continuous bounds for all loaded recovery choices
+
+A static finite optimum is not a continuous lower bound. The new
+`continuous_domain_bounds` instead uses the maximum actual OSM arc
+speed, including the walking speed where relevant, and immutable strict
+GPS hypotheses recorded by the staged policy. A missing hypothesis keeps
+its full radius; a recorded empty hypothesis is distinct. A strict Car
+normal projection, if present, cannot be widened by a later stage on
+the same loaded graph. The minimum over ALL configurations retains
+deferred and unsuccessful references.
+
+The union graph is relaxed across all possible root edges within the
+full outward-expanded source radii and, for fixed destinations, all
+potential parking and walking target edges within the expanded target
+radius. Both directions and profiles are allowed, root/terminal
+partial distances and connectors are dropped. Bounded multi-source
+Dijkstra gives an independent metric lower bound even for unenumerated
+continuous transfers. Missing indices, oversized profiles or exhausted
+budgets weaken rather than falsely complete the bound. A contradiction
+with a real static witness falls back conservatively. Speed-cap scans
+are cached on the immutable profile; the joint bound is cached with
+the exact graph and input generation.
+
+Separately, a clean additive full-way extension with known source
+edges may first attach at an open base node or an interior position
+on an existing segment whose two endpoints are open. Geometric
+midpoint enclosures include the entire segment, and all GPS radii
+remain relaxed in this scope (not the currently selected projections).
+No finite Dijkstra prefix label enters this estimate. The minimum of
+the full-radius loaded bound and this outside bound is conditional on
+those premises. Work-limited outside scans retain a zero bound.
+
+**Do not confuse the scopes.** Full-way Overpass selection by nodes
+does not by itself exclude an unseen long way passing through an
+apparently covered GPS ball. A previously unknown source edge can
+bypass the first-known-incidence argument. The global published bound
+therefore remains the conservative physical geometry floor; loaded
+continuous and known-source extension bounds are exposed separately.
+The production publication path is not yet allowed to turn these
+conditional estimates into an unconditional geographic certificate.
+No claim of a universal speed or latency improvement is made until
+full CI and benchmarks. The next integration step must use the loaded
+gap for bounded candidate refinement and resolve the remaining
+attachment-coverage premise before stronger global certification.

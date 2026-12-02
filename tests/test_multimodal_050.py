@@ -1095,6 +1095,8 @@ class TaxiExactTargetTests(unittest.TestCase):
         from tile_test.multimodal_adapters import LocalProblem
         from tile_test.routing import interpolate,distance
         w=profile([(1,3,2000,True,True),(2,3,2000,True,True)])
+        # Distinct geometry, not coincident parallel OSM ways.
+        w.graph.nodes[3]=(48.01,11.003)
         c=profile([(1,2,1000,True,True)],car=True)
         pp={'walking':w,'car':c}
         point=interpolate(c.graph.nodes[1],c.graph.nodes[2],.5)

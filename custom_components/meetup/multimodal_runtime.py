@@ -206,7 +206,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         return geographic_proof(profiles,problem,r,coverage,ordered_candidates,
                     inp.mobile_values(inp.caps),outcome.radii,
                     clean=clean and not outcome.pending and not outcome.recovered,
-                    upper_seconds=upper,cancel=cancel)
+                    upper_seconds=upper,open_nodes=index.nodes,cancel=cancel)
     static_proof=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static)
     tolerance=c.tolerance_seconds()
     static_ready=static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
@@ -319,9 +319,11 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_geographic_sealed=bool(sealed and verified and bound.outside_seconds>=selected.travel_seconds-tolerance),
                     traffic_outside_lower_seconds=bound.outside_seconds)
         if within:data['traffic_reason']='local_within_tolerance'
+    c._frontier_scores={k:inp.expand(v,inf) for k,v in bound.frontier_scores.items()}
     c.boundary_details=dict(checked=checked,snap_covered=bound.snap_covered,
                             escape_lower_seconds=bound.outside_seconds,graph_skip_reason=bound.reason,
-                            graph_checked=False,graph_no_route=False)
+                            graph_checked=bool(static.boundary),graph_lower_seconds=bound.outside_seconds,
+                             graph_no_route=False)
     if bound.frontier_pending:
         c._fixed_progress['gps_snap_network_pending']=True
         frontier=tuple(sorted(set(outcome.frontier)|set(bound.frontier)))

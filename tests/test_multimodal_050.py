@@ -738,3 +738,17 @@ class LayeredAStarTests(unittest.TestCase):
         r=fixed({'walking':w,'car':c},Source('taxi',1.,(at(w,1),)),3,geometric=True,
                 open_nodes=((2,w.graph.nodes[2]),))
         self.assertLessEqual(r.boundary[0][2][0],length/10+1e-7)
+
+
+class LayeredFrontierTests(unittest.TestCase):
+    def test_open_index_does_not_scan_unrelated_edges(self):
+        from tile_test.multimodal_adapters import LocalProblem,geographic_proof
+        from tile_test.search import TileCoverage,point_tile,Candidate
+        w=profile([(1,2,100,True,True),(2,3,100,True,True)])
+        pp={'walking':w};a=w.graph.nodes[1];b=w.graph.nodes[3]
+        p=LocalProblem((Source('walking',1.,(at(w,1),)),),(a,),b,((at(w,3),),),(frozenset(),))
+        r=p.solve(pp)
+        cov=TileCoverage(frozenset((point_tile(a),point_tile(b))))
+        candidate=Candidate(None,10000.,(500.,500.),(10000.,10000.))
+        result=geographic_proof(pp,p,r,cov,(candidate,),(1.,),(5.,5.),clean=True,open_nodes=())
+        self.assertAlmostEqual(result.lower_seconds,r.travel_seconds)

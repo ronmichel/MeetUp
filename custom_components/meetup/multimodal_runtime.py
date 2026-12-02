@@ -87,7 +87,7 @@ def inputs(coordinator,points,accuracy=None):
 
 
 def _uses_traffic(problem,result):
-    return any(s.traffic and (s.mode=='car' or any(isinstance(v,Segment) and v.layer==Layer.DRIVE and v.start!=v.end
+    return any(s.traffic and (s.mode=='car' or r.car_stop is not None or any(isinstance(v,Segment) and v.layer==Layer.DRIVE and v.start!=v.end
                                                    for v in r.steps))
                for s,r in zip(problem.sources,result.routes))
 

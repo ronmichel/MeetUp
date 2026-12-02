@@ -137,7 +137,7 @@ def path_evidence(result,sources,profile):
                     keys.add((step.edge,step.forward));segments.append(step)
             # Zero-drive taxi egress uses an existing GPS position, not
             # a hypothetical traversal of a currently closed street.
-            if segments or source.mode=='car':
+            if segments or source.mode=='car' or route.car_stop is not None:
                 edges={step.car_edge for step in route.steps if isinstance(step,Transfer)}
                 if route.car_stop is not None:edges.add(route.car_stop[0])
                 if source.mode=='car' or route.start.layer==Layer.DRIVE:edges.add(route.start.edge)
@@ -208,7 +208,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
         static=static_base if static_base is not None and candidates==state['base_cuts'] else topology.solve(problem.sources,**kwargs)
         state['static']=static;static_s=time.monotonic()-tick
     if static.routes and all(not source.traffic or (source.mode!='car' and
-            not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
+            route.car_stop is None and not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
             for source,route in zip(problem.sources,static.routes)):
         return static,static,static,static,nominal_overlay,upper,allowed,stops
     # Until any evidence is loaded, use the static witness to request data.

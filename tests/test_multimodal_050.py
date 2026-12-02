@@ -947,3 +947,17 @@ class TaxiCarStopDominanceTests(unittest.TestCase):
         r=SplitTopology(pp,{}).solve((Source('taxi',1.,(at(w,1),)),Source('walking',1.,(at(w,2),))))
         self.assertEqual(r.point,w.graph.nodes[2])
         self.assertAlmostEqual(r.travel_seconds,100.)
+
+
+    def test_zero_drive_terminal_stop_still_requires_evidence(self):
+        from tile_test.multimodal import LocalResult,Route
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.traffic.multimodal import path_evidence
+        from tile_test.multimodal_runtime import _uses_traffic
+        c=profile([(1,2,100,True,True)],car=True)
+        a=c.graph.nodes[1]
+        source=Source('taxi',1.,(),traffic=True,car_starts=(Attachment(0,0.,0.,Layer.DRIVE),))
+        r=LocalResult(a,(Route(0.,source.car_starts[0],(),car_stop=(0,0.)),),0,(0.,))
+        p=LocalProblem((source,),(a,),None,None,(frozenset(),))
+        self.assertTrue(_uses_traffic(p,r))
+        self.assertEqual(path_evidence(r,(source,),c)[0][0],{(0,True),(0,False)})

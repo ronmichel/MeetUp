@@ -579,3 +579,53 @@ The actual geometry-limit method was exercised against a real SQLite
 R-tree with 5,000 extents, including version/identity changes,
 incomplete rows, read-only legacy fallback and interrupted scans.
 The binary PBF and full Coordinator regressions require repository CI.
+
+### AP13.4a: publication of scope-matched bound pairs
+
+The display ETA is not a verified upper. In particular format_result
+and raster-green nominal ETA conversion must not replace a missing
+verified upper with the displayed travel time. A legacy numeric gap is
+the difference between the global physical floor and the loaded
+conditional upper only; expose its scope and leave it unknown without a
+verified upper. A true global pair has no upper until global recovery
+and source stability are proved. The old tile-clearance flag is
+insufficient. Never promote a small local or source gap to the global
+optimal-model status. Keep the loaded continuous and PBF-source pairs
+separate. Bound inconsistencies invalidate the pair rather than
+silently certifying zero error. Outward rounding applies to all scopes.
+Invalidate witness certificates when a result becomes hidden, stale
+in traffic, superseded or conflicting.
+
+A first sufficient stability proof covers a verified pure-foot witness
+from a feasible stage-one all-Walking reference, on the immutable PBF
+source only. Padded root coverage includes the full attachment and
+obstacle domains; immutable way nodes and tags preserve known walking
+directions. The normal nearest projection must be unique (except exact
+equivalent positive junction roots), and fixed targets must retain an
+original walking attachment. Barrier-root identities, ambiguous
+projections, any driven segment, and stage-two/five recovery are not
+certified. Strict vehicle main-network selection remains unproved.
+This does not redefine Taxi recovery, certify worldwide OSM, or use
+the source-only certificate to terminate global expansion.
+
+The legacy compatibility gap is nullable and explicitly marked as a
+cross-scope diagnostic, not global error. Publication revalidates the
+witness flag even after ETA conversion; missing verified upper stays
+unknown. Proof fields are included in status sensor and diagnostics.
+
+A pure-foot selected path can prove its stable PBF upper through a
+separate all-Walking normal reference even when the native Taxi branch
+won an equal-time tie. Compare the actual selected attachments and
+walking speeds against that reference; do not change the route's
+reported winning branch. The PBF upper is still source-scoped.
+
+Local verification of the exact proof module (Git blob matched):
+20,000 rational-oracle comparisons of independent bound pairs and
+legacy publication flags, 17 isolated walking-witness cases (mocked
+graph and projection interfaces), and 20 comparisons of the exact
+extracted ETA/publication functions (legacy visibility/classification
+helpers stubbed). The full new proof regression suite and the positive
+and negative real-profile Coordinator cases must still run in CI.
+The existing unpadded frontier ranking/filtering path and strict
+vehicle main-component stability are separate follow-up work;
+the source-scoped certificate does not authorize global map pruning.

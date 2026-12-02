@@ -16,7 +16,31 @@ DEFAULTS.update(pbf_path='', pbf_index_dir='', pbf_max_area=1024, overpass_fallb
 DEFAULTS.update(traffic_api_key='', traffic_strategy='raster_first', traffic_vector_limit=190000, traffic_raster_limit=190000, traffic_reset_day=1, traffic_zoom=13, traffic_ttl=300, traffic_refresh_stationary=False, traffic_geometry_cache_mib=32)
 
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
+PROOF_FIELDS=(
+    'multimodal_route_verified','multimodal_upper_scope',
+    'multimodal_global_witness_stable','multimodal_global_lower_seconds','multimodal_global_upper_seconds',
+    'multimodal_global_gap_seconds','multimodal_global_within_tolerance',
+    'multimodal_global_proof_reason',
+    'multimodal_loaded_continuous_lower_seconds',
+    'multimodal_loaded_continuous_upper_seconds',
+    'multimodal_loaded_continuous_gap_seconds',
+    'multimodal_loaded_continuous_within_tolerance',
+    'multimodal_pbf_source_scope','multimodal_pbf_source_lower_seconds',
+    'multimodal_pbf_source_upper_seconds','multimodal_pbf_source_gap_seconds',
+    'multimodal_pbf_source_within_tolerance',
+    'multimodal_pbf_source_recovery_stable','multimodal_pbf_source_witness_reason',
+    'multimodal_pbf_source_root_edges_covered','multimodal_pbf_source_bound_reason',
+    'multimodal_pbf_source_half_segment_m','multimodal_pbf_source_escape_lower_seconds',
+    'multimodal_pbf_source_frontier_samples',
+    'multimodal_finite_lower_seconds','multimodal_finite_within_tolerance',
+    'multimodal_reference_modes','multimodal_recovery_branches',
+    'multimodal_recovery_evaluated','multimodal_recovery_unresolved',
+    'multimodal_refinement_reason','multimodal_refinement_solves',
+    'multimodal_refinement_improved','multimodal_refinement_gain_seconds',
+)
+
 DETAILS = (
+    *PROOF_FIELDS, 'multimodal_gap_scope',
     'multimodal_model', 'multimodal_no_car_traffic', 'multimodal_proof_scope', 'snap_recovery_stage', 'snap_recovery_expanded', 'snap_recovery_uncertain', 'car_connector_speed_kmh', 'snap_domain_m', 'snap_candidate_counts', 'snap_target_candidate_counts', 'mixed_routing_enabled', 'car_start_walk_enabled', 'car_start_snap_correction_seconds', 'car_start_recovery', 'zone_target_mixed', 'zone_target_candidates', 'zone_target_walk_seconds', 'zone_start_alternative', 'car_start_walk_seconds', 'car_target_walk_seconds', 'car_drive_seconds', 'car_snap_search_stage', 'car_snap_search_radii_m', 'car_snap_search_candidate_counts', 'car_snap_search_target_counts', 'car_snap_search_reached_states', 'car_start_snap', 'car_target_snap',
     'boundary_fixed_pair_checks', 'boundary_sealed_walking_domains', 'graph_activations', 'graph_build_seconds', 'walking_incremental_builds', 'car_incremental_builds', 'mixed_solver_seconds', 'local_search_cache_hits', 'local_search_pbf_tiles_generated',
     'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',

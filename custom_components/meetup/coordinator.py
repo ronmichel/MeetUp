@@ -46,6 +46,7 @@ from .traffic.client import shared_client
 from .traffic.lazy import Run, route as traffic_route
 from .traffic.matching import Matcher
 from .bounds import geometric_lower_seconds, gps_free_seconds
+from .multimodal_proof import preserve_proof_publication
 from types import SimpleNamespace
 
 _LOGGER = logging.getLogger(__name__)
@@ -1708,8 +1709,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data['traffic_joint_model_within_tolerance']=False
             data['traffic_verified']=False
             data['traffic_map_model_within_tolerance']=False
-            data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,speeds,result))
-            data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+            if result.get('multimodal_joint_domain'):
+                preserve_proof_publication(data,result)
+            else:
+                data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,speeds,result))
+                data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
             data['bound_scope']='geometric_traffic_snapshot_estimate'
             data['reason']='Traffic snapshot route; search continuing'
             data['uncertainty_status']='car_profile_not_supported'
@@ -2023,6 +2027,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     batch_count=LOCAL_BATCH_MAX
                 else:
                     gap=(priority_result or result).get('optimality_gap_seconds',inf)
+                    if gap is None:gap=inf
                     # The traffic scheduler may request map work using a
                     # lower witness different from the published ETA. Batch
                     # according to that witness, not the nominal map gap.
@@ -2378,9 +2383,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
             upper=result['travel_seconds']
             lower=result['lower_bound_seconds']
             data['upper_bound_seconds']=upper
+            preserve_proof_publication(data,result)
             data['optimization_tolerance_seconds']=self.settings['optimization_tolerance']
             data['bound_scope']='osm_merged_tile_model' if self.cache.get('tile_snapshot_mixed') else 'osm_snapshot_model'
-            self.detail('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
+            self.detail('BOUNDS lower_s=%s upper_s=%s gap_s=%s tolerance_s=%s held=%s certified=%s',data.get('lower_bound_seconds'),data.get('upper_bound_seconds'),data.get('optimality_gap_seconds'),data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
         return data
 
     def queue_prepared_snapshot(self,data):
@@ -4121,6 +4127,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
                     data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+                    preserve_proof_publication(data,result)
                     data['reason']='Alternative GPS projection; actual vehicle position uncertain' if data.get('traffic_gps_recovery_assumed') else reason or 'Traffic estimates; live optimality not certified'
                     data['held_previous_point']=False
             if result is not None:

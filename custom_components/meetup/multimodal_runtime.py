@@ -18,6 +18,7 @@ from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
 from .multimodal_domain_bounds import continuous_domain_bounds
 from .multimodal_snapshot_bounds import snapshot_lower_bound
+from .multimodal_proof import proof_metadata,stable_pbf_walking_witness
 from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
 from .routing import distance,interpolate,SnapError
 from .search import SAFETY_M
@@ -468,10 +469,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if not isfinite(global_lower) or global_lower>selected.travel_seconds+1e-7:
         raise ValueError('Joint global lower bound exceeds selected witness')
     lower=min(selected.travel_seconds,global_lower)
-    gap=max(0.,selected.travel_seconds-lower)
+    gap=max(0.,selected.travel_seconds-lower) if verified else None
     sealed=full_snap_coverage and not pending and not bound.frontier_pending and not data['snap_recovery_uncertain']
-    within=bool(sealed and verified and gap<=tolerance+1e-8 and meta.get('traffic_reason')!='osm_first')
-    checked=within and gap<=1e-8
+    # Root tile clearance is not invariance of the public main component
+    # or global completeness. A small numerical gap is not a certificate
+    # when its upper witness belongs to a different recovery scope.
+    within=False;checked=False
     optimal_seconds=selected.travel_seconds
     optimal_point=selected.point
     optimal_distance=data['distance_m']
@@ -541,6 +544,22 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     multimodal_pbf_source_recovery_stable=False)
     else:
         data['multimodal_pbf_source_bound_reason']='mixed_or_unavailable_source'
+    source_stable,source_reason=(False,'source_unavailable')
+    if source_bound is not None and consistent:
+        # The selected Taxi path may also be a valid pure-foot witness
+        # of the independent Walking reference. Ties often select the
+        # native branch first; do not make proof depend on branch order.
+        proof_branch=next((b for b in plan.branches if b.feasible and
+                           all(m=='walking' for m in b.reference_modes)),branch)
+        source_stable,source_reason=await execute(partial(stable_pbf_walking_witness,
+            profiles,proof_branch,problem,selected,source_bound,verified=verified,cancel=cancel))
+        check_cancelled(cancel)
+    data.update(proof_metadata(global_lower=lower,
+        loaded_lower=continuous.loaded_seconds if continuous is not None else None,
+        source_lower=source_bound.lower_seconds if source_bound is not None and consistent else None,
+        seconds=selected.travel_seconds,verified=verified,source_stable=source_stable,
+        source_reason=source_reason,tolerance=tolerance))
+    data.update(multimodal_gap_scope='physical_floor_vs_loaded_witness' if verified else 'unavailable')
     data.update(optimal_travel_seconds=optimal_seconds,optimal_distance_m=optimal_distance,
                 optimal_latitude=optimal_point[0],optimal_longitude=optimal_point[1],
                 lower_bound_seconds=lower,upper_bound_seconds=selected.travel_seconds if verified else None,optimality_gap_seconds=gap,within_tolerance=within,
@@ -565,7 +584,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         if not within and full_snap_coverage and not pending and client is None:
             data['traffic_map_deferred']=True
         c._traffic_meta.update({k:data[k] for k in ('traffic_reason','traffic_map_deferred') if k in data})
-        c.detail('TAXI PROOF static_lower_s=%.3f local_lower_s=%s outside_s=%.3f joint_s=%.3f upper_s=%s gap_s=%.3f deferred=%s',
+        c.detail('TAXI PROOF static_lower_s=%.3f local_lower_s=%s outside_s=%.3f joint_s=%.3f upper_s=%s gap_s=%s deferred=%s',
                  lower,data.get('traffic_local_lower_seconds'),0.,lower,data.get('traffic_incumbent_seconds'),gap,data.get('traffic_map_deferred',False))
     c._frontier_scores={}  # selected-branch prefix labels are not joint bounds
     c.boundary_details=dict(checked=checked,snap_covered=sealed,
@@ -585,7 +604,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     perf=getattr(c,'_search_perf',None)
     if perf is not None:perf['mixed_solver_seconds']+=time.monotonic()-start
     c.detail('TAXI INCUMBENT access_s=%s drive_s=%s egress_s=%s total_s=%s',data['car_start_walk_seconds'],data['car_drive_seconds'],data['car_target_walk_seconds'],data['travel_seconds'])
-    c.log('LAYERED solver elapsed=%.3fs settled=%d gap_s=%.3f verified=%s',time.monotonic()-start,selected.settled,gap,verified)
+    c.log('LAYERED solver elapsed=%.3fs settled=%d gap_s=%s verified=%s',time.monotonic()-start,selected.settled,gap,verified)
     return data,checked
 
 

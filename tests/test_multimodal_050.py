@@ -1211,3 +1211,29 @@ class ExactLayeredReverseTests(unittest.TestCase):
         result,work=solve_fixed_batch(pp,(p,),work_limit=0)
         self.assertIsNone(result)
         self.assertGreater(work,0)
+
+
+class ReverseSensitivityIntegrationTests(unittest.TestCase):
+    def test_equal_domain_prepared_batch_matches_forward_costs(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_uncertainty import prepare_fixed_batches
+        a=(48.,11.);b=east(a,100);c=east(a,200);d=east(a,300)
+        pp=profiles(raw([a,b,c,d],[((1,2,3,4),{'maxspeed':'36'})]))
+        prepared,solved=prepare_fixed_batches(pp,(a,d),('taxi',),(1.2,),(5.,5.),
+                                             ((b,d),(c,d)),frozenset())
+        self.assertEqual(len(prepared),3)
+        self.assertEqual(len(solved),3)
+        for key,(part,domain) in prepared.items():
+            value,_,cuts=solved[key]
+            self.assertEqual(cuts,domain)
+            self.assertAlmostEqual(value,part.solve(pp).travel_seconds,places=7)
+
+    def test_work_limited_reverse_keeps_forward_preparation(self):
+        from test_car_profile import raw,profiles,east
+        from tile_test.multimodal_uncertainty import prepare_fixed_batches
+        a=(48.,11.);b=east(a,100);c=east(a,200);d=east(a,300)
+        pp=profiles(raw([a,b,c,d],[((1,2,3,4),{'maxspeed':'36'})]))
+        prepared,solved=prepare_fixed_batches(pp,(a,d),('taxi',),(1.2,),(5.,5.),
+                           ((b,d),(c,d)),frozenset(),work_limit=0)
+        self.assertEqual(len(prepared),3)
+        self.assertEqual(solved,{})

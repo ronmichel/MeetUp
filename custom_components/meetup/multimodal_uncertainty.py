@@ -76,6 +76,52 @@ def estimate(*args,time_budget=0.5,clock=monotonic,cancel=None,**kwargs):
         return result
 
 
+def prepare_fixed_batches(profiles,points,modes,walking_mps,normal_radii,cases,traffic_sources,
+                          *,overlay=None,allowed_arcs=None,stop_ranges=None,cancel=None,
+                          work_limit=40000):
+    """Reuse exact reverse labels only for equal normal-stage domains.
+
+    Unresolved positions and work-limited batches retain the original
+    forward/recovery fallback. The caller's deadline covers preparation,
+    snapping, the shared reverse search and every fallback.
+    """
+    from .multimodal_adapters import prepare_local_problem
+    from .multimodal_reverse import solve_fixed_batch
+    from .routing import SnapError
+    cache={};prepared={};solved={};groups={}
+    target=points[-1]
+    for i,mode in enumerate(modes):
+        positions=dict.fromkeys([tuple(points[i]),*(tuple(q[i]) for q in cases)])
+        for p in positions:
+            check_cancelled(cancel)
+            try:
+                part=prepare_local_problem(profiles,(p,),(mode,),(walking_mps[i],),(normal_radii[i],),
+                      traffic_sources={0} if i in traffic_sources else (),target_point=target,
+                      target_radius=normal_radii[-1],zone_cache=cache,cancel=cancel)
+            except SnapError:continue
+            part=part.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
+            cuts=candidate_transfers(profiles,part.sources,target_attachments=part.target_attachments,
+                                     overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel)
+            key=i,p;prepared[key]=(part,cuts)
+            source=part.sources[0]
+            domain=(mode,source.walking_mps,source.traffic,source.boarding_seconds,source.car_targets,
+                    part.target_attachments,tuple(sorted(cuts.items())))
+            groups.setdefault(domain,[]).append(key)
+    remaining=work_limit
+    for keys in sorted(groups.values(),key=len,reverse=True):
+        check_cancelled(cancel)
+        if len(keys)<3 or remaining<=0:break
+        parts=tuple(prepared[key][0] for key in keys)
+        values,work=solve_fixed_batch(profiles,parts,overlay=overlay,allowed_arcs=allowed_arcs,
+                     stop_ranges=stop_ranges,cancel=cancel,work_limit=remaining)
+        remaining-=work
+        if values is None:continue
+        for key,value in zip(keys,values):
+            part,domain=prepared[key]
+            solved[key]=(value,part,domain) if isfinite(value) else None
+    return prepared,solved
+
+
 def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
              normal_radii,expanded_radii,*,target_point=None,traffic_sources=(),overlay=None,
              allowed_arcs=None,stop_ranges=None,clean=True,candidates=(),cancel=None):
@@ -124,13 +170,20 @@ def _estimate(profiles,coverage,points,modes,walking_mps,accuracy,selected_point
                     uncertainty_failed_scenarios=sum(any((i,tuple(p)) in invalid for i,p in enumerate(q)) for q in cases))
         return base
     targets=None if fixed else exact_targets(profiles,modes,selected_point)
-    single={}
+    single={};prepared={}
+    if independent and edges>=1000:
+        prepared,single=prepare_fixed_batches(profiles,all_points,modes,walking_mps,normal_radii,cases,
+                    traffic_sources,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
     def sample(q):
         check_cancelled(cancel)
         if independent:
             costs=[];parts=[];cuts=[]
             for i,p in enumerate(q[:-1]):
                 key=(i,tuple(p))
+                if key not in single and key in prepared:
+                    part,domain=prepared[key]
+                    result=part.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,cancel=cancel)
+                    single[key]=(result.travel_seconds,part,domain) if result.routes else None
                 if key not in single:
                     # Only combine stage-1 routes: a joint recovery can change
                     # the attachment domain of otherwise feasible sources.

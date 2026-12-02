@@ -215,7 +215,7 @@ class LocalProblem:
 
 def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic_sources=(),
                           target_point=None,target_radius=None,alternative_walk=False,
-                          strict_starts=None,cancel=None):
+                          strict_starts=None,zone_cache=None,cancel=None):
     """Use existing obstacle-safe snap helpers, not a new snap heuristic.
 
     Fixed target is external to the mobile sources. Pure Car retains the
@@ -230,7 +230,8 @@ def prepare_local_problem(profiles,points,modes,walking_mps,snap_radii,*,traffic
     if target_point is not None:
         target_point=tuple(target_point)
         if target_radius is None or not isfinite(target_radius) or target_radius<0:raise ValueError('Invalid target radius')
-    sources=[];targets=[];competing=[];approaches=[];zone_cache={}
+    sources=[];targets=[];competing=[];approaches=[]
+    if zone_cache is None:zone_cache={}
     traffic=frozenset(traffic_sources)
     strict_starts=strict_starts or {}
     for i,(p,mode,v,radius) in enumerate(zip(points,modes,walking_mps,radii)):

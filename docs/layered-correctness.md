@@ -1,0 +1,64 @@
+# Layered model correctness and its limits
+
+## Dominance theorem (same explicit domain)
+
+Fix one finite OSM/profile generation, the same source hypotheses and
+physical speeds, the same immutable road-cost model and legal stops, and
+the same physical meeting/target domain. Replace one source's walking or
+strict Car mode by Taxi, keeping the other sources unchanged.
+
+A walking witness maps to the WALK_ACCESS layer with the same charged
+initial projection, same directed arcs, same cost and same terminal
+identity. It requires no ride. A strict Car witness maps to the DRIVE
+layer using its identical zero-time normal GPS hypothesis, same
+directional partial arc costs, same turn states and same legal terminal
+stop. For a fixed zone, its mapped pedestrian egress is an explicit
+terminal cost and witness rather than a straight connector. An existing
+vehicle projection on a closure may be used for a mapped zero-drive
+egress, but does not permit a new closed-road stop or illegal departure.
+The split view preserves original turn rules and directed arc costs.
+
+Thus each reference feasible tuple of routes maps to a feasible tuple
+with identical individual times. Taking the minimum of the maximum
+arrival time over a superset cannot increase the optimum. This argument
+applies to one or more replacements and two to four participants,
+conditional on the same explicit attachment/terminal hypotheses.
+
+## Interior transfer and minimax scope
+
+The search uses exact piecewise linear arrival envelopes on each
+eligible terminal segment. Optional early interior probes establish
+feasible incumbents only; they cannot eliminate an alternative without
+an admissible priority bound. The final envelope pass remains required.
+For fixed routes on a shared segment, piecewise affine traversal costs
+can change slope at arc endpoints, explicit source/target projections,
+or traffic/stop cuts. Equal board/alight positions represent zero ride
+length, not a negative or uncharged new connector.
+
+The implementation does **not** claim a proof over arbitrary continuous
+parking positions outside the explicit target set, new OSM topology,
+unobserved road costs, or future rematching. The full continuous transfer
+theorem would additionally need to establish all eligibility boundary
+cases, including changes in the permitted target radius/egress domain.
+
+## Recovery policy is not a set inclusion theorem
+
+The normal Car GPS hypothesis assumes a vehicle is on the relevant
+public road; the Taxi walking access model cannot silently turn a larger
+physical walking distance into a free GPS correction. Walking recovery
+can admit another legal projection only after the normal network
+hypothesis fails. A successful mixed route does not itself establish that
+every hypothetical pure-mode recovery branch was searched. Therefore an
+unconditional inequality between independently recovered legacy results
+is not proved. Keep those assumptions explicit rather than manufacturing
+a faster route through an uncharged expanded snap.
+
+## Geographic and traffic scopes
+
+Static frontier bounds rely on sealed attachments, clean additive OSM
+coverage, admissible caps and the open-node/interior-attachment index.
+The stronger local traffic bound is conditional on the frozen matched
+domain. Its combination with the static geographic frontier is not a
+guarantee about future provider snapshots or arbitrary rematching.
+A missing feasible upper witness or exhausted work/network budget is
+not an optimality certificate.

@@ -1279,3 +1279,44 @@ class LayeredTrafficFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(defer_layered_map(**dict(args,local_lower=None,incumbent=None)))
         self.assertTrue(defer_layered_map(**dict(args,local_lower=None,incumbent=None,outside=math.inf)))
         self.assertFalse(defer_layered_map(**dict(args,recovery_pending=True,outside=500.)))
+
+
+class TaxiDomainDominanceTests(unittest.TestCase):
+    def test_dominates_each_reference_mode_on_same_directed_domain(self):
+        from tile_test.multimodal_adapters import LocalProblem
+        rng=random.Random(5603)
+        for trial in range(60):
+            rows=[(i,i+1,rng.randint(30,300),True,rng.choice((True,False))) for i in range(1,8)]
+            rows.extend((u,v,rng.randint(30,300),True,True) for u,v in ((1,4),(2,6),(4,8)))
+            w=profile(rows)
+            c=profile(rows[:7]+rows[7::2],car=True)
+            pp={'walking':w,'car':c}
+            count=2+trial%3
+            nodes=rng.sample(range(1,9),count)
+            speeds=tuple(rng.uniform(1.,2.) for _ in nodes)
+            arc=c.arcs[rng.randrange(len(c.arcs))]
+            key=(arc.edge,arc.forward)
+            base=arc.base_time_s
+            overlay=CostOverlay(c,{key:math.inf},{key:((0.,.3,base),(.3,.6,math.inf),(.6,1.,base))})
+            for mode in ('walking','car'):
+                profile_=pp[mode]
+                source=tuple(Source(mode,v,(at(profile_,n),),traffic=mode=='car') for n,v in zip(nodes,speeds))
+                for fixed in (False,True):
+                    target=8 if fixed else None
+                    targets=tuple((at(profile_,target),) for _ in nodes) if fixed else None
+                    point=profile_.graph.nodes[target] if fixed else None
+                    args=dict(target_point=point,target_attachments=targets,overlay=overlay)
+                    baseline=solve_local(pp,source,**args)
+                    if not baseline.routes:continue
+                    for i in range(count):
+                        taxi=Source('taxi',speeds[i],(at(w,nodes[i]),),traffic=True,
+                               car_starts=(Attachment(at(c,nodes[i]).edge,at(c,nodes[i]).fraction,0.,Layer.DRIVE),),
+                               car_targets=(Attachment(at(c,target).edge,at(c,target).fraction,0.,Layer.DRIVE),) if fixed else ())
+                        sources=tuple(taxi if j==i else a for j,a in enumerate(source))
+                        terminal=None if not fixed else tuple((at(w,target),) if j==i else t for j,t in enumerate(targets))
+                        problem=LocalProblem(sources,tuple(w.graph.nodes[n] for n in nodes),point,terminal,
+                                             tuple(frozenset() for _ in nodes))
+                        result=problem.solve(pp,overlay=overlay)
+                        with self.subTest(trial=trial,mode=mode,fixed=fixed,source=i):
+                            self.assertTrue(result.routes)
+                            self.assertLessEqual(result.travel_seconds,baseline.travel_seconds+1e-7)

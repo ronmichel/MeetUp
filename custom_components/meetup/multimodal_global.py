@@ -92,7 +92,7 @@ def compact_static_boundaries(plan):
     return replace(plan,branches=tuple(rows))
 
 
-def compact_static_ledger(plan,*,max_full=5):
+def compact_static_ledger(plan,*,max_full=5,protected=()):
     """Bound retained full static branches, not the evaluated domain.
 
     Always retain the finite winner, plus up to max_full-1 candidates
@@ -109,8 +109,13 @@ def compact_static_ledger(plan,*,max_full=5):
     candidates=sorted((b for b in plan.branches if b.feasible and b.lifted is not None
                        and b is not winner),
                       key=lambda b:(floors[b.reference_modes],b.lifted.result.travel_seconds))
-    keep={b.reference_modes for b in candidates[:max_full-1]}
+    available={b.reference_modes for b in candidates}
+    keep=set(protected)&available
     if winner is not None:keep.add(winner.reference_modes)
+    if len(keep)>max_full:raise ValueError('Too many protected static witnesses')
+    for b in candidates:
+        if len(keep)>=max_full:break
+        keep.add(b.reference_modes)
     rows=[]
     for b in plan.branches:
         if isinstance(b,StaticBranchRecord) or b.reference_modes in keep:

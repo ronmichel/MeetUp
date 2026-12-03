@@ -16,7 +16,8 @@ from .driving import CostOverlay
 from .multimodal_recovery import joint_gps_frontier
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
-from .multimodal_global import plan_joint_domains,refine_joint_domains,compact_static_boundaries,compact_static_ledger
+from .multimodal_global import (plan_joint_domains,refine_joint_domains,compact_static_boundaries,
+                                compact_static_ledger,traffic_window,restore_traffic_window)
 from .multimodal_domain_bounds import continuous_domain_bounds
 from .multimodal_proof import proof_metadata
 from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
@@ -227,9 +228,10 @@ def static_resume_batch(profiles):
     return max(1,min(5,RESUME_BATCH_EDGE_WORK//max(1,edges)))
 
 
-def recovery_can_continue(plan,tolerance):
+def recovery_can_continue(plan,tolerance,*,traffic=False):
     if not plan.deferred or plan.resume_token is None:return False
-    if plan.best is None:return True
+    # Static travel times cannot close a dynamic search gap.
+    if traffic or plan.best is None:return True
     upper=plan.best.lifted.result.travel_seconds
     extra=plan.static_refinement
     if extra is not None and extra.improved:
@@ -238,6 +240,25 @@ def recovery_can_continue(plan,tolerance):
     # Loaded bounds cannot certify geographic completeness, but can make
     # additional static work on this exact loaded model unnecessary.
     return bounds is None or bounds.loaded_seconds>upper+1e-6 or upper-bounds.loaded_seconds>tolerance
+
+
+def best_independent(plan):
+    return min(((b,w) for b in plan.branches if b.feasible and b.lifted is not None
+                if (w:=traffic_independent_witness(b)) is not None),
+               key=lambda row:row[1].travel_seconds,default=None)
+
+
+def reference_modes_for_traffic(modes):
+    return tuple(tuple(m if m!='taxi' else replacement for m in modes)
+                 for replacement in ('car','walking'))
+
+
+def compact_traffic_baseline(plan,modes):
+    # The best independent witness must never disappear when a faster
+    # (but traffic-dependent) static candidate takes its place.
+    safe=best_independent(plan)
+    protected=reference_modes_for_traffic(modes)+(() if safe is None else (safe[0].reference_modes,))
+    return compact_static_ledger(compact_static_boundaries(plan),protected=protected)
 
 
 def retain_static_witness(previous,current):
@@ -282,7 +303,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # Routing decisions depend only on loaded graph and inputs, never
     # the provider, its index or the region from which a tile came.
     key=(inp,coverage.keys,ordered_candidates,index.nodes,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
-    resume_allowed=static_resume_allowed(profiles,inp,clean,key[-2])
+    traffic_resume=bool(inp.traffic and clean and not key[-2])
+    resume_allowed=traffic_resume or static_resume_allowed(profiles,inp,clean,key[-2])
     def refine_static(p):
         return refine_candidates(profiles,
             (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible and b.lifted is not None),
@@ -294,7 +316,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     previous=memo[2] if same else None
     # One extra batch per map refresh, never one per tile-loop evaluation.
     resume=bool(same and resume_allowed and getattr(c,'_layered_resume_budget',0)
-                and recovery_can_continue(previous,tolerance))
+                and recovery_can_continue(previous,tolerance,traffic=traffic_resume))
     if same and not resume:
         plan=previous
         extra=plan.static_refinement
@@ -315,12 +337,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     previous=previous if resume else None,resume_token=token,
                     max_branches=static_resume_batch(profiles) if resume else 5)
             if not inp.traffic:p=compact_static_boundaries(p)
-            if p.best is None:return p if inp.traffic else compact_static_ledger(p)
+            if p.best is None:return compact_static_ledger(p) if resume_allowed or not inp.traffic else p
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
             p=replace(p,continuous_bounds=bounds)
-            if inp.traffic:return p
+            if inp.traffic:return compact_traffic_baseline(p,inp.mobile_values(inp.modes)) if traffic_resume else p
             extra=refine_static(p)
             if resume:extra=retain_static_witness(previous.static_refinement,extra)
             return compact_static_ledger(replace(p,static_refinement=extra))
@@ -329,7 +351,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         charge(plan.static_refinement)
         if resume:c._layered_resume_budget-=1
         c._layered_static_memo=(profiles,key,plan) if plan.best is not None or token is not None else None
-    recovery_pending=bool(resume_allowed and recovery_can_continue(plan,tolerance))
+    recovery_pending=bool(resume_allowed and recovery_can_continue(plan,tolerance,traffic=traffic_resume))
     refinement=plan.static_refinement
     branch=plan.best
     outcome=plan.native if branch is None else branch.lifted
@@ -378,14 +400,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     traffic=None;verified=not inp.traffic
     no_car_traffic=bool(inp.traffic and not _uses_traffic(problem,static))
     joint_traffic=None
-    all_no_car=bool(inp.traffic) and all(not _uses_traffic(b.lifted.problem,b.lifted.result)
+    all_no_car=bool(inp.traffic) and all(b.lifted is not None and not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
     meta={}
     if inp.traffic:
-        safe=min(((b,w) for b in plan.branches if b.feasible
-                  if (w:=traffic_independent_witness(b)) is not None),
-                 key=lambda row:row[1].travel_seconds,default=None)
+        safe=best_independent(plan)
         if client is None:
             if safe is not None:
                 branch,selected=safe;outcome=branch.lifted;problem=outcome.problem
@@ -426,8 +446,26 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 witness_key=(inp.modes,inp.foot,inp.traffic,inp.target,client)
                 previous_items=old[2] if old is not None and old[0]==witness_key and len(old[1])==len(inp.points) and all(distance(a,b)<=3000. for a,b in zip(old[1],inp.points)) else ()
                 if not (full_snap_coverage and (static_ready or outcome.recovered)):previous_items=()
+                traffic_plan=plan;selected_modes=None;rotation=None
+                if traffic_resume:
+                    token=plan.resume_token
+                    old_rotation=getattr(c,'_layered_traffic_rotation',None)
+                    if old_rotation is None or old_rotation[0] is not token:
+                        old_rotation=(token,0,None,())
+                    _,cursor,old_winner,old_window=old_rotation
+                    if not old_window or getattr(c,'_layered_traffic_window_budget',0):
+                        protected=(() if old_winner is None else (old_winner,))
+                        if safe is not None:protected+=(safe[0].reference_modes,)
+                        protected+=reference_modes_for_traffic(inp.mobile_values(inp.modes))
+                        selected_modes,cursor=traffic_window(plan,cursor=cursor,protected=protected)
+                    else:
+                        selected_modes=old_window
+                    traffic_plan=await execute(partial(restore_traffic_window,plan,profiles,selected_modes,
+                        resume_token=token,open_nodes=index.nodes,cancel=cancel))
+                    check_cancelled(cancel)
+                    rotation=(token,cursor,old_winner,selected_modes)
                 joint_traffic=await refine_joint_domains(client,c.settings,run,matcher,execute,
-                            plan,profiles,cache_only=getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False),
+                            traffic_plan,profiles,selected_modes=selected_modes,cache_only=getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False),
                             allow_network=lambda:cancel is None or not cancel(),cancel=cancel,
                             open_nodes=index.nodes,before_fetch=before_fetch,previous_witness=previous_items,
                             independent_upper=traffic_independent_witness)
@@ -435,6 +473,16 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 check_cancelled(cancel)
                 c._traffic_expiry=min(run.used_expiries,default=None)
                 chosen=joint_traffic.chosen
+                if rotation is not None:
+                    # Only commit rotation after a completed comparison.
+                    # Never retain dynamic costs or the temporary ledger.
+                    token,cursor,winner,window=rotation
+                    c._layered_traffic_rotation=(token,cursor,
+                        chosen.branch.reference_modes if chosen is not None and chosen.verified else winner,window)
+                    c._layered_traffic_window_budget=0
+                    omitted=any(b.feasible and b.reference_modes not in window for b in plan.branches)
+                    recovery_pending=recovery_pending or omitted
+                    progress()
                 if chosen is None:
                     reasons=tuple(r.traffic.reason for r in joint_traffic.evaluated)
                     blocked=next((v for v in reasons if v in ('auth_disabled','http_401','http_403','ledger_error','cache_only','osm_first')), 'traffic_no_route')
@@ -455,6 +503,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     check_cancelled(cancel)
                     charge(refinement)
                     if refinement.improved:chosen=refinement.chosen.payload
+                if rotation is not None and chosen.verified:
+                    c._layered_traffic_rotation=(rotation[0],rotation[1],chosen.branch.reference_modes,rotation[3])
                 branch=chosen.branch;outcome=branch.lifted;traffic=chosen.traffic
                 static=traffic.static
                 problem=traffic.problem if traffic.problem is not None else outcome.problem
@@ -532,6 +582,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_pruned=len(plan.pruned),
                 multimodal_recovery_deferred=len(plan.deferred),
                 multimodal_recovery_full_witnesses=sum(b.feasible and b.lifted is not None for b in plan.branches),
+                multimodal_traffic_compared_branches=len(joint_traffic.evaluated) if joint_traffic is not None else 0,
                 multimodal_recovery_local_pending=recovery_pending,
                 multimodal_recovery_unresolved=len(joint_traffic.unresolved if joint_traffic else plan.unresolved),
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,

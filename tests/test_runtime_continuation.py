@@ -34,8 +34,10 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertTrue(recovery_can_continue(plan,.1))
         plan.continuous_bounds.loaded_seconds=12.
         self.assertTrue(recovery_can_continue(plan,1.))
+        self.assertTrue(recovery_can_continue(plan,100.,traffic=True))
         plan.deferred=()
         self.assertFalse(recovery_can_continue(plan,.1))
+        self.assertFalse(recovery_can_continue(plan,.1,traffic=True))
 
     def test_prior_sampled_incumbent_is_not_lost(self):
         candidate=lambda t:NS(result=NS(travel_seconds=t))
@@ -147,3 +149,27 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 moved=c._layered_static_memo[2]
                 self.assertIsNot(moved.resume_token,r.resume_token)
                 self.assertEqual(len(moved.branches),5)
+
+    async def test_traffic_enabled_no_client_still_continues_static_ledger(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,0)
+            for i in range(3):c.set_traffic(i,True)
+            c.traffic_client=None
+            first=await c._calculate()
+            p=c._layered_static_memo[2]
+            self.assertTrue(p.replay_static)
+            self.assertTrue(first['multimodal_recovery_local_pending'])
+            self.assertTrue(first['search_pending'])
+            for _ in range(6):
+                if not p.deferred:break
+                result=await c._calculate()
+                q=c._layered_static_memo[2]
+                self.assertIs(q.resume_token,p.resume_token)
+                self.assertLess(len(q.deferred),len(p.deferred))
+                self.assertLessEqual(sum(b.lifted is not None for b in q.branches),5)
+                self.assertFalse(q.pruned)
+                self.assertFalse(result['within_tolerance'])
+                p=q
+            self.assertFalse(p.deferred)
+            self.assertEqual(len(p.branches),27)

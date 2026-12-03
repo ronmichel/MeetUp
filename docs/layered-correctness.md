@@ -893,3 +893,23 @@ snapshot comparison still evaluates the selected rows dynamically.
 Tests cover fixed-target geometry, rotation through archived rows,
 wider Car recovery, corrupted costs and generation rejection.
 The coordinator activation and end-to-end scheduling remain AP14b4c.
+
+### AP14b4c1: coordinator activation
+
+For a clean, non-deferred-wide static graph generation, enable the same
+bounded recovery continuation with traffic sources. Static upper times
+cannot stop dynamic domain enumeration. The persistent traffic baseline
+keeps at most five complete rows, protecting the finite best, best
+independent witness and pure reference configurations. A temporary
+traffic window reconstructs only selected archived branches. Protect
+the prior verified winner, independent witness and pure references,
+then rotate through remaining feasible identities. A coordinator refresh
+has one rotation allowance; repeated tile-loop evaluations reuse the
+window. Only commit the cursor/identity after a completed comparison,
+never store the dynamic result as a reusable witness. Omitted branches
+keep local work pending so geographic exhaustion does not stop rotation.
+The full independent physical floor and provisional status are unchanged.
+No traffic client still permits static recovery progress. This is a
+bounded comparison heuristic, not a simultaneous certificate over every
+traffic branch. End-to-end traffic snapshot/rotation and latency tests
+remain the next step.

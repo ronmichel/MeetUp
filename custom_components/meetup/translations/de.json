@@ -149,6 +149,7 @@
           "traffic_budget_error": "Traffic-Budgetspeicher fehlerhaft",
           "traffic_route_unavailable": "Keine Route mit aktuellen Verkehrsdaten",
           "traffic_matching_incomplete": "Verkehrsdaten teilweise oder mehrdeutig zugeordnet",
+          "traffic_data_incomplete": "Verkehrsdaten unvollständig",
           "traffic_optimality_unproven": "Verkehrsroute modelliert – Optimalität noch nicht nachgewiesen",
           "traffic_model_estimate": "Verkehrsschätzung – reales Optimum nicht bestätigt",
           "traffic_model_within_tolerance": "Verkehrsmodell innerhalb der Toleranz",

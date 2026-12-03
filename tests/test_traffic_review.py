@@ -92,13 +92,15 @@ class ReviewTests(unittest.TestCase):
         obs,_,_,_=m.observations({}, {tile:Tile(GREEN,100.)},green_only=True)
         self.assertEqual({o.state for o in obs.values()},{'raster_green'})
 
-    def test_hidden_static_minute_bounds_do_not_reappear(self):
+    def test_freeflow_estimate_does_not_publish_false_upper_bound(self):
         mod=fixtures.get_coordinator()
         raw=example(traffic_status='unavailable',traffic_reason='no_api_key',traffic_path_states={'unknown':5},lower_bound_seconds=60.,upper_bound_seconds=120.)
         out=mod.publication_data(raw)
-        self.assertTrue(out['traffic_result_hidden'])
-        for k in ('lower_bound_seconds','upper_bound_seconds','lower_bound_minutes','upper_bound_minutes'):
-            self.assertNotIn(k,out)
+        self.assertTrue(out['traffic_data_incomplete'])
+        self.assertTrue(out['route_available'])
+        self.assertEqual(out['travel_seconds'],raw['travel_seconds'])
+        for k in ('upper_bound_seconds','upper_bound_minutes','optimality_gap_seconds'):
+            self.assertIsNone(out.get(k))
 
     def test_gps_jitter_uses_traffic_map_stability(self):
         mod=fixtures.get_coordinator();c=object.__new__(mod.MeetingCoordinator)

@@ -42,10 +42,11 @@ class StatusTests(unittest.TestCase):
                 self.assertFalse(out['within_tolerance']);self.assertTrue(out['estimate'])
                 self.assertEqual(out['model_status'],'estimate')
 
-    def test_hidden_result_not_an_estimate(self):
+    def test_missing_key_result_is_an_uncertified_estimate(self):
         out=self.publish(example(**{**self.proof,'traffic_status':'unavailable','traffic_reason':'no_api_key'}))
-        self.assertEqual(out['status'],'traffic_api_key_missing')
-        self.assertFalse(out['route_available']);self.assertFalse(out['estimate'])
+        self.assertEqual(out['status'],'traffic_data_incomplete')
+        self.assertEqual(out['traffic_action_status'],'traffic_api_key_missing')
+        self.assertTrue(out['route_available']);self.assertTrue(out['estimate'])
         self.assertFalse(out['traffic_model_within_tolerance'])
 
     def test_pinned_ttl_and_raster_nominal_do_not_replace_upper(self):

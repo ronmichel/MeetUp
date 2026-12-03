@@ -149,6 +149,7 @@
           "traffic_budget_error": "Traffic budget storage error",
           "traffic_route_unavailable": "No route with current traffic",
           "traffic_matching_incomplete": "Traffic matching incomplete or ambiguous",
+          "traffic_data_incomplete": "Traffic data incomplete",
           "traffic_optimality_unproven": "Traffic route modeled – optimality not proven",
           "traffic_model_estimate": "Traffic model estimate; live optimum not verified",
           "traffic_model_within_tolerance": "Traffic model within tolerance",

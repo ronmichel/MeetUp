@@ -264,20 +264,25 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     async def test_joint_map_slice_resumes_cached_expansion_during_http_cooldown(self):
         import tempfile
         from unittest.mock import patch
-        from test_tiles import get_coordinator,record
+        from test_tiles import record
         from test_local_snap_recovery import KEY
+        from tile_test.multimodal_joint_recovery import normal_domain_dominance
         import time
         with tempfile.TemporaryDirectory() as td:
             c,points=self.make(td,1000)
             for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
                 k=(KEY[0]+dy,KEY[1]+dx)
                 c.tile_disk.write(k,record(k,[],when=time.time()))
-            with patch.object(get_coordinator(),'JOINT_MAP_SLICE_SECONDS',0.):
+            # get_coordinator() uses a temporary sys.modules scope; patch
+            # the globals of the actual bound method, not a second import.
+            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+                    patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
                 first=await c._calculate()
                 self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
                 self.assertTrue(first['search_pending'])
                 self.assertFalse(first['search_exhausted'])
                 self.assertFalse(first['within_tolerance'])
+                self.assertFalse(first['multimodal_recovery_local_pending'])
                 self.assertIsNotNone(first['individual_seconds'])
                 self.assertEqual(set(c.active_records),{KEY})
                 self.assertTrue(c.http_blocked(time.time()))

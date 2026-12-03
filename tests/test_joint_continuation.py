@@ -303,3 +303,89 @@ class JointContinuationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             retain_traffic_baseline(p,plan_joint_domains(*self.args,**dict(kw,resume_token=object())),
                                     modes,row.reference_modes)
+
+    def test_shared_traffic_costs_invalidate_on_exact_evidence_change(self):
+        from unittest.mock import patch
+        from dataclasses import replace
+        from test_traffic import Tile
+        from tile_test.tile_grid import xyz
+        from tile_test.traffic.matching import Matcher
+        from tile_test.traffic import multimodal as traffic
+        from tile_test.cancellation import SearchSuperseded
+        pp,_,points,*_=self.args
+        car=pp['car'];matcher=Matcher(car);tile=xyz(points[0])
+        entry=Tile((),300.)
+        shared=traffic.SharedTrafficCosts()
+        with patch.object(traffic,'build_traffic_costs',wraps=traffic.build_traffic_costs) as build:
+            first=shared.read(car,matcher,{tile:entry},{})
+            self.assertIs(shared.read(car,matcher,{tile:entry},{}),first)
+            self.assertEqual(build.call_count,1)
+            for vector,raster,green in (
+                    ({tile:replace(entry,expires=301.)},{},False),
+                    ({tile:Tile((),301.)},{},False),
+                    ({tile:entry,(tile[0],tile[1]+1,tile[2]):entry},{},False),
+                    ({},{},False),
+                    ({tile:entry},{},True)):
+                model=shared.read(car,matcher,vector,raster,green=green)
+                direct=traffic.build_traffic_costs(car,matcher,vector,raster,green=green)
+                self.assertEqual(model.observations,direct.observations)
+                self.assertEqual(model.pieces,direct.pieces)
+                self.assertEqual(model.counts,direct.counts)
+                self.assertEqual(model.allowed,direct.allowed)
+                self.assertEqual(model.stops,direct.stops)
+                for name in ('nominal','lower','upper'):
+                    self.assertEqual(getattr(model,name).times,getattr(direct,name).times)
+                    self.assertEqual(getattr(model,name).pieces,getattr(direct,name).pieces)
+                self.assertIs(shared.read(car,matcher,vector,raster,green=green),model)
+            self.assertEqual(build.call_count,11)
+            changed=shared.read(car,Matcher(car),{tile:entry},{},green=True)
+            self.assertIsNot(changed,model)
+            self.assertEqual(build.call_count,12)
+            with self.assertRaises(SearchSuperseded):
+                shared.read(car,matcher,{tile:entry},{},cancel=lambda:True)
+
+    def test_shared_costs_real_joint_routes_match_independent_models(self):
+        import asyncio
+        import time
+        from unittest.mock import patch
+        from test_traffic import Tile,FakeClient,Run,Feature
+        from tile_test.traffic.matching import Matcher
+        from tile_test.traffic import multimodal as traffic
+        from tile_test.multimodal_global import refine_joint_domains
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        # A fixed target makes branch-specific zone attachments part of the
+        # comparison as well. A closed vector segment must remain closed.
+        args=(pp,coverage,points,modes,foot,normal+(.1,),expanded+(.1,))
+        p=plan_joint_domains(*args,**dict(self.kw,traffic_sources=(0,1,2),target_point=xy(50,50)),max_branches=5)
+        matcher=Matcher(pp['car'])
+        car=pp['car'];e=car.graph.edges[0]
+        feature=Feature((car.graph.nodes[e.u],car.graph.nodes[e.v]),'residential',0.,0.,True,True)
+        tiles={tile for j in range(len(car.graph.edges)) for tile in matcher.edge_tiles(j)}
+        client=FakeClient({})
+        client.cache={('vector',tile):Tile((feature,),time.monotonic()+120.) for tile in tiles}
+        settings={'traffic_strategy':'vector','optimization_tolerance':0.}
+        async def execute(fn,*a):return fn(*a)
+        async def independent(*a,**kw):
+            kw.pop('shared_costs',None)
+            return await traffic.refine(*a,**kw)
+        async def compare(refine=None):
+            return await refine_joint_domains(client,settings,Run.for_refresh(client,settings),matcher,
+                execute,p,pp,cache_only=True,_refine=refine)
+        with patch.object(traffic,'build_traffic_costs',wraps=traffic.build_traffic_costs) as build:
+            shared=asyncio.run(compare())
+            self.assertGreater(len(shared.evaluated),1)
+            self.assertEqual(build.call_count,1)
+            self.assertTrue(all(row.traffic.overlay is shared.evaluated[0].traffic.overlay for row in shared.evaluated))
+            self.assertTrue(all(row.traffic.upper_overlay is shared.evaluated[0].traffic.upper_overlay for row in shared.evaluated))
+            baseline=asyncio.run(compare(independent))
+            self.assertEqual(build.call_count,1+len(baseline.evaluated))
+        self.assertEqual(shared.unresolved,baseline.unresolved)
+        self.assertEqual(shared.global_lower_seconds,baseline.global_lower_seconds)
+        self.assertEqual(shared.chosen.branch.reference_modes,baseline.chosen.branch.reference_modes)
+        self.assertEqual(shared.chosen.result,baseline.chosen.result)
+        for a,b in zip(shared.evaluated,baseline.evaluated):
+            self.assertEqual(a.branch.reference_modes,b.branch.reference_modes)
+            self.assertEqual(a.verified,b.verified)
+            for k in ('static','optimistic','nominal','upper','allowed','stops','reason','observations','pieces'):
+                self.assertEqual(getattr(a.traffic,k),getattr(b.traffic,k))
+        self.assertEqual(client.calls,[])

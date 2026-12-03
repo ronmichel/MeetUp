@@ -178,18 +178,78 @@ def path_metadata(result,problem,profiles,traffic,matcher):
     return data
 
 
+@dataclass(frozen=True,slots=True)
+class TrafficCosts:
+    observations: object
+    pieces: object
+    counts: object
+    features: int
+    nominal: CostOverlay
+    lower: CostOverlay
+    upper: CostOverlay
+    allowed: frozenset
+    stops: object
+
+
+def build_traffic_costs(profile,matcher,vector,raster,*,memo=None,green=False,cancel=None):
+    """Graph-wide read-only costs, independent of GPS and branch topology."""
+    check_cancelled(cancel)
+    obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
+    costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
+    nominal=CostOverlay(profile,costs,nominal_pieces)
+    upper,allowed,stops=upper_model(profile,obs,pieces)
+    lower=lower_model(profile,obs,pieces)
+    check_cancelled(cancel)
+    return TrafficCosts(obs,pieces,counts,features,nominal,lower,upper,allowed,stops)
+
+
+class SharedTrafficCosts:
+    """One graph-wide model per joint comparison's current pinned evidence.
+
+    Calls are serialized by refine_joint_domains. Keep only the latest
+    entry and matching memo; no routes, topology or GPS-dependent state.
+    Compare tile objects by identity, not Tile equality (which deliberately
+    excludes the token). A snapshot change rebuilds the cost model, while
+    previous rows keep their old, unmodified model until the final pass.
+    The cache is never carried across refreshes or stored on a graph.
+    """
+    def __init__(self):
+        self.profile=None
+        self.matcher=None
+        self.green=None
+        self.vector={}
+        self.raster={}
+        self.memo={}
+        self.model=None
+
+    @staticmethod
+    def _same(old,new):
+        return len(old)==len(new) and all(old.get(k) is v for k,v in new.items())
+
+    def read(self,profile,matcher,vector,raster,*,green=False,cancel=None):
+        check_cancelled(cancel)
+        same=self.profile is profile and self.matcher is matcher and self.green==green
+        if same and self.model is not None and self._same(self.vector,vector) and self._same(self.raster,raster):
+            return self.model
+        if not same:self.memo.clear()
+        model=build_traffic_costs(profile,matcher,vector,raster,memo=self.memo,green=green,cancel=cancel)
+        self.profile=profile;self.matcher=matcher;self.green=green
+        self.vector=dict(vector);self.raster=dict(raster);self.model=model
+        return model
+
+
 def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green=False,
-             static_base=None,open_nodes=(),tolerance=10.,cancel=None):
+             static_base=None,open_nodes=(),tolerance=10.,cancel=None,shared_costs=None):
     """One frozen observation model; reuse topology/static results safely."""
     check_cancelled(cancel)
     if state is None:state={}
     started=time.monotonic()
-    obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
-    state.update(obs=obs,pieces=pieces,counts=counts,features=features)
-    costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
-    nominal_overlay=CostOverlay(profiles['car'],costs,nominal_pieces)
-    upper,allowed,stops=upper_model(profiles['car'],obs,pieces)
-    lower=lower_model(profiles['car'],obs,pieces)
+    model=(build_traffic_costs(profiles['car'],matcher,vector,raster,memo=memo,green=green,cancel=cancel)
+           if shared_costs is None else shared_costs.read(profiles['car'],matcher,vector,raster,green=green,cancel=cancel))
+    obs=model.observations
+    state.update(obs=obs,pieces=model.pieces,counts=model.counts,features=model.features)
+    nominal_overlay,lower,upper,allowed,stops=model.nominal,model.lower,model.upper,model.allowed,model.stops
+    costs=nominal_overlay.times
     matched_s=time.monotonic()-started
     base_problem=problem
     problem=problem.with_traffic_targets((nominal_overlay,lower,upper),stops,cancel=cancel)
@@ -257,7 +317,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
 
 async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_only=False,
                  allow_network=lambda:True,cancel=None,static_base=None,open_nodes=(),
-                 before_fetch=None,previous_witness=()):
+                 before_fetch=None,previous_witness=(),shared_costs=None):
     """Bounded path-directed loading. One iteration may fetch a whole corridor."""
     run.pin(client,settings)
     if run.remaining is None:run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
@@ -265,6 +325,7 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
     if strategy not in ('hybrid','raster_first','vector','raster'):raise ValueError('Invalid traffic strategy')
     green=strategy in ('hybrid','raster_first')
     memo={};state={};reason='optimality_unproven';terminal_reason=None
+    if shared_costs is None:shared_costs=SharedTrafficCosts()
     tolerance=settings.get('optimization_tolerance',10.)
     graph=profiles['car'].graph
     box=await execute(lambda:graph.bbox)
@@ -288,7 +349,7 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
         raster={t:v for (k,t),v in run.snapshot.items() if k=='raster' and strategy!='vector' and relevant(t)}
         static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops=await execute(partial(
             evaluate,problem,profiles,matcher,vector,raster,memo=memo,state=state,green=green,
-            static_base=static_base,open_nodes=open_nodes,tolerance=tolerance,cancel=cancel))
+            static_base=static_base,open_nodes=open_nodes,tolerance=tolerance,cancel=cancel,shared_costs=shared_costs))
         if upper.routes and optimistic.routes and upper.travel_seconds-optimistic.travel_seconds<=tolerance+1e-8:
             reason='local_within_tolerance';break
         if terminal_reason is not None:reason=terminal_reason;break

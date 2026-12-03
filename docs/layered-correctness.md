@@ -1001,3 +1001,22 @@ A regression prohibits preparation calls when restoring the retained
 winner after another batch. The benchmark reports the retained lookup
 time separately from the original cold replay time; no fixed latency
 claim is made before measurement.
+
+### AP14c3b: shared graph-wide traffic costs
+
+Construct nominal, optimistic and verified-upper overlays, legal arc
+sets and stop intervals once per identical relevant pinned vector/raster
+snapshot and matching policy, rather than once per conditional recovery
+branch. Use a single latest-entry cache scoped to one joint comparison;
+its matching memo can also support additive evidence updates. Check car
+profile and matcher identity, green policy and every relevant tile
+object identity. Rebuild on additions, removals or replacement; old rows
+keep their original immutable CostOverlay objects until re-evaluated in
+the final snapshot pass. The existing read-only observations, pieces
+and permissions are not mutated. Branch-specific attachments, transfer
+topology, static/nominal/lower/upper routes and work accounting are NOT
+shared. A standalone refinement uses the same one-entry policy locally.
+No cross-refresh dynamic data retention is introduced.
+Regression tests compare real cache-only joint routes to separate
+cost construction, verify shared object identity and build counts, and
+exercise replacement, removal, addition, policy, matcher and cancellation.

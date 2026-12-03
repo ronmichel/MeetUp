@@ -11,7 +11,7 @@ from .cancellation import check_cancelled
 from .multimodal_joint_recovery import (JointRecoveryBranch, iter_joint_recoveries,
                                         lift_reference_problem, reference_configurations, reference_lower_bounds)
 from .multimodal_adapters import prepare_local_problem
-from .traffic.multimodal import refine
+from .traffic.multimodal import refine,SharedTrafficCosts
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +360,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     """
     call=refine if _refine is None else _refine
     open_nodes=tuple(open_nodes);rows=[];versions=_SnapshotVersion()
+    shared_costs=SharedTrafficCosts()
     eligible={b.reference_modes:b for b in plan.branches if b.feasible and b.lifted is not None}
     if selected_modes is None:
         branches=tuple(eligible.values())
@@ -370,8 +371,9 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
                 or (eligible and not selected_modes)):
             raise ValueError('Invalid selected traffic branch window')
         branches=tuple(eligible[row] for row in selected_modes)
+    selected_set={v.reference_modes for v in branches}
     omitted=tuple(b.reference_modes for b in plan.branches
-                  if b.feasible and b.reference_modes not in {v.reference_modes for v in branches})
+                  if b.feasible and b.reference_modes not in selected_set)
     max_requests=run.max_requests;max_iterations=run.max_iterations
     async def evaluate(branch,*,cached,hint=()):
         check_cancelled(cancel)
@@ -379,7 +381,8 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
         tr=await call(client,settings,run,matcher,execute,branch.lifted.problem,profiles,
                       cache_only=cached,allow_network=allow_network,cancel=cancel,
                       static_base=branch.lifted.result,open_nodes=open_nodes,
-                      before_fetch=None if before_fetch is None else gate,previous_witness=hint)
+                      before_fetch=None if before_fetch is None else gate,previous_witness=hint,
+                      shared_costs=shared_costs)
         check_cancelled(cancel)
         if independent_upper is not None:
             witness=independent_upper(branch)

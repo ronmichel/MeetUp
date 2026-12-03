@@ -13,8 +13,9 @@ MAX_ITEMS=32768
 
 
 class FixedSourceCache:
-    def __init__(self,profiles,entries=()):
+    def __init__(self,profiles,entries=(),*,reuse_relaxed_potential=True):
         self.profiles=profiles
+        self.reuse_relaxed_potential=reuse_relaxed_potential
         self.rows=OrderedDict(entries)
         self.items=sum(cost for cost,_ in self.rows.values())
         self.hits=0
@@ -48,7 +49,8 @@ class FixedSourceCache:
                         self.topology=SplitTopology(profiles,cuts,cancel=cancel)
                         self.topology_key=topology_key
                     extra={}
-                    if source.mode=='taxi' and problem.geometric and sum(len(p.graph.edges) for p in profiles.values())>=1000:
+                    if (self.reuse_relaxed_potential and source.mode=='taxi' and problem.geometric
+                            and sum(len(p.graph.edges) for p in profiles.values())>=1000):
                         from .multimodal_gps_potential import gps_fixed_potential
                         potential,hit=gps_fixed_potential(profiles,self.topology,source,targets,cancel=cancel)
                         self.potential_hits+=int(hit)

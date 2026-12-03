@@ -583,3 +583,12 @@ Target fractions and GPS cuts do not change this relaxed domain. Enable
 only inside the regional static participant cache, not traffic or free
 meetings. Tests compare against the original finite solver and check
 consistency on every split arc, including one-way roads and truncation.
+
+S10f3 validation: benchmark both original split-local and reusable
+relaxed reverse heuristics on the same host, same original profile
+objects and eight prepared static Taxi problems with different transfer
+cuts. Counterbalance execution order, clear the reverse memos between
+arms, assert identical individual travel times, and report actual new
+solves, settled states, potential hits and first/subsequent latency. The
+optional internal constructor switch is for this controlled comparison;
+no HA setting or change to the routing model is introduced.

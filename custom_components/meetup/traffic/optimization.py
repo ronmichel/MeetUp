@@ -29,6 +29,8 @@ def traversal_coverage(obs, segments):
     interval/ambiguous evidence). Attachment support and unused reverse
     directions are deliberately not traversals. A matched vector tile
     with no observation has conditional free-flow cost, not live coverage.
+    Evaluated unmonitored roads and matcher-approved vector gap fallback
+    are complete for this conditional model, not missing tile evidence.
     """
     incomplete=missing=interval=False
     for j,f,a,b in segments:
@@ -43,12 +45,11 @@ def traversal_coverage(obs, segments):
             if covered<hi-lo-1e-6:missing=True
         elif o.state in ('ambiguous','raster_estimate'):
             incomplete=interval=True
-        elif o.state=='unmonitored':
-            incomplete=True
-        else:
-            if o.state=='raster_green':interval=True
-            if sum(max(0.,min(hi,r)-max(lo,l)) for l,r in o.fallback)>1e-6:
-                incomplete=True
+        elif o.state=='raster_green':
+            interval=True
+        # unmonitored and vector_fallback are the explicitly evaluated
+        # OSM-cost domains of the vector model. A genuinely unknown or
+        # partial arc above must still mark the traversal incomplete.
     return incomplete,missing,interval
 
 

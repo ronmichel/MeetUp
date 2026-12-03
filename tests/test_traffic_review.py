@@ -98,9 +98,37 @@ class ReviewTests(unittest.TestCase):
         out=mod.publication_data(raw)
         self.assertTrue(out['traffic_data_incomplete'])
         self.assertTrue(out['route_available'])
+        self.assertEqual(out['status'],'traffic_api_key_missing')
         self.assertEqual(out['travel_seconds'],raw['travel_seconds'])
         for k in ('upper_bound_seconds','upper_bound_minutes','optimality_gap_seconds'):
             self.assertIsNone(out.get(k))
+
+    def test_evaluated_vector_fallback_keeps_conditional_certificate(self):
+        mod=fixtures.get_coordinator()
+        from tile_test.presentation import mark_incomplete_traffic
+        for state in ('unmonitored','vector_fallback'):
+            out=dict(traffic_enabled=[True],route_available=True,status='provisional',
+                     traffic_status='vector_model',traffic_path_states={state:2},
+                     traffic_path_osm_gap_fallback_m=2.,traffic_path_model_complete=True,
+                     traffic_model_within_tolerance=True,within_tolerance=True,
+                     upper_bound_seconds=120.,optimality_gap_seconds=2.)
+            mark_incomplete_traffic(out)
+            self.assertFalse(out['traffic_data_incomplete'])
+            self.assertTrue(out['within_tolerance'])
+            self.assertEqual(out['upper_bound_seconds'],120.)
+            self.assertEqual(out['optimality_gap_seconds'],2.)
+
+    def test_incomplete_traffic_preserves_actionable_status(self):
+        mod=fixtures.get_coordinator()
+        for reason,status in (('no_api_key','traffic_api_key_missing'),
+                              ('http_401','traffic_auth_failed'),
+                              ('budget_exhausted','waiting_for_traffic_budget'),
+                              ('backoff','waiting_for_traffic_retry')):
+            with self.subTest(reason=reason):
+                out=mod.publication_data(example(status='provisional',traffic_status='unavailable',
+                    traffic_reason=reason,traffic_path_states={'unknown':5}))
+                self.assertTrue(out['traffic_data_incomplete'])
+                self.assertEqual(out['status'],status)
 
     def test_gps_jitter_uses_traffic_map_stability(self):
         mod=fixtures.get_coordinator();c=object.__new__(mod.MeetingCoordinator)

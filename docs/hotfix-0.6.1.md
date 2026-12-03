@@ -9,3 +9,5 @@ Base: released v0.6.0. No CSR or cache namespace changes. Fix regressions in sma
 - H5: practical non-certifying geographic scheduling stop, preserve recovery/repair/traffic progress.
 
 Architecture and dead-code cleanup stay in PR #37. No hotfix release/merge without separate approval and validation.
+
+H2: evaluated unmonitored roads and matcher-approved vector fallback are complete only in the conditional traffic model. Keep their diagnostic counts and fallback length; do not mark them as missing data or invalidate an otherwise valid conditional bound. Unknown, partial and ambiguous evidence still remains incomplete. Actionable status precedence is retained even with a usable estimate.

@@ -274,3 +274,23 @@ S8d corrects the missing-evidence test to require the real walking upper
 witness rather than incorrectly expecting no verified route. Uniform unknown
 speed floors are copied without per-edge piece tuples; initialization stays
 in the routing executor, not the Home Assistant event loop.
+
+
+## S9a: partial normal subcubes during real recovery
+
+A failure of the all-Car reference need not force enumeration of every
+Taxi/Walking combination. If native Taxi and all-Walking are feasible
+at stage 1 and exact lifted containment holds, all rows using only Taxi
+and Walking can reproduce the normal pure Walking reference. Their
+lifted domains are contained in the native Taxi normal problem. Apply
+the symmetric proof to a normal Car reference if Walking needs recovery.
+For free meetings require an actual original legal OSM terminal vertex,
+not coincident coordinates or an unverified transfer cut. Preserve the
+pure references, the native identity and all floors. An omitted native
+traffic row remains unresolved through the normal comparison window;
+partial subsumption does not certify any traffic snapshot globally.
+
+The fixed-destination fixture has one source on a pedestrian path with
+no normal Car root. The Car reference needs its wider GPS hypothesis.
+Compare the reduced and full reference ledger on identical inputs;
+retain all configurations that can use the recovered Car hypothesis.

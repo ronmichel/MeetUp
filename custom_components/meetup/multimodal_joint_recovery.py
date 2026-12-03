@@ -1,9 +1,9 @@
 """Conditional joint recovery alternatives for Taxi.
 
 A branch is a complete reference-mode configuration and its staged
-recovery outcome. Recovery is not a Cartesian product of per-source
-snap choices: a reference failure is a joint condition. Keep branch
-identity through any later static or traffic optimization.
+recovery outcome. Recovery failure is a joint condition, but proven normal subdomains
+can be factored exactly. Keep the remaining branch identities through
+static and traffic optimization.
 """
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -184,6 +184,73 @@ def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
     except NormalDominanceBudgetExceeded:
         return False
     return True
+
+
+def _original_meeting_node(profiles,outcome):
+    """Check a pure reference's actual route terminals, not nearby geometry."""
+    if outcome.problem.target_point is not None:return None
+    point=outcome.result.point;nodes=set()
+    for source,route in zip(outcome.problem.sources,outcome.result.routes):
+        if source.mode=='car':
+            if route.car_stop is None:return None
+            j,f=route.car_stop
+        elif source.mode=='walking':
+            if route.steps:
+                last=route.steps[-1]
+                j,f=last.edge,last.end
+            else:
+                j,f=route.start.edge,route.start.fraction
+        else:return None
+        p=profiles[source.mode]
+        e=p.graph.edges[j]
+        node=e.u if f==0. else e.v if f==1. else None
+        if node is None or node<0 or node not in p.stops or p.graph.nodes[node]!=point:
+            return None
+        nodes.add(node)
+    return next(iter(nodes)) if len(nodes)==1 else None
+
+
+def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None):
+    """Factor a normal subcube even if another pure reference needs recovery.
+
+    Suppose native Taxi and the all-Walking reference are feasible in
+    their normal domains, but all-Car needs a wider root. Every row that
+    uses only Taxi and Walking replacements can reproduce the all-Walking
+    route at its terminal. The native normal problem contains the lifted
+    source alternatives, so its optimum dominates these rows. The same
+    argument holds for a normal all-Car reference.
+
+    A fixed target is independent by construction. For a free meeting,
+    require the same *actual original OSM node* for every route of the
+    pure reference; this avoids any dependence on extra transfer cuts or
+    coincident unrelated geometries. Never omit a row involving a mode
+    whose pure reference is unproved. Preserve every geometric floor and
+    retain the native and both pure reference identities.
+    """
+    modes=tuple(modes);normal=tuple(normal)
+    if modes.count('taxi')<2:return ()
+    by_mode={b.reference_modes:b for b in branches}
+    def normal_row(b):
+        return bool(b is not None and b.feasible and b.lifted is not None
+                    and b.reference.stage==1 and not b.reference.pending
+                    and not b.reference.recovered and b.reference.radii==normal
+                    and b.reference.problem is not None)
+    native=by_mode.get(modes)
+    if not normal_row(native):return ()
+    first={modes};valid=set()
+    for replacement in ('car','walking'):
+        check_cancelled(cancel)
+        row=tuple(replacement if m=='taxi' else m for m in modes);first.add(row)
+        b=by_mode.get(row)
+        if not normal_row(b):continue
+        if not _contains_lifted_domain(native.lifted.problem,b.lifted.problem):continue
+        if native.lifted.result.travel_seconds>b.lifted.result.travel_seconds+1e-7:continue
+        if b.reference.problem.target_point is None and _original_meeting_node(profiles,b.reference) is None:
+            continue
+        valid.add(replacement)
+    return tuple(row for row in reference_configurations(modes) if row not in first
+                 and any(all(m==orig or (orig=='taxi' and m==replacement)
+                             for m,orig in zip(row,modes)) for replacement in valid))
 
 
 class RecoveryGeometryCache:

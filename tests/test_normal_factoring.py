@@ -45,11 +45,34 @@ class NormalFactoringTests(unittest.TestCase):
         bad=replace(p.branches[1],reference=replace(p.branches[1].reference,stage=5))
         self.assertFalse(normal_domain_dominance(args[0],(p.branches[0],bad,p.branches[2]),args[3],args[5]))
         self.assertFalse(normal_domain_dominance(args[0],p.branches,args[3],args[5],time_budget=0.))
-        with patch('tile_test.multimodal_global.normal_domain_dominance',return_value=False):
+        with patch('tile_test.multimodal_global.normal_domain_dominance',return_value=False), \
+             patch('tile_test.multimodal_global.partial_normal_subsumed',return_value=()):
             fallback=plan_joint_domains(*args,**kw,max_branches=5,factor_normal=True)
         self.assertFalse(fallback.normal_subsumed)
         self.assertEqual(len(fallback.branches),5)
         self.assertEqual(len(fallback.deferred),22)
+
+    def test_partial_subcube_when_car_requires_wider_gps_root(self):
+        points=[xy(0),xy(100),xy(200),xy(100,50),xy(100,100)]
+        pp=profiles(raw(points,[((1,2,3),{'maxspeed':'30'}),((2,4,5),{'highway':'footway'})]))
+        args=(pp,TileCoverage(frozenset({KEY})),(points[0],points[2],points[4]),
+              ('taxi',)*3,(1.4,)*3,(5.,)*4,(5.,)*4)
+        kw=dict(car_expanded_radii=(150.,)*3,target_point=points[1],
+                traffic_sources=(0,1,2),physical_geometry=True,tolerance=0.)
+        full=plan_joint_domains(*args,**kw,max_branches=27)
+        fast=plan_joint_domains(*args,**kw,max_branches=27,factor_normal=True)
+        self.assertFalse(full.deferred or fast.deferred)
+        rows={b.reference_modes:b for b in full.branches}
+        self.assertEqual(rows[('car',)*3].reference.stage,5)
+        self.assertEqual(rows[('walking',)*3].reference.stage,1)
+        self.assertEqual(rows[('taxi',)*3].reference.stage,1)
+        self.assertEqual(len(fast.normal_subsumed),6)
+        self.assertTrue(all('car' not in row for row in fast.normal_subsumed))
+        self.assertEqual(len(fast.branches),21)
+        self.assertEqual(fast.floors,full.floors)
+        self.assertAlmostEqual(fast.best.lifted.result.travel_seconds,
+                               full.best.lifted.result.travel_seconds,places=6)
+        self.assertLess(fast.solves,full.solves)
 
     def test_generation_and_unsealed_map_keep_fallback(self):
         args,kw=self.fixture(3)

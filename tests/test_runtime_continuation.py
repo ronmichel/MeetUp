@@ -227,6 +227,7 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
         # separately through the actual unpatched coordinator.
         from unittest.mock import patch
         self.enterContext(patch('tile_test.multimodal_global.normal_domain_dominance',return_value=False))
+        self.enterContext(patch('tile_test.multimodal_global.partial_normal_subsumed',return_value=()))
 
     def make(self,td,limit):
         import time

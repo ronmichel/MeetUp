@@ -1822,9 +1822,6 @@ class MeetingCoordinator(DataUpdateCoordinator):
         joint_exploration_deferred=False
         joint_map_budget_deferred=False
         first_evaluated_keys=None
-        optional_signature=(tuple(map(tuple,points)),tuple(self.active_modes()),tuple(self.physical_traffic()),
-                            tuple(self.routing_speeds(points)),tuple(self.gps_accuracy),
-                            self.settings['max_snap'],self.settings.get('car_gps_recovery_m'),self.tolerance_seconds())
         resume_map_slice=bool((self.last_result or {}).get('joint_map_budget_deferred'))
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
@@ -2040,6 +2037,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     and joint_frontier.tier(eligible[0])>=JOINT_ROUTE):
                 pause=result.get('multimodal_optional_map_pause')
                 if pause!='local_work':
+                    optional_signature=(tuple(map(tuple,points)),tuple(self.active_modes()),tuple(self.physical_traffic()),
+                                        tuple(self.routing_speeds(points)),tuple(getattr(self,'gps_accuracy',None) or ()),
+                                        self.settings['max_snap'],self.settings.get('car_gps_recovery_m'),self.tolerance_seconds())
                     probe=optional_map_probe(getattr(self,'_joint_optional_map_probe',None),
                         optional_signature,records,result['travel_seconds'],self.tolerance_seconds())
                     self._joint_optional_map_probe=probe

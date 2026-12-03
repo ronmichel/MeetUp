@@ -178,6 +178,10 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertEqual(optional_map_probe(c,'input',{1,2,3,4},80.,10.)[-1],0)
         self.assertEqual(optional_map_probe(c,'moved',{1,2,3},98.,10.)[-1],0)
         self.assertEqual(optional_map_probe(c,'input',{1},98.,10.)[-1],0)
+        # Re-evaluating a worse expanded graph must not renew its budget.
+        worse=optional_map_probe(b,'input',{1,2,3},150.,10.)
+        self.assertEqual(worse[-1],2)
+        self.assertEqual(optional_map_probe(worse,'input',{1,2,3},150.,10.),worse)
 
     def test_scoped_geographic_stop_requires_current_physical_witness(self):
         from tile_test.multimodal_runtime import geographic_work_satisfied
@@ -291,9 +295,18 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
             for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
                 k=(KEY[0]+dy,KEY[1]+dx)
                 c.tile_disk.write(k,record(k,[],when=time.time()))
+            # Isolate the time-slice mechanism from the new independent
+            # optional-map pause policy. The real solver still supplies
+            # every route, frontier and recovery diagnostic.
+            solve=c.run_solver
+            async def force_optional_expansion(*args,**kwargs):
+                r,checked=await solve(*args,**kwargs)
+                if r is not None:r['multimodal_optional_map_ready']=False
+                return r,checked
             # get_coordinator() uses a temporary sys.modules scope; patch
             # the globals of the actual bound method, not a second import.
-            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+            with patch.object(c,'run_solver',force_optional_expansion), \
+                    patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
                     patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
                 first=await c._calculate()
                 self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))

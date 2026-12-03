@@ -281,13 +281,13 @@ def optional_map_probe(previous,signature,keys,eta,tolerance):
     keys=frozenset(keys)
     delta=max(1.,tolerance)
     if previous is None or previous[0]!=signature or not previous[1]<=keys:
-        return (signature,keys,eta,0)
-    _,old_keys,best,stalled=previous
+        return (signature,keys,eta,eta,0)
+    _,old_keys,best,last_eta,stalled=previous
     if old_keys==keys:
-        if abs(eta-best)>delta:return (signature,keys,eta,0)
-        return previous
-    if eta<best-delta:return (signature,keys,eta,0)
-    return (signature,keys,min(best,eta),stalled+1)
+        if abs(eta-last_eta)>delta:return (signature,keys,eta,eta,0)
+        return (signature,keys,min(best,eta),eta,stalled)
+    if eta<best-delta:return (signature,keys,eta,eta,0)
+    return (signature,keys,min(best,eta),eta,stalled+1)
 
 
 def joint_frontier_plan(candidates,result,speeds,tolerance,*,attachment_scores=None):

@@ -780,7 +780,7 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['multimodal_refinement_improved'])
 
 
-    async def test_exploratory_cached_tiles_are_bounded_per_map_refresh(self):
+    async def test_covered_short_route_does_not_expand_exploratory_cached_tiles(self):
         import tempfile
         import time
         from test_tiles import CoordinatorTests,record
@@ -804,19 +804,18 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             result,checked,_=await c.search_tiles([p,q])
             self.assertIsNotNone(result)
             self.assertFalse(checked);self.assertFalse(result['within_tolerance'])
-            self.assertEqual(len(c.coverage().keys),2)
-            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
-            self.assertTrue(c.tile_progress['joint_frontier_exploration_deferred'])
-            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertEqual(set(c.coverage().keys),{KEY})
+            self.assertTrue(result['multimodal_map_deferred'])
+            self.assertFalse(result['multimodal_global_within_tolerance'])
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],0)
             self.assertFalse(c.tile_progress['search_exhausted'])
             self.assertEqual(c.calls,[])
-            old=set(c.coverage().keys)
             result2,_,_=await c.search_tiles([p,q])
             self.assertIsNotNone(result2)
             self.assertAlmostEqual(result2['travel_seconds'],result['travel_seconds'])
-            self.assertEqual(len(set(c.coverage().keys)-old),1)
-            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
-            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertEqual(set(c.coverage().keys),{KEY})
+            self.assertTrue(result2['multimodal_map_deferred'])
+            self.assertFalse(result2['within_tolerance'])
 
     async def test_static_joint_uncertainty_is_wired_to_verified_graph(self):
         import tempfile

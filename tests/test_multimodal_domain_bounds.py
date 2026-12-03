@@ -53,8 +53,9 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         graph.assert_called_once()
         self.assertEqual(graph.call_args.kwargs['budget'],7)
         self.assertEqual((b.graph_seconds,b.settled,b.graph_reason),(10.,7,'work_limit'))
-        self.assertEqual(b.outside_reason,'open_edge_budget')
-        self.assertEqual(b.conditional_seconds,b.global_seconds)
+        self.assertEqual(b.outside_reason,'complete')
+        self.assertEqual(b.outside_seconds,inf)
+        self.assertGreaterEqual(b.conditional_seconds,b.global_seconds)
 
     def test_fixed_target_one_reverse_search_bounds_all_sources(self):
         from tile_test.multimodal_domain_bounds import _union_graph
@@ -140,6 +141,48 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         v,reason=_outside(pp,(mid,),(10.,),(0.,),mid,((1,a),(2,b)),
                          clean=True,max_open=2,max_edges=1,cancel=None)
         self.assertEqual((v,reason),(0.,'open_edge_budget'))
+
+    def test_regional_outside_uses_only_existing_complete_incidence(self):
+        from test_local_snap_recovery import xy
+        a,b=xy(-500),xy(500)
+        e=NS(u=1,v=2)
+        class RegionalEdges:
+            def __len__(self):return 150000
+            def __iter__(self):raise AssertionError('must not scan regional edges')
+            def __getitem__(self,j):
+                if j!=90000:raise AssertionError('unexpected edge access')
+                return e
+        g=NS(nodes={1:a,2:b},edges=RegionalEdges(),incidence={1:[90000],2:[90000]})
+        pp={'walking':NS(graph=g),'car':NS(graph=g)}
+        points=(xy(0,500),xy(0,600));caps=(10.,10.);free=(0.,0.)
+        kwargs=dict(clean=True,max_open=10,cancel=None)
+        opens=((1,a),(2,b))
+        indexed=_outside(pp,points,caps,free,None,opens,max_edges=4,**kwargs)
+        small=NS(nodes=g.nodes,edges=(e,))
+        brute=_outside({'walking':NS(graph=small),'car':NS(graph=small)},
+                       points,caps,free,None,opens,max_edges=4,**kwargs)
+        self.assertEqual(indexed,brute)
+        self.assertEqual(indexed[1],'complete')
+        self.assertEqual(_outside(pp,points,caps,free,None,opens,max_edges=3,**kwargs),
+                         (0.,'open_edge_budget'))
+        self.assertEqual(_outside(pp,points,caps,free,None,(),max_edges=0,**kwargs),
+                         (inf,'complete'))
+
+    def test_indexed_outside_checks_identity_and_includes_edges_without_arcs(self):
+        from test_local_snap_recovery import xy
+        a,b=xy(-500),xy(500);mid=xy(0)
+        e=NS(u=1,v=2)
+        g=NS(nodes={1:a,2:b},edges=(e,),incidence={1:[0],2:[0]})
+        # No routing arcs at all: physical segment interior still matters.
+        pp={'walking':NS(graph=g,arcs=()),'car':NS(graph=g,arcs=())}
+        kwargs=dict(clean=True,max_open=10,max_edges=4,cancel=None)
+        v,reason=_outside(pp,(mid,),(10.,),(0.,),mid,((1,a),(2,b)),**kwargs)
+        self.assertEqual((v,reason),(0.,'complete'))
+        # Same node number but distinct geometry must not mark the
+        # physical segment open. Node-only candidates remain included.
+        v,reason=_outside(pp,(mid,),(10.,),(0.,),mid,((1,a),(2,xy(600))),**kwargs)
+        self.assertGreater(v,90.)
+        self.assertEqual(reason,'complete')
 
     def test_all_domain_graph_uses_deferred_hypotheses_not_winning_roots(self):
         from tile_test.multimodal_domain_bounds import _union_graph

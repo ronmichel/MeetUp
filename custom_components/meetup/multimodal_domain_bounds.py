@@ -220,20 +220,45 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
     """
     if not clean or open_nodes is None:return 0.,'unsealed_map'
     if len(open_nodes)>max_open:return 0.,'open_node_budget'
-    ps=tuple(profiles[k] for k in ('walking','car'))
-    if sum(len(p.graph.edges) for p in ps)>max_edges:return 0.,'open_edge_budget'
     opens=set(open_nodes);value=inf
+    if not opens:return inf,'complete'
+    graphs=tuple(profiles[k].graph for k in ('walking','car'))
+    # Only use a complete, already materialized edge-incidence index.
+    # Directed arc adjacency can omit a physical edge without legal arcs.
+    # Small unindexed profiles keep the old exhaustive fallback.
+    indices=tuple(vars(g).get('incidence') for g in graphs)
+    fallback=sum(len(g.edges) for g,idx in zip(graphs,indices) if idx is None)
+    if fallback>max_edges:return 0.,'open_edge_budget'
     for i,(_,p) in enumerate(open_nodes):
         if i&127==0:check_cancelled(cancel)
         value=min(value,_via(points,caps,free,target,p,0.))
         if not value:return 0.,'complete'
-    # Full edge scan is bounded, including edges without traversable arcs.
-    for profile in ps:
-        g=profile.graph
-        for i,e in enumerate(g.edges):
-            if i&1023==0:check_cancelled(cancel)
+    # The budget counts actual edge visits, including the cheap checks
+    # of incident edges leading back inside the map. A partial minimum
+    # is NOT a lower bound over the complete unknown-attachment domain.
+    used=0
+    def incident_edges(g,idx):
+        if idx is None:
+            yield from g.edges
+        else:
+            for i,(u,p) in enumerate(open_nodes):
+                if i&127==0:check_cancelled(cancel)
+                if g.nodes.get(u)!=p:continue
+                for j in idx.get(u,()):
+                    yield g.edges[j]
+    # Avoid counting the same geometric segment twice in the expensive
+    # spherical calculations; budget all visits even when deduplicated.
+    seen=set()
+    for g,idx in zip(graphs,indices):
+        for e in incident_edges(g,idx):
+            if used>=max_edges:return 0.,'open_edge_budget'
+            if used&255==0:check_cancelled(cancel)
+            used+=1
             a,b=g.nodes[e.u],g.nodes[e.v]
             if (e.u,a) not in opens or (e.v,b) not in opens:continue
+            key=frozenset((a,b))
+            if key in seen:continue
+            seen.add(key)
             mid=interpolate(a,b,.5)
             radius=distance(a,b)*.5+SAFETY_M
             value=min(value,_via(points,caps,free,target,mid,radius))
@@ -273,8 +298,8 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     radii=tuple(max(expanded[i],car_expanded[i]) for i in range(n))
     free=tuple(r if m in ('car','taxi') else 0. for m,r in zip(modes,radii))
     # This search consumes existing spatial/adjacency indices only and
-    # has its own settled/root limits. The full-edge-scan limit below is
-    # for the outside-incidence proof, not for bounded graph traversal.
+    # has its own settled/root limits. The separate edge-visit limit
+    # below is for the outside-incidence proof.
     graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
                                    caps,budget=max_settled,max_roots=max_roots,cancel=cancel,
                                    weighted_budget=max_weighted_settled,foot=foot,traffic=traffic)

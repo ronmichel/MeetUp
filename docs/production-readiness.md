@@ -675,3 +675,17 @@ both numeric uncertainty measures on each slice and in the summary;
 partial results must still be null. Stop early at completion or when
 no further exact checkpoint exists. The CI remains free of a hard
 machine-dependent throughput assertion.
+
+## S11h2: outside-incidence bound proportional to the open frontier
+
+Use existing complete Graph.incidence rows for open node identities
+instead of scanning all regional edges. Include edges without legal arcs,
+and compare both node ID and coordinates before accepting the two open
+endpoints of a candidate segment. Deduplicate identical endpoint geometry
+only for the spherical bound calculation. The max_edges budget now counts
+actual visited edge records, including incident edges that turn back into
+the covered area; unindexed small profiles retain the full-scan fallback.
+An incomplete visit returns zero, never the partial minimum. An empty
+complete open index requires no scan and has infinite first-new-incidence
+cost in the conditional known-root model only. No global proof changes.
+Regional benchmark records the existing outside-bound scope and reason.

@@ -103,6 +103,10 @@ def row(c,result,elapsed,case,mode,phase,fixed):
            uncertainty_work_units=result.get('uncertainty_work_units'),
            uncertainty_work_accounting=result.get('uncertainty_work_accounting'),
            global_certified=result.get('multimodal_global_within_tolerance',False),
+           loaded_graph_floor=result.get('multimodal_loaded_graph_lower_seconds'),
+           outside_reason=result.get('multimodal_known_start_outside_reason'),
+           outside_floor=result.get('multimodal_known_start_outside_lower_seconds'),
+           outside_infinite=result.get('multimodal_known_start_outside_infinite',False),
            blocked_download_attempts=len(c.calls))
     print('REGIONAL_REFRESH',json.dumps(r,sort_keys=True),flush=True)
     return r

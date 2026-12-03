@@ -121,3 +121,19 @@ center times independently and measures deviations against the
 corresponding reference time. The existing cooperative time and graph
 work limits remain intact; large-graph numeric uncertainty and fast
 convergence for moving four-Taxi scenarios are not yet established.
+
+## K8: independent dispatch integration regression
+
+Use fresh real coordinator instances on the same connected physical OSM
+fixture and compare Walking, Car and Taxi for a free meeting point and
+a fixed destination. Compare identical Overpass/PBF-labelled tile
+payloads, not a fictional provider index. Pin identical synthetic vector
+evidence for the two vehicle-enabled modes; check dominance for open,
+closed and reopened roads, including a walking fallback when all
+driving is blocked. Exercise GPS movement and switching back to Walking.
+No solver mock, no new HTTP requests and no user data. Existing tests
+cover larger graphs, provider extraction, mode lifecycle and benchmarks.
+These tests are necessary but not sufficient for a production release:
+the original real slow logs, regional movement performance and the
+remaining K2/K4/K5/K6/K7 proof/coverage gaps must be checked before
+declaring the release gate satisfied.

@@ -324,6 +324,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 extra is None or (extra.attempted==0 and extra.reason in ('deferred_map_or_cache','work_limit'))):
             extra=await execute(partial(refine_static,plan))
             check_cancelled(cancel);charge(extra)
+            extra=retain_static_witness(plan.static_refinement,extra)
             plan=replace(plan,static_refinement=extra)
             c._layered_static_memo=(profiles,key,plan)
     else:

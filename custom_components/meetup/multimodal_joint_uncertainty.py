@@ -44,6 +44,8 @@ class ScenarioCheckpoint:
     subsumed: int
     native_center: object
     center_reused: bool = False
+    fixed_source_rows: tuple = ()
+    fixed_source_hits: int = 0
 
 
 def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,normal,expanded,car_expanded,target):
@@ -189,11 +191,12 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         check_cancelled(cancel)
         if clock()>=deadline:raise SensitivityBudgetExceeded()
         return False
-    def charge(*,hypothesis=False):
+    def charge(*,hypothesis=False,source_count=None):
         nonlocal work,solves,hypothesis_solves
         budget_cancel()
-        if work+attempt_work>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
-        work+=attempt_work
+        units=attempt_work if source_count is None else max(1,ceil(attempt_work*source_count/len(points)))
+        if work+units>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
+        work+=units
         if hypothesis:
             hypothesis_solves+=1
             base['uncertainty_hypothesis_solves']=hypothesis_solves
@@ -227,6 +230,12 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                     uncertainty_work_units=work)
     else:seen={}
     initial_completed=len(seen)
+    fixed_cache=None
+    if regional and len(points)>1:
+        from .multimodal_fixed_cache import FixedSourceCache
+        fixed_cache=FixedSourceCache(profiles,checkpoint.fixed_source_rows if checkpoint is not None else ())
+        fixed_cache.hits=checkpoint.fixed_source_hits if checkpoint is not None else 0
+        base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
     try:
         # Check each distinct coordinate once, including the nominal
         # center even when all requested ring points happen to be valid.
@@ -267,7 +276,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                         **kw,max_branches=len(configurations),tolerance=0.,physical_geometry=False,
                         factor_normal=True,_disable_floor_pruning=True,
                         _geometry_cache=geometry,_charge_solve=charge,
-                        _charge_result=charge_result if regional else None)
+                        _charge_result=charge_result if regional else None,
+                        _fixed_source_cache=fixed_cache)
+                if fixed_cache is not None:base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
                 branches=plan.branches;represented=set(plan.normal_subsumed)
                 if plan.deferred or set(plan.pruned)!=represented:return None
                 subsumed+=len(represented)
@@ -393,6 +404,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations),
             uncertainty_completed_unique_scenarios=len(unique),uncertainty_local_pending=False)
     except SensitivityBudgetExceeded:
+        if fixed_cache is not None:base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
         result=unavailable('time_limit')
         if seen:result['uncertainty_completed_unique_scenarios']=len(seen)
         # Retry only when a whole new sample completed. If even one sample
@@ -400,7 +412,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if allow_checkpoint and not traffic_sources and len(seen)>initial_completed:
             result.update(uncertainty_local_pending=True,uncertainty_completed_unique_scenarios=len(seen),
                           _scenario_checkpoint=ScenarioCheckpoint(profiles,signature,tuple(seen.items()),
-                                                                  work,solves,subsumed,native_center,center_reused))
+                                                                  work,solves,subsumed,native_center,center_reused,
+                                                                  fixed_cache.snapshot() if fixed_cache is not None else (),
+                                                                  fixed_cache.hits if fixed_cache is not None else 0))
         return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

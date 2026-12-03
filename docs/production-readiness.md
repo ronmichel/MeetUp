@@ -530,3 +530,22 @@ but its partial settled count is not available; the metric is a work proxy,
 not a hard memory/CPU cap. Report the work accounting scope and retain
 completed scenario counts even when a later time slice stalls. No numeric
 GPS range is published before all required scenarios finish.
+
+## S10f1: exact per-source fixed-target cache for regional GPS sensitivity
+
+Fixed-goal routing is separable by participant on the identical finite
+transfer topology. Reuse complete single-source witnesses only with
+exact equality of the entire shared split-cut set, source roots and
+costs, target attachments, target position and geometry policy, on the
+same immutable static profiles. Pure-mode references can reuse more
+frequently than Taxi because they need no split topology. Re-evaluate
+all joint recovery and frontier decisions normally. GPS sensitivity
+consumes route witnesses and strict hypotheses, not boundary prefix
+labels; the cache intentionally omits those labels and is not usable
+by production geographic proof or traffic. Enable only on the regional
+measured-work path with multiple mobile sources. Charge each actual
+single-source attempt and settled count; cache hits need no new solve.
+Retain at most 96 rows and 32768 attachment/cut/route-step items across
+completed-scenario checkpoints. Never retain partial searches or split
+views in checkpoints. Changes to source, target or shared cuts invalidate
+reuse exactly; no enlarged transfer domain is silently substituted.

@@ -315,7 +315,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
                           cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None,
-                          _charge_solve=None,_charge_result=None):
+                          _charge_solve=None,_charge_result=None,_fixed_source_cache=None):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -360,6 +360,8 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                             and approach.point==tuple(target_point)
                             and approach.radius in (normal[-1],expanded[-1])):
                         remember_approach(zone_cache,approach)
+    if _fixed_source_cache is not None and (target_point is None or traffic_sources or overlay is not None or allowed_arcs is not None or stop_ranges is not None):
+        raise ValueError('Fixed source cache is static sensitivity only')
     def solve(problem):
         check_cancelled(cancel)
         key=(problem.sources,problem.target_point,problem.target_attachments,problem.geometric)
@@ -367,10 +369,14 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
             memo.move_to_end(key)
             if _stats is not None:_stats['cache_hits']+=1
             return memo[key]
-        if _charge_solve is not None:_charge_solve()
-        result=problem.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
-                             stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
-        if _charge_result is not None:_charge_result(result)
+        if _fixed_source_cache is not None:
+            result=_fixed_source_cache.solve(profiles,problem,charge=_charge_solve,
+                                             charge_result=_charge_result,cancel=cancel)
+        else:
+            if _charge_solve is not None:_charge_solve()
+            result=problem.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
+                                 stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
+            if _charge_result is not None:_charge_result(result)
         if _stats is not None:_stats['solves']+=1
         # Boundary labels can be large on a regional graph. Avoid retaining
         # large results merely for a speculative future cache hit.

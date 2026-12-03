@@ -135,3 +135,74 @@ class JointSensitivityTests(unittest.TestCase):
         self.assertIsNone(r['time_uncertainty_seconds'])
         with self.assertRaises(SearchSuperseded):
             estimate_joint(**dict(self.args,cancel=lambda:True))
+
+
+class FrozenTrafficSensitivityTests(unittest.TestCase):
+    def setUp(self):
+        JointSensitivityTests.setup_model(self)
+
+    def evidence(self,obs):
+        from tile_test.traffic.multimodal import TrafficResult,upper_model
+        from tile_test.driving import CostOverlay
+        from tile_test.traffic.lazy import Run
+        from tile_test.multimodal_global import BranchTraffic
+        from tile_test.traffic.scenario import capture_scenario_traffic
+        from tile_test.tile_grid import xyz
+        car=self.pp['car']
+        overlay,allowed,stops=upper_model(car,obs,{})
+        nominal=CostOverlay(car,{k:o.estimate for k,o in obs.items()})
+        tile=xyz(self.a)
+        run=Run.start()
+        run.snapshot['vector',tile]=NS(expires=100.)
+        tr=TrafficResult(None,None,None,None,nominal,overlay,allowed,stops,'test',(),
+                         observations=obs,vector_tiles=frozenset({tile}))
+        rows=(BranchTraffic(None,tr,(),(),1),BranchTraffic(None,tr,(),(),1))
+        return capture_scenario_traffic(car,rows,run),rows,run
+
+    def test_real_congestion_and_unknown_evidence_keep_walking_reference(self):
+        from tile_test.traffic.matching import Observation
+        from tile_test.multimodal_joint_uncertainty import TRAFFIC_METHOD,TRAFFIC_SCOPE
+        branches=tuple(iter_joint_recoveries(self.pp,self.cov,(self.a,),('taxi',),(1.,),
+                    (5.,5.),(5.,5.),car_expanded_radii=(5.,),target_point=self.b,traffic_sources=(0,)))
+        static=min(b.lifted.result.travel_seconds for b in branches if b.feasible)
+        for obs in ({(0,d):Observation(3000.,3000.,3000.,'vector') for d in (True,False)},{}):
+            with self.subTest(obs=bool(obs)):
+                evidence,_,_=self.evidence(obs)
+                model=evidence.prepare()
+                routes=[model.solve(self.pp,b.lifted.problem) for b in branches if b.feasible]
+                nominal=min(r.travel_seconds for r in routes if r.routes)
+                self.assertGreater(nominal,static)
+                self.assertAlmostEqual(nominal,200.,delta=.1)
+                r=estimate_joint(**dict(self.args,selected_seconds=nominal,
+                                         traffic_sources=(0,),traffic_evidence=evidence))
+                self.assertEqual(r['uncertainty_status'],'estimated')
+                self.assertEqual(r['uncertainty_method'],TRAFFIC_METHOD)
+                self.assertEqual(r['uncertainty_scope'],TRAFFIC_SCOPE)
+                self.assertEqual(r['time_uncertainty_seconds'],0)
+
+    def test_no_verified_car_scenario_means_no_numeric_range(self):
+        evidence,_,_=self.evidence({})
+        r=estimate_joint(**dict(self.args,modes=('car',),traffic_sources=(0,),traffic_evidence=evidence))
+        self.assertEqual(r['uncertainty_status'],'incomplete_scenarios')
+        self.assertIsNone(r['time_uncertainty_seconds'])
+
+    def test_capture_is_lazy_and_rejects_replaced_or_inconsistent_evidence(self):
+        from dataclasses import replace
+        from tile_test.traffic.scenario import capture_scenario_traffic
+        from tile_test.traffic.matching import Observation
+        obs={(0,True):Observation(100.,100.,100.,'vector')}
+        evidence,rows,run=self.evidence(obs)
+        with patch('tile_test.traffic.scenario.lower_model',side_effect=AssertionError('capture must not prepare')):
+            fresh=capture_scenario_traffic(self.pp['car'],rows,run)
+            self.assertTrue(fresh.matches(run))
+            self.assertIsNone(fresh.rows[0].branch)
+            self.assertIsNone(fresh.rows[0].traffic.upper)
+        inconsistent=capture_scenario_traffic(self.pp['car'],(rows[0],
+                     replace(rows[1],traffic=replace(rows[1].traffic,allowed=frozenset()))),run)
+        self.assertIsNone(inconsistent.prepare())
+        self.assertIsNone(capture_scenario_traffic(self.pp['car'],(rows[0],
+                          replace(rows[1],snapshot=2)),run).prepare())
+        key=next(iter(run.snapshot))
+        run.snapshot[key]=NS(expires=100.)
+        self.assertFalse(evidence.matches(run))
+        self.assertIsNone(evidence.prepare())

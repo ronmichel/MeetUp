@@ -847,6 +847,47 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await c.uncertainty([p,q],bad,accuracy=[0.,0.]))['uncertainty_status'],
                              'incomplete_scenarios')
 
+    async def test_joint_traffic_uncertainty_uses_pinned_run_without_fetch(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        from test_traffic import FakeClient,Run
+        p,q=xy(-100),xy(100)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.,
+                              traffic_strategy='vector')
+            c.gps_accuracy=[0.,0.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            c.set_traffic(0,True)
+            c.traffic_client=FakeClient({})
+            c._traffic_run=Run.start()
+            await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
+            result,_=await c.run_solver([p,q])
+            self.assertTrue(result['multimodal_route_verified'])
+            self.assertIsNotNone(c._layered_uncertainty_context)
+            calls=list(c.traffic_client.calls)
+            snapshot=dict(c._traffic_run.snapshot)
+            estimate=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(estimate['uncertainty_method'],'gps_joint_verified_traffic_scenarios')
+            self.assertEqual(estimate['uncertainty_status'],'estimated')
+            self.assertEqual(estimate['time_uncertainty_seconds'],0)
+            self.assertEqual(estimate['uncertainty_unique_scenarios'],1)
+            self.assertEqual(c.traffic_client.calls,calls)
+            self.assertEqual(c._traffic_run.snapshot,snapshot)
+            self.assertIs(await c.uncertainty([p,q],result,accuracy=[0.,0.]),estimate)
+            # Even identical cache entries in a new Run do not authorize
+            # reuse of a previous refresh's verified sensitivity.
+            c._traffic_run=Run.start()
+            c._traffic_run.snapshot.update(snapshot)
+            stale=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(stale['uncertainty_status'],'incomplete_scenarios')
+            self.assertIsNone(stale['time_uncertainty_seconds'])
+
     async def test_layered_routing_is_independent_of_tile_provider_and_index(self):
         import tempfile
         from types import SimpleNamespace
@@ -1415,7 +1456,19 @@ class TrafficZoneTargetDomainTests(unittest.TestCase):
             def observations(self,*args,**kwargs):return obs,pieces,{},0
             def cost_overlay(self,*args):return {(0,True):math.inf},pieces
         state={}
-        static,lower,nominal,upper,*_=evaluate(p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        static,lower,nominal,upper,overlay,upper_overlay,allowed,stops=evaluate(
+            p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        from tile_test.traffic.scenario import freeze_scenario_traffic
+        from tile_test.traffic.multimodal import TrafficResult
+        from tile_test.traffic.lazy import Run
+        from tile_test.multimodal_global import BranchTraffic
+        traffic=TrafficResult(static,lower,nominal,upper,overlay,upper_overlay,allowed,stops,'test',(),
+                              observations=obs,pieces=pieces)
+        frozen=freeze_scenario_traffic(c,(BranchTraffic(None,traffic,(),(),1),),Run.start())
+        self.assertIsNotNone(frozen)
+        scenario=frozen.solve(pp,p)
+        self.assertAlmostEqual(scenario.travel_seconds,upper.travel_seconds,places=7)
+        self.assertEqual(scenario.routes,upper.routes)
         extended=state['problem']
         self.assertIn(Attachment(0,.6,400.,Layer.DRIVE,True),extended.sources[0].car_targets)
         self.assertEqual(len(p.sources[0].car_targets),1)

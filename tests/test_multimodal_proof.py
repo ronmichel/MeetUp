@@ -86,3 +86,22 @@ class ProofTests(unittest.TestCase):
                 self.assertIsNone(out['multimodal_global_upper_seconds'])
                 self.assertIsNone(out['multimodal_loaded_continuous_upper_seconds'])
                 self.assertIsNone(out['upper_bound_seconds'])
+
+    def test_stale_joint_sensitivity_is_revoked_alongside_witness(self):
+        for method in ('gps_joint_static_scenarios','gps_joint_verified_traffic_scenarios'):
+            r=dict(self.metadata(),multimodal_joint_domain=True,
+                   multimodal_global_lower_seconds=4.,travel_seconds=10.,
+                   individual_seconds=[10.,8.],status='provisional',traffic_enabled=[False,False],
+                   uncertainty_method=method,uncertainty_status='estimated',meeting_accuracy_m=5,
+                   time_uncertainty_seconds=2,optimal_time_uncertainty_seconds=3,
+                   sampled_earliest_seconds=8.,sampled_latest_seconds=12.,
+                   uncertainty_scenarios=32,uncertainty_unique_scenarios=4)
+            self.assertEqual(publication_data(r)['time_uncertainty_seconds'],2)
+            for flag in ('gps_snapshot_superseded','traffic_snapshot_expired','mode_change_pending','tile_conflicts'):
+                out=publication_data(dict(r,**{flag:True}))
+                self.assertEqual(out['uncertainty_status'],'incomplete_scenarios')
+                for k in ('meeting_accuracy_m','time_uncertainty_seconds','optimal_time_uncertainty_seconds',
+                          'sampled_earliest_seconds','sampled_latest_seconds'):
+                    self.assertIsNone(out[k])
+                self.assertEqual(out['uncertainty_scenarios'],0)
+                self.assertEqual(out['uncertainty_unique_scenarios'],0)

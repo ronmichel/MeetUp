@@ -19,12 +19,14 @@ from .uncertainty import empty_estimate,scenarios,SCENARIO_WORK_BUDGET
 
 
 METHOD='gps_joint_static_scenarios'
+TRAFFIC_METHOD='gps_joint_verified_traffic_scenarios'
+TRAFFIC_SCOPE='loaded_joint_finite_verified_traffic_model'
 
 
 def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
                    normal_radii,expanded_radii,*,car_expanded_radii,target_point=None,
-                   clean=True,open_nodes=(),time_budget=.5,clock=monotonic,cancel=None,
-                   _iter=None):
+                   clean=True,open_nodes=(),traffic_sources=(),traffic_model=None,traffic_evidence=None,
+                   time_budget=.5,clock=monotonic,cancel=None,_iter=None):
     """All reference configurations for each unique sampled GPS position.
 
     Work-limited scenarios return no numeric uncertainty. Both normal
@@ -45,14 +47,19 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             or len(modes)!=len(points) or len(walking_mps)!=len(points)):
         raise ValueError('Joint sensitivity dimension mismatch')
     base=empty_estimate(accuracy,fixed=fixed)
-    base['uncertainty_method']=METHOD
-    base['uncertainty_scope']='loaded_joint_finite_sampled_model'
+    traffic_sources=frozenset(traffic_sources)
+    if not traffic_sources<=set(range(len(points))):raise ValueError('Invalid traffic sources')
+    base['uncertainty_method']=TRAFFIC_METHOD if traffic_sources else METHOD
+    base['uncertainty_scope']=TRAFFIC_SCOPE if traffic_sources else 'loaded_joint_finite_sampled_model'
     def unavailable(reason,failed=0):
         return dict(base,uncertainty_status=reason,uncertainty_failed_scenarios=failed)
     check_cancelled(cancel)
     if any(a is None for a in accuracy):return unavailable('missing_gps_accuracy')
     if any(not isfinite(a) or a<0 or a>=100000 for a in accuracy):return unavailable('gps_accuracy_too_large')
     if not clean:return unavailable('incomplete_scenarios')
+    evidence=traffic_evidence if traffic_evidence is not None else traffic_model
+    if traffic_sources and (evidence is None or evidence.profile is not profiles['car']):
+        return unavailable('incomplete_scenarios')
     if not isfinite(selected_seconds) or selected_seconds<0:raise ValueError('Invalid selected time')
     if any(not isfinite(n) or not isfinite(e) or n<0 or e<n for n,e in zip(normal,expanded)) or any(
             not isfinite(r) or r<normal[i] for i,r in enumerate(car_expanded)):
@@ -63,10 +70,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     unique=tuple(dict.fromkeys((all_points,)+cases))
     base['uncertainty_scenarios_planned']=len(cases)
     # Each branch may need three recovery solves, one lifted solve and
-    # one exact-target solve. This is a conservative graph-work estimate,
+    # one exact-target solve; traffic adds a verified solve. This is a graph-work estimate,
     # not a hard CPU guarantee; the cooperative deadline remains active.
     edges=2*len(profiles['walking'].graph.edges)+len(profiles['car'].graph.edges)
-    work=edges*len(points)*len(configurations)*len(unique)*(4 if fixed else 5)
+    work=edges*len(points)*len(configurations)*len(unique)*((4 if fixed else 5)+int(bool(traffic_sources)))
     if work>SCENARIO_WORK_BUDGET:return unavailable('graph_too_large')
     deadline=clock()+max(0.,time_budget)
     def budget_cancel():
@@ -84,6 +91,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             budget_cancel()
             if not coverage.contains(p) or coverage.clearance(p)<=envelope[i]+SAFETY_M:
                 return unavailable('incomplete_scenarios',1)
+        if traffic_sources and traffic_evidence is not None:
+            traffic_model=traffic_evidence.prepare(cancel=budget_cancel)
+            if traffic_model is None:return unavailable('incomplete_scenarios')
+            budget_cancel()
         targets=None if fixed else exact_targets(profiles,modes,selected_point,require_unique=True)
         if not fixed and not all(targets):return unavailable('incomplete_scenarios',1)
         def sample(q):
@@ -95,7 +106,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             candidates=coverage.candidates(q,caps)
             branches=tuple(call(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
                 car_expanded_radii=car_expanded,target_point=target,clean=True,
-                candidates=candidates,open_nodes=open_nodes,cancel=budget_cancel))
+                candidates=candidates,open_nodes=open_nodes,traffic_sources=traffic_sources,cancel=budget_cancel))
             if (len(branches)!=len(configurations) or
                     {b.reference_modes for b in branches}!=set(configurations)
                     or any(b.reference.pending for b in branches)):
@@ -104,8 +115,23 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             if pending:return None
             feasible=tuple(b for b in branches if b.feasible)
             if not feasible:return None
-            winner=min(feasible,key=lambda b:b.lifted.result.travel_seconds)
-            best=winner.lifted.result
+            def verified(problem):
+                budget_cancel()
+                return traffic_model.solve(profiles,problem,open_nodes=open_nodes,cancel=budget_cancel)
+            if traffic_sources:
+                # The actual recovery stages depend on static feasibility,
+                # just as in production. Never recover a new GPS root
+                # merely because an arc lacks traffic evidence.
+                rows=[]
+                for b in feasible:
+                    route=verified(b.lifted.problem)
+                    if route.routes:rows.append((b,route))
+                if not rows:return None
+                winner,best=min(rows,key=lambda row:row[1].travel_seconds)
+            else:
+                winner=min(feasible,key=lambda b:b.lifted.result.travel_seconds)
+                best=winner.lifted.result
+            if not isfinite(best.travel_seconds):return None
             if fixed:return best.travel_seconds,best.travel_seconds,best.point,winner.reference.stage>1
             at=[]
             for b in feasible:
@@ -113,8 +139,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 # Attach to the identical physical target identity, not
                 # an independently snapped or merely coincident road.
                 local=at_exact_point(b.lifted.problem,selected_point,targets)
-                route=local.solve(profiles,cancel=budget_cancel)
-                if route.routes:at.append(route.travel_seconds)
+                route=verified(local) if traffic_sources else local.solve(profiles,cancel=budget_cancel)
+                if route.routes and isfinite(route.travel_seconds):at.append(route.travel_seconds)
             if not at:return None
             return min(at),best.travel_seconds,best.point,winner.reference.stage>1
         center=sample(all_points)

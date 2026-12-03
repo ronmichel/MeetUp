@@ -2562,6 +2562,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._mode_generation_snapshot = None
                 self._traffic_snapshot = None
                 self._mixed_routing_snapshot=None
+                # The sensitivity context holds references to pinned
+                # traffic entries only until this refresh completes.
+                ctx=getattr(self,'_layered_uncertainty_context',None)
+                if ctx is not None and ctx[-2] is not None:self._layered_uncertainty_context=None
                 self._traffic_run = None
                 self._search_cancel.set()
                 self._search_cancel = None

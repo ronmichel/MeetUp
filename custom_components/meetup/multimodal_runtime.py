@@ -25,6 +25,7 @@ from .search import SAFETY_M
 from .traffic.lazy import Run
 from .traffic.matching import Matcher
 from .traffic.multimodal import path_metadata,needed
+from .traffic.scenario import capture_scenario_traffic
 from .uncertainty import empty_estimate
 
 
@@ -561,11 +562,16 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         c._fixed_progress['gps_snap_frontier_keys']=frontier
         data['gps_snap_frontier_keys']=frontier
         data['gps_snap_network_pending']=True
-    # The joint static estimator reruns all reference configurations on
-    # this exact graph generation. Traffic needs a separate common
-    # pinned-snapshot scenario evaluator; do not reuse winner-only costs.
-    if verified and not inp.traffic and not pending and not data['gps_snap_network_pending']:
-        c._layered_uncertainty_context=(profiles,inp,coverage.keys,index.nodes,selected.point,selected.travel_seconds)
+    # Only the final common traffic snapshot can be used for sensitivity.
+    # Do not publish an upper-model sensitivity around a different
+    # displayed nominal raster ETA.
+    if verified and not pending and not data['gps_snap_network_pending']:
+        model=None
+        if inp.traffic and joint_traffic is not None and 'traffic_green_nominal_individual_seconds' not in meta:
+            model=capture_scenario_traffic(profiles['car'],joint_traffic.evaluated,run)
+        if not inp.traffic or model is not None:
+            c._layered_uncertainty_context=(profiles,inp,coverage.keys,index.nodes,
+                selected.point,selected.travel_seconds,model,object())
     perf=getattr(c,'_search_perf',None)
     if perf is not None:perf['mixed_solver_seconds']+=time.monotonic()-start
     c.detail('TAXI INCUMBENT access_s=%s drive_s=%s egress_s=%s total_s=%s',data['car_start_walk_seconds'],data['car_drive_seconds'],data['car_target_walk_seconds'],data['travel_seconds'])
@@ -574,27 +580,25 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
 
 
 async def estimate_layered(c,points,result,accuracy):
-    from .multimodal_joint_uncertainty import estimate_joint,METHOD
+    from .multimodal_joint_uncertainty import estimate_joint,METHOD,TRAFFIC_METHOD,TRAFFIC_SCOPE
     ctx=getattr(c,'_layered_uncertainty_context',None)
     base=empty_estimate(accuracy,fixed=0 in c.routing_speeds(points))
     base.update(uncertainty_method=METHOD,uncertainty_scope='loaded_joint_finite_sampled_model')
     if c.active_traffic():
-        # Traffic branch models are not interchangeable. AP13.5b will
-        # evaluate the common pinned snapshot instead of the winner.
-        base.update(uncertainty_method='not_evaluated',uncertainty_scope='unavailable',
-                    uncertainty_status='incomplete_scenarios')
-        return base
+        base.update(uncertainty_method=TRAFFIC_METHOD,uncertainty_scope=TRAFFIC_SCOPE)
     if ctx is None or c._profiles_cache is None or ctx[0] is not c._profiles_cache[1]:
         base['uncertainty_status']='incomplete_scenarios';return base
-    profiles,inp,keys,open_nodes,selected,seconds=ctx
+    profiles,inp,keys,open_nodes,selected,seconds,model,token=ctx
     if (c._profiles_cache[0] is not c.graph or keys!=c.coverage().keys
             or inp.points!=tuple(map(tuple,points)) or inp.accuracy!=tuple(accuracy)
             or selected!=(result['latitude'],result['longitude'])
-            or seconds!=result['travel_seconds'] or inp.traffic or len(inp.order)!=len(points)
+            or seconds!=result['travel_seconds'] or len(inp.order)!=len(points)
+            or inputs(c,points,accuracy)!=inp
+            or (inp.traffic and (model is None or not model.matches(getattr(c,'_traffic_run',None))))
             or not result.get('multimodal_route_verified') or result.get('gps_snap_network_pending')
             or c.map_conflicting()):
         base['uncertainty_status']='incomplete_scenarios';return base
-    key=('joint_layered_static',inp,tuple(accuracy),selected,seconds,c.coverage().keys)
+    key=('joint_layered',inp,tuple(accuracy),selected,seconds,keys,token if model is not None else None)
     if c.uncertainty_key is not None and c.uncertainty_key[0] is c.graph and c.uncertainty_key[1]==key:
         return c.uncertainty_result
     if getattr(c,'_recheck_cache_only',False):
@@ -606,7 +610,10 @@ async def estimate_layered(c,points,result,accuracy):
             inp.mobile_values(inp.foot),inp.ordered(accuracy),selected,seconds,
             inp.ordered(inp.normal),inp.ordered(inp.expanded),
             car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
-            clean=True,open_nodes=open_nodes,cancel=c.search_cancel_probe()))
+            clean=True,open_nodes=open_nodes,traffic_sources=inp.traffic,traffic_evidence=model,
+            cancel=c.search_cancel_probe()))
+        if model is not None and not model.matches(getattr(c,'_traffic_run',None)):
+            data=base;data['uncertainty_status']='incomplete_scenarios'
     except SearchSuperseded:raise
     except Exception:
         import logging

@@ -329,6 +329,14 @@ def publication_data(data):
             out['multimodal_upper_scope']='unverified'
             out['multimodal_gap_scope']='unavailable'
             out['multimodal_global_proof_reason']='published_witness_invalidated'
+            if out.get('uncertainty_method') in ('gps_joint_static_scenarios','gps_joint_verified_traffic_scenarios'):
+                # Sensitivity is conditional on the same route/map/model.
+                # A stale snapshot cannot retain numeric scenario ranges.
+                out.update(uncertainty_status='incomplete_scenarios',meeting_accuracy_m=None,
+                           time_uncertainty_seconds=None,optimal_time_uncertainty_seconds=None,
+                           sampled_earliest_seconds=None,sampled_latest_seconds=None,
+                           uncertainty_scenarios=0,uncertainty_recovered_scenarios=0,
+                           uncertainty_unique_scenarios=0)
             if out.get('status') in ('optimal_model','within_tolerance'):
                 out['status']='estimate';out['model_status']='estimate';out['estimate']=True
         # Round the new scope-specific seconds outward like legacy bounds.

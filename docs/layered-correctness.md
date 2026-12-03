@@ -690,3 +690,57 @@ physical OSM routing correctness or regional runtime performance.
 New real-profile fixed/moving and Coordinator regressions require
 repository CI. Traffic explicitly reports not_evaluated until
 AP13.5b; it must not claim static sensitivity on a traffic route.
+
+### AP13.5b1: joint sensitivity with verified frozen traffic evidence
+
+The static recovery stages remain unchanged for every perturbed
+reference. Do not retry GPS under unknown/closed traffic arcs, which
+would alter the production recovery policy. All feasible static
+references are solved in the same restricted verified-upper traffic
+model; unknown controlled arcs are excluded, not treated as known
+live closures. Every finite scenario uses the union of nominal,
+optimistic and verified traffic cuts, including mapped zone egress
+positions and legal stop intervals. For moving meetings, repeat the
+comparison at the selected exact network identity. A scenario without
+a verified route, or a center mismatch, leaves the entire estimate
+unavailable. The result describes GPS sensitivity in this finite
+verified-evidence model only, NOT uncertainty due to unknown traffic,
+future observations, or the full continuous graph.
+
+Reuse the final graph-wide observations already evaluated by every
+traffic branch; compare snapshot generations, tile sets, observations,
+piece rates, overlay identity and eligibility across rows before
+forming the optional model. A disagreement suppresses sensitivity.
+The context retains pinned entries by identity until refresh ends;
+do not expire traffic during the same search. Before and after
+scenario evaluation, ensure the Run still contains exactly those
+entries. Cached estimates cannot cross traffic model generations.
+No extra traffic/map requests or PBF/region dependence. Raster green
+nominal ETA publication remains unsupported here, since an upper-model
+range must not be centered on a different displayed travel time.
+
+Capture only the observation/overlay fields after each graph solve;
+discard route labels from the optional evidence context. Actual
+graph-sized consistency checks and lower-overlay construction are
+deferred until the uncertainty worker, after its graph-work and
+coverage preflight and within its cooperative deadline. Require the
+same Run object as well as identical snapshot entries, even if a new
+refresh happens to pin the very same cache objects. A failed
+sensitivity preparation cannot fail an ordinary routing calculation.
+
+Verification (exact locally matched Git blobs b79bb41... and
+177e6cc...): reran all 2,500 static oracle scenarios (80,484 branch
+results and 200 fail-closed checks). An independent traffic range
+oracle passed 2,500 further scenarios (1,271 fixed; 1,229 moving),
+11,370 unique sampled positions, 132,396 restricted-model solves and
+21,052 excluded reference outcomes; 2,322 cases changed winner.
+All 150 additional missing-model, profile mismatch, unavailable
+verification, center mismatch and preparation deadline cases passed.
+Twelve targeted snapshot/eligibility/dispatch checks used mocked
+matching/topology interfaces. These synthetic tests do not establish
+OSM/traffic matching correctness or HA performance. Actual graph
+tests compare the frozen solver against the existing partial-closure
+and mapped-zone model, re-run GPS scenarios on a congested public
+road and verify Coordinator cache/run identity and no extra fetch.
+Publication also revokes joint sampled ranges when their route
+certificate is invalidated. Full regression CI remains required.

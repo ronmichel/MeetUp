@@ -1497,6 +1497,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._traffic_map_first=True
         self._search_tile_memo=OrderedDict()
         self._layered_refinement_budget=dict(max_solves=2,max_samples=8,max_segments=512)
+        self._layered_resume_budget=1
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
                                local_search_cache_hits=0,local_search_pbf_tiles_generated=0,local_tile_reads=0)
@@ -1508,6 +1509,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._search_perf=None
             self._search_tile_memo=None
             self._layered_refinement_budget=None
+            self._layered_resume_budget=0
 
     def require_current_mode(self):
         generation=getattr(self,'_mode_generation_snapshot',None)
@@ -2180,7 +2182,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'search_evaluations':evaluations,
             **{k:round(v,3) if isinstance(v,float) else v for k,v in (getattr(self,'_search_perf',None) or {}).items()},
         }
+        # Local ledger work is independent of the tile/HTTP budget.
+        # Preserve geographic exhaustion separately from recovery progress.
+        local_recovery=bool(self._fixed_progress.get('multimodal_recovery_local_pending'))
+        if local_recovery:self.tile_progress['search_pending']=True
         self.tile_progress.update(
+            multimodal_recovery_local_pending=local_recovery,
             walking_snap_network_pending=bool(self._fixed_progress.get('walking_snap_network_pending')),
             gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
             walking_snap_recovered=bool(result and (result.get('walking_snap_recovered') or result.get('snap_strategy')=='alternative_local')))
@@ -4062,7 +4069,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # A successful request needs only the actual cooldown (15 s),
             # not an additional 30 s retry delay. Local step-limit work can
             # proceed even while HTTP is throttled.
-            local_work = str(self.last_result.get('reason', '')).startswith('Local search step limit')
+            local_work = (str(self.last_result.get('reason', '')).startswith('Local search step limit')
+                          or bool(self.last_result.get('multimodal_recovery_local_pending')))
             provider=getattr(self,'pbf_provider',None)
             local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
             http_blocked=self.http_blocked(now)

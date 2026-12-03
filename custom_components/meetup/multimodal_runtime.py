@@ -17,6 +17,7 @@ from .multimodal_recovery import joint_gps_frontier
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import plan_joint_domains,refine_joint_domains
+from .multimodal_joint_recovery import reference_configurations
 from .multimodal_domain_bounds import continuous_domain_bounds
 from .multimodal_proof import proof_metadata
 from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
@@ -214,6 +215,39 @@ def defer_layered_map(*,static_ready,full_snap_coverage,recovery_pending,recover
     return incumbent-local_lower>tolerance
 
 
+# Temporary conservative work-size gate until compact branch retention
+# is available. This is an edge-count proxy, NOT a byte-memory guarantee.
+RESUME_EDGE_WORK_LIMIT=200_000
+
+def static_resume_allowed(profiles,inp,clean,defer_wide):
+    if inp.traffic or not clean or defer_wide:return False
+    count=len(reference_configurations(inp.mobile_values(inp.modes)))
+    edges=sum(len(profiles[k].graph.edges) for k in ('walking','car'))
+    return count*edges<=RESUME_EDGE_WORK_LIMIT
+
+
+def recovery_can_continue(plan,tolerance):
+    if not plan.deferred or plan.resume_token is None:return False
+    if plan.best is None:return True
+    upper=plan.best.lifted.result.travel_seconds
+    extra=plan.static_refinement
+    if extra is not None and extra.improved:
+        upper=min(upper,extra.chosen.result.travel_seconds)
+    bounds=plan.continuous_bounds
+    # Loaded bounds cannot certify geographic completeness, but can make
+    # additional static work on this exact loaded model unnecessary.
+    return bounds is None or bounds.loaded_seconds>upper+1e-6 or upper-bounds.loaded_seconds>tolerance
+
+
+def retain_static_witness(previous,current):
+    """Keep the faster sampled witness, with current-batch accounting."""
+    if previous is None or not previous.improved or current is None or current.initial is None:
+        return current
+    if previous.chosen.result.travel_seconds<current.chosen.result.travel_seconds:
+        return replace(current,chosen=previous.chosen)
+    return current
+
+
 async def run_layered(c,profiles,index,coverage,points,candidates):
     start=time.monotonic();cancel=c.search_cancel_probe();check_cancelled(cancel)
     inp=inputs(c,points)
@@ -246,7 +280,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         and not getattr(c,'_recheck_cache_only',False) and not getattr(c,'_traffic_pause',False))
     # Routing decisions depend only on loaded graph and inputs, never
     # the provider, its index or the region from which a tile came.
-    key=(inp,coverage.keys,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
+    key=(inp,coverage.keys,ordered_candidates,index.nodes,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
+    resume_allowed=static_resume_allowed(profiles,inp,clean,key[-2])
     def refine_static(p):
         return refine_candidates(profiles,
             (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible),
@@ -254,8 +289,13 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             enabled=refinement_enabled and not any(b.reference.pending for b in p.branches),
             cancel=cancel,**remaining())
     memo=getattr(c,'_layered_static_memo',None)
-    if memo is not None and memo[0] is profiles and memo[1]==key:
-        plan=memo[2]
+    same=memo is not None and memo[0] is profiles and memo[1]==key
+    previous=memo[2] if same else None
+    # One extra batch per map refresh, never one per tile-loop evaluation.
+    resume=bool(same and resume_allowed and getattr(c,'_layered_resume_budget',0)
+                and recovery_can_continue(previous,tolerance))
+    if same and not resume:
+        plan=previous
         extra=plan.static_refinement
         if not inp.traffic and refinement_enabled and all(remaining().values()) and (
                 extra is None or (extra.attempted==0 and extra.reason in ('deferred_map_or_cache','work_limit'))):
@@ -264,22 +304,29 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             plan=replace(plan,static_refinement=extra)
             c._layered_static_memo=(profiles,key,plan)
     else:
+        token=previous.resume_token if resume else object() if resume_allowed else None
         def build_plan():
             car_expanded=inp.mobile_values(inp.car_expanded)
             p=plan_joint_domains(*args,car_expanded_radii=car_expanded,
                     target_point=inp.target,traffic_sources=inp.traffic,candidates=ordered_candidates,
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
-                    tolerance=tolerance,physical_geometry=True,cancel=cancel)
+                    tolerance=tolerance,physical_geometry=True,cancel=cancel,
+                    previous=previous if resume else None,resume_token=token)
             if p.best is None:return p
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
             p=replace(p,continuous_bounds=bounds)
-            return p if inp.traffic else replace(p,static_refinement=refine_static(p))
+            if inp.traffic:return p
+            extra=refine_static(p)
+            if resume:extra=retain_static_witness(previous.static_refinement,extra)
+            return replace(p,static_refinement=extra)
         plan=await execute(build_plan)
         check_cancelled(cancel)
         charge(plan.static_refinement)
-        c._layered_static_memo=(profiles,key,plan) if plan.best is not None else None
+        if resume:c._layered_resume_budget-=1
+        c._layered_static_memo=(profiles,key,plan) if plan.best is not None or token is not None else None
+    recovery_pending=bool(resume_allowed and recovery_can_continue(plan,tolerance))
     refinement=plan.static_refinement
     branch=plan.best
     outcome=plan.native if branch is None else branch.lifted
@@ -301,7 +348,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     def progress():
         c._fixed_progress.update(snap_m=radii,recovery_stage=outcome.stage,
             walking_snap_network_pending=walking_pending,gps_snap_network_pending=gps_pending,
-            gps_snap_frontier_keys=frontier)
+            gps_snap_frontier_keys=frontier,
+            multimodal_recovery_local_pending=recovery_pending)
         if key[-2] and any(not b.feasible for b in plan.branches) and radii!=inp.normal:
             c._fixed_progress['wide_snap_deferred']=True
     progress()
@@ -479,6 +527,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_branches=len(plan.configurations),
                 multimodal_recovery_evaluated=len(plan.branches),
                 multimodal_recovery_pruned=len(plan.pruned),
+                multimodal_recovery_deferred=len(plan.deferred),
+                multimodal_recovery_local_pending=recovery_pending,
                 multimodal_recovery_unresolved=len(joint_traffic.unresolved if joint_traffic else plan.unresolved),
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,
                 multimodal_finite_lower_seconds=None if improved else min(finite_lower,selected.travel_seconds),

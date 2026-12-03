@@ -781,3 +781,17 @@ This is the planner primitive only: runtime refresh scheduling, bounded
 retention of large branch results and shared traffic work are not yet
 changed. The new tests compare continuation to exhaustive finite search;
 this is not a continuous-domain optimality proof.
+
+### AP14b2a: bounded static runtime continuation
+
+Resume only on the identical profile generation, inputs, coverage, ordered
+candidates, open nodes, clean/deferred flags and tolerance. One extra
+five-branch batch per map refresh; retain prior sampled upper witness if
+better than the new one. Local pending work bypasses HTTP/index waiting,
+including after the geographic area is exhausted. A loaded gap within
+tolerance stops additional static ledger work but is NOT a global proof.
+For now restrict automatic continuation to clean static models with
+configuration count times loaded profile edge count <= 200,000. This
+conservative proxy is not a byte limit. Traffic and large-graph retention
+are intentionally unchanged pending separate work. No PBF-dependent
+routing eligibility or search ordering is introduced.

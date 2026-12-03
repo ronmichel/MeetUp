@@ -211,7 +211,34 @@ def _original_meeting_node(profiles,outcome):
     return next(iter(nodes)) if len(nodes)==1 else None
 
 
-def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None):
+def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=None,stats=None):
+    """Prove common normal feasibility at a real endpoint of a route."""
+    if _original_meeting_node(profiles,outcome) is not None:return True
+    problem=outcome.problem
+    if not outcome.result.routes:return False
+    source=problem.sources[0];route=outcome.result.routes[0]
+    if source.mode=='car':
+        if route.car_stop is None:return False
+        j,_=route.car_stop
+    elif source.mode=='walking':
+        j=route.steps[-1].edge if route.steps else route.start.edge
+    else:return False
+    p=profiles[source.mode];e=p.graph.edges[j]
+    from .routing import distance
+    nodes=sorted({n for n in (e.u,e.v) if n>=0 and n in p.stops},
+                 key=lambda n:(distance(p.graph.nodes[n],outcome.result.point),n))
+    for node in nodes:
+        check_cancelled(cancel)
+        local=_node_terminal_problem(profiles,problem,node,p.graph.nodes[node])
+        if local is None:continue
+        if before_solve is not None:before_solve()
+        if stats is not None:stats['solves']+=1
+        if local.solve(profiles,cancel=cancel).routes:return True
+    return False
+
+
+def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None,
+                            time_budget=.25,clock=None,stats=None,before_solve=None):
     """Factor a normal subcube even if another pure reference needs recovery.
 
     Suppose native Taxi and the all-Walking reference are feasible in
@@ -238,6 +265,13 @@ def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None):
                     and b.reference.problem is not None)
     native=by_mode.get(modes)
     if not normal_row(native):return ()
+    from time import monotonic
+    clock=monotonic if clock is None else clock
+    deadline=clock()+max(0.,time_budget)
+    def bounded():
+        check_cancelled(cancel)
+        if clock()>=deadline:raise NormalDominanceBudgetExceeded()
+        return False
     first={modes};valid=set()
     for replacement in ('car','walking'):
         check_cancelled(cancel)
@@ -246,8 +280,15 @@ def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None):
         if not normal_row(b):continue
         if not _contains_lifted_domain(native.lifted.problem,b.lifted.problem):continue
         if native.lifted.result.travel_seconds>b.lifted.result.travel_seconds+1e-7:continue
-        if b.reference.problem.target_point is None and _original_meeting_node(profiles,b.reference) is None:
-            continue
+        if b.reference.problem.target_point is None:
+            try:
+                bounded()
+                reachable=_reachable_original_terminal(profiles,b.reference,cancel=bounded,
+                                                       before_solve=before_solve,stats=stats)
+                bounded()
+            except NormalDominanceBudgetExceeded:
+                continue
+            if not reachable:continue
         valid.add(replacement)
     return tuple(row for row in reference_configurations(modes) if row not in first
                  and any(all(m==orig or (orig=='taxi' and m==replacement)

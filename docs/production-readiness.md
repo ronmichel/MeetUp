@@ -308,3 +308,13 @@ traffic/selected-point solves) against the existing graph-work budget.
 Keep the independent cooperative time limit and exact nominal-center
 reproduction. On either limit return no partial numeric uncertainty.
 The original exhaustive iterator remains available for independent tests.
+
+## S9b: bounded endpoint proof for partial normal subcubes
+
+A pure normal reference whose optimal free meeting is interior need not
+prevent factoring. Recheck at one of the original terminal edge endpoints,
+using the same normal source domain and actual legal original node identity.
+No endpoint is accepted without a feasible route from every participant.
+At most two attempts per pure reference, under a shared 0.25 s optional
+proof budget. Charge every extra solve to the scenario budget when invoked
+by S10. Failure or timeout retains the original exhaustive fallback.

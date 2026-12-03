@@ -74,6 +74,24 @@ class NormalFactoringTests(unittest.TestCase):
                                full.best.lifted.result.travel_seconds,places=6)
         self.assertLess(fast.solves,full.solves)
 
+    def test_partial_free_meeting_interior_normal_reference(self):
+        from tile_test.multimodal_joint_recovery import partial_normal_subsumed
+        # The existing proof is exercised independently on a connected
+        # normal fixture; force the all-Car row to require recovery.
+        args,kw=self.fixture(3)
+        p=plan_joint_domains(*args,**kw,max_branches=3)
+        native,car,walk=p.branches
+        car=replace(car,reference=replace(car.reference,stage=5))
+        with patch('tile_test.multimodal_joint_recovery._original_meeting_node',return_value=None):
+            stats={'solves':0}
+            rows=partial_normal_subsumed(args[0],(native,car,walk),args[3],args[5],
+                                         clock=lambda:0.,stats=stats)
+            self.assertEqual(len(rows),6)
+            self.assertTrue(all('car' not in row for row in rows))
+            self.assertGreater(stats['solves'],0)
+            self.assertEqual(partial_normal_subsumed(args[0],(native,car,walk),args[3],args[5],
+                                                     clock=lambda:0.,time_budget=0.),())
+
     def test_generation_and_unsealed_map_keep_fallback(self):
         args,kw=self.fixture(3)
         p=plan_joint_domains(*args,**kw,max_branches=5,factor_normal=True,clean=False)

@@ -1020,3 +1020,18 @@ No cross-refresh dynamic data retention is introduced.
 Regression tests compare real cache-only joint routes to separate
 cost construction, verify shared object identity and build counts, and
 exercise replacement, removal, addition, policy, matcher and cancellation.
+
+### AP14c3c: bounded reuse of exact split topology and local solutions
+
+Share up to three split topologies with identical profile generation and
+transfer cuts inside one joint comparison. A separate cache of at most
+eight local results requires the same topology, ordered source and target
+attachments, geometric policy, open-node index, exact traffic-cost
+generation and model role. A changed cost generation drops all cached
+solutions but may reuse the unchanged topology. Large boundary arrays
+(above 4096 rows) are not additionally retained. All output branch rows,
+traffic scheduling, metadata, independent witnesses and final snapshot
+rechecks remain separate. No reuse across refreshes and no PBF dependence.
+Tests compare actual local solutions and exercise source, cost, role,
+open-index and cancellation invalidation. Existing shared-cost regression
+compares against independently constructed topologies and solves.

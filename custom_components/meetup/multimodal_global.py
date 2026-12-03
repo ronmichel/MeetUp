@@ -11,7 +11,7 @@ from .cancellation import check_cancelled
 from .multimodal_joint_recovery import (JointRecoveryBranch, iter_joint_recoveries,
                                         lift_reference_problem, reference_configurations, reference_lower_bounds)
 from .multimodal_adapters import prepare_local_problem
-from .traffic.multimodal import refine,SharedTrafficCosts
+from .traffic.multimodal import refine,SharedTrafficCosts,SharedTrafficSolves
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +361,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     call=refine if _refine is None else _refine
     open_nodes=tuple(open_nodes);rows=[];versions=_SnapshotVersion()
     shared_costs=SharedTrafficCosts()
+    shared_solves=SharedTrafficSolves()
     eligible={b.reference_modes:b for b in plan.branches if b.feasible and b.lifted is not None}
     if selected_modes is None:
         branches=tuple(eligible.values())
@@ -382,7 +383,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
                       cache_only=cached,allow_network=allow_network,cancel=cancel,
                       static_base=branch.lifted.result,open_nodes=open_nodes,
                       before_fetch=None if before_fetch is None else gate,previous_witness=hint,
-                      shared_costs=shared_costs)
+                      shared_costs=shared_costs,shared_solves=shared_solves)
         check_cancelled(cancel)
         if independent_upper is not None:
             witness=independent_upper(branch)
@@ -414,5 +415,8 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
         run.used_expiries=tuple(sorted({t for r in rows for t in r.used_expiries}))
         if chosen.result.travel_seconds+1e-7<plan.global_lower_seconds:
             raise ValueError('Joint geometry exceeds traffic witness')
+    from .logutil import DetailLogger
+    DetailLogger(__name__).debug('TAXI joint reuse topology_hits=%d solve_hits=%d solves=%d',
+        shared_solves.topology_hits,shared_solves.hits,shared_solves.solves)
     unresolved=tuple(dict.fromkeys(plan.unresolved+omitted+tuple(r.branch.reference_modes for r in rows if not r.verified)))
     return JointTraffic(chosen,tuple(rows),plan.global_lower_seconds,unresolved)

@@ -367,6 +367,7 @@ class JointContinuationTests(unittest.TestCase):
         async def execute(fn,*a):return fn(*a)
         async def independent(*a,**kw):
             kw.pop('shared_costs',None)
+            kw.pop('shared_solves',None)
             return await traffic.refine(*a,**kw)
         async def compare(refine=None):
             return await refine_joint_domains(client,settings,Run.for_refresh(client,settings),matcher,
@@ -389,3 +390,55 @@ class JointContinuationTests(unittest.TestCase):
             for k in ('static','optimistic','nominal','upper','allowed','stops','reason','observations','pieces'):
                 self.assertEqual(getattr(a.traffic,k),getattr(b.traffic,k))
         self.assertEqual(client.calls,[])
+
+    def test_exact_traffic_solve_reuse_and_domain_invalidation(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from test_traffic import Tile
+        from tile_test.tile_grid import xyz
+        from tile_test.traffic.matching import Matcher
+        from tile_test.traffic import multimodal as traffic
+        from tile_test.multimodal_split import candidate_transfers,SplitTopology
+        from tile_test.cancellation import SearchSuperseded
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        p=plan_joint_domains(*self.args,**dict(self.kw,traffic_sources=(0,1,2)))
+        problem=p.best.lifted.problem
+        matcher=Matcher(pp['car'])
+        tile=xyz(points[0])
+        entry=Tile((),300.)
+        costs=traffic.SharedTrafficCosts()
+        model=costs.read(pp['car'],matcher,{tile:entry},{})
+        cache=traffic.SharedTrafficSolves()
+        cuts=candidate_transfers(pp,problem.sources,target_attachments=problem.target_attachments,
+                                 overlays=(model.nominal,model.lower,model.upper),stop_ranges=(model.stops,))
+        topo=cache.topology(pp,cuts,model)
+        self.assertIs(cache.topology(pp,dict(cuts),model),topo)
+        self.assertEqual(cache.topology_hits,1)
+        first=cache.solve(topo,problem,'upper')
+        self.assertIs(cache.solve(topo,replace(problem),'upper'),first)
+        self.assertEqual((cache.solves,cache.hits),(1,1))
+        changed=replace(problem,sources=(replace(problem.sources[0],walking_mps=1.1),)+problem.sources[1:])
+        got=cache.solve(topo,changed,'upper')
+        expected=topo.solve(changed.sources,target_point=changed.target_point,
+            target_attachments=changed.target_attachments,geometric=changed.geometric,
+            overlay=model.upper,allowed_arcs=model.allowed,stop_ranges=model.stops)
+        self.assertEqual(got,expected)
+        self.assertEqual(cache.solves,2)
+        cache.solve(topo,problem,'lower')
+        self.assertEqual(cache.solves,3)
+        cache.solve(topo,problem,'upper',open_nodes=((next(iter(pp['walking'].graph.nodes)),
+            next(iter(pp['walking'].graph.nodes.values()))),))
+        self.assertEqual(cache.solves,4)
+        new_model=costs.read(pp['car'],matcher,{tile:Tile((),301.)},{})
+        self.assertIs(cache.topology(pp,cuts,new_model),topo)
+        self.assertEqual(len(cache.results),0)
+        self.assertEqual(cache.solve(topo,problem,'upper'),first)
+        self.assertEqual(cache.solves,5)
+        with self.assertRaises(SearchSuperseded):
+            cache.solve(topo,problem,'upper',cancel=lambda:True)
+        # A large boundary array must not get an additional cache owner.
+        large=replace(first,boundary=(None,)*4097)
+        with patch.object(SplitTopology,'solve',return_value=large) as solve:
+            self.assertIs(cache.solve(topo,problem,'nominal'),large)
+            self.assertIs(cache.solve(topo,problem,'nominal'),large)
+            self.assertEqual(solve.call_count,2)

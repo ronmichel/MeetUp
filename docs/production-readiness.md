@@ -654,3 +654,17 @@ not the more restrictive modeled provider floor, because CostOverlay
 accepts any physical-cap-compliant cost. Missing index skips the added
 bound; no-arc edge relaxes to zero. Global geometry and extension scope
 are unchanged; a finite witness inconsistency still fails closed.
+
+## S11i1: use existing static attachment scores for joint tile ordering
+
+The selected branch's existing geographic proof already computes
+per-source open-node attachment scores. Reuse those finite values in
+coordinator participant order, including a stationary anchor placeholder.
+Never treat them as all-domain bounds or add them to a certificate.
+Only competitive finite scores promote a cell within the ordinary route
+tier and the same fixed-source bottleneck priority. Component repair,
+snap-ball cells, exploratory tier, area eligibility and original raw
+candidate lower costs remain unchanged. Missing/uncompetitive values
+fall back to the existing geometric ordering. In unverified traffic,
+the displayed ETA guides ordering only; no new exploratory exclusions.
+No extra graph walk, tile provider dependency, or persistent index.

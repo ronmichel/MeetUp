@@ -1973,8 +1973,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
             joint_frontier=None
             joint_low_priority=0
             if result and result.get('multimodal_joint_domain'):
-                joint_frontier=joint_frontier_plan(ordered,priority_result,self.routing_speeds(points),self.tolerance_seconds())
+                scores=getattr(self,'_frontier_scores',{})
+                joint_frontier=joint_frontier_plan(ordered,priority_result,self.routing_speeds(points),self.tolerance_seconds(),attachment_scores=scores)
                 ordered=list(joint_frontier.ordered)
+                if scores:
+                    used_graph_priority=True
+                    if _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
+                        self.detail('TILE joint attachment priority (heuristic only): %r',[(c.key,scores.get(c.key)) for c in ordered[:8]])
                 joint_low_priority=sum(joint_frontier.tier(c)==JOINT_EXPLORATORY for c in ordered if c.key is not None)
             elif result:
                 ordered = relevant_candidates(ordered, priority_result, self.routing_speeds(points), self.tolerance_seconds())

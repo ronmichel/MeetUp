@@ -651,6 +651,11 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     clean=clean and not o.pending and not o.recovered,
                     upper_seconds=upper,open_nodes=index.nodes,cancel=cancel)
     static_proof=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(proof,static)
+    # Already computed on the selected static finite branch. Ordering
+    # evidence only; expand back to coordinator participant order.
+    c._frontier_scores={k:tuple(inp.expand(row,inf))
+                        for k,row in getattr(static_proof,'frontier_scores',{}).items()
+                        if any(isfinite(v) for v in row)}
     static_ready=not gps_pending and static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
     selected=static;overlay=None;allowed=None;stops=None
     finite_outcome=None
@@ -1030,7 +1035,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         c._traffic_meta.update({k:data[k] for k in ('traffic_reason','traffic_map_deferred') if k in data})
         c.detail('TAXI PROOF static_lower_s=%.3f local_lower_s=%s outside_s=%.3f joint_s=%.3f upper_s=%s gap_s=%s deferred=%s',
                  lower,data.get('traffic_local_lower_seconds'),0.,lower,data.get('traffic_incumbent_seconds'),gap,data.get('traffic_map_deferred',False))
-    c._frontier_scores={}  # selected-branch prefix labels are not joint bounds
+    # Retain static attachment scores solely for frontier ordering. They
+    # never enter the joint geographic/continuous proof metadata.
     c.boundary_details=dict(checked=checked,snap_covered=sealed,
                             escape_lower_seconds=0.,graph_skip_reason='joint_continuous_geometric',
                             graph_checked=False,graph_lower_seconds=0.,

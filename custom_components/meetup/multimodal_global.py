@@ -268,7 +268,7 @@ def restore_traffic_window(plan,profiles,selected_modes,*,resume_token,open_node
     if (resume_token is None or plan.resume_token is not resume_token
             or plan.resume_profiles is not profiles or not plan.replay_static):
         raise ValueError('Invalid traffic replay generation')
-    points,modes,foot,_,_,_,target,traffic,_,_,_=plan.resume_inputs
+    points,modes,foot,_,_,_,target,traffic,_,_,_,_=plan.resume_inputs
     if not traffic:raise ValueError('Traffic replay requires traffic sources')
     selected=tuple(selected_modes)
     if (type(max_branches) is not int or max_branches<1 or not selected

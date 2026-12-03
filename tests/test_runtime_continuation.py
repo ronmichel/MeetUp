@@ -221,6 +221,13 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
 
 
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Deliberately exercise the unresolved-domain fallback even on
+        # this simple connected fixture. Normal factoring is tested
+        # separately through the actual unpatched coordinator.
+        from unittest.mock import patch
+        self.enterContext(patch('tile_test.multimodal_global.normal_domain_dominance',return_value=False))
+
     def make(self,td,limit):
         import time
         from test_tiles import record,get_coordinator

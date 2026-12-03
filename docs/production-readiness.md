@@ -200,3 +200,10 @@ must fall back on any stage-2/5 recovery, incompatible root/target,
 unclean/deferred map or proof-work limit. It does not certify continuous
 optimality, unknown map coverage or future live traffic. The legacy
 exhaustive interface remains available as an independent comparison.
+
+S6b enables the normal-domain shortcut in the real layered coordinator.
+Report `multimodal_recovery_normal_subsumed` independently of geometric
+floor pruning. Keep the continuation/rotation regression explicitly on
+the fallback and exercise the default unpatched path with real coordinator
+refreshes and a frozen closure/congestion snapshot. The planner default
+remains exhaustive for independent comparisons and the retention benchmark.

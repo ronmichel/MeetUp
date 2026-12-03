@@ -564,6 +564,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
                     tolerance=tolerance,physical_geometry=True,cancel=cancel,
                     previous=previous if resume else None,resume_token=token,_geometry_cache=geometry_cache,
+                    factor_normal=True,
                     max_branches=static_resume_batch(profiles) if resume else 5)
             if not inp.traffic:p=compact_static_boundaries(p)
             if p.best is None:return compact_static_ledger(p) if resume_allowed or not inp.traffic else p
@@ -916,6 +917,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_branches=len(plan.configurations),
                 multimodal_recovery_evaluated=len(plan.branches),
                 multimodal_recovery_pruned=len(plan.pruned),
+                multimodal_recovery_normal_subsumed=len(plan.normal_subsumed),
                 multimodal_recovery_deferred=len(plan.deferred),
                 multimodal_recovery_full_witnesses=sum(b.feasible and b.lifted is not None for b in plan.branches),
                 multimodal_traffic_compared_branches=len(joint_traffic.evaluated) if joint_traffic is not None else 0,

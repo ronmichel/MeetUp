@@ -61,3 +61,59 @@ class NormalFactoringTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_joint_domains(*args,**kw,max_branches=5,resume_token=token,
                                previous=p,factor_normal=True)
+
+
+class NormalFactoringCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_refresh_reduces_normal_domains_without_false_certificate(self):
+        import tempfile
+        from test_runtime_continuation import CoordinatorContinuationTests
+        from test_traffic import FakeClient,Run
+        for traffic in (False,True):
+            with self.subTest(traffic=traffic),tempfile.TemporaryDirectory() as td:
+                c,_=CoordinatorContinuationTests().make(td,0)
+                if traffic:
+                    c.settings.update(traffic_strategy='vector',traffic_refresh_stationary=True)
+                    for i in range(3):c.set_traffic(i,True)
+                    c.traffic_client=FakeClient({})
+                    c._traffic_run=Run.for_refresh(c.traffic_client,c.settings)
+                r=await c._calculate()
+                p=c._layered_static_memo[2]
+                self.assertEqual(len(p.normal_subsumed),24)
+                self.assertEqual(len(p.branches),3)
+                self.assertFalse(p.deferred)
+                self.assertEqual(r['multimodal_recovery_normal_subsumed'],24)
+                self.assertFalse(r['within_tolerance'])
+                self.assertGreaterEqual(r['travel_seconds'],r['lower_bound_seconds']-1e-7)
+                self.assertEqual(c.calls,[])
+
+    async def test_factored_traffic_matches_exhaustive_on_common_snapshot(self):
+        import time
+        from test_traffic import FakeClient,Run,Feature,Tile,Matcher
+        from tile_test.multimodal_global import refine_joint_domains
+        fixture=NormalFactoringTests()
+        args,kw=fixture.fixture(3)
+        pp=args[0];matcher=Matcher(pp['car'])
+        features={}
+        for j,e in enumerate(pp['car'].graph.edges):
+            a,b=pp['car'].graph.nodes[e.u],pp['car'].graph.nodes[e.v]
+            # One closed road plus directed congestion, with the other
+            # routes available. The static recovery domain stays fixed.
+            speed=0. if j==0 else 12. if j%2 else 20.
+            rows=(Feature((a,b),'residential',speed/30.,speed,j==0,True),
+                  Feature((b,a),'residential',speed/30.,speed,j==0,True))
+            for t in matcher.edge_tiles(j):features.setdefault(t,[]).extend(rows)
+        client=FakeClient({})
+        client.cache={('vector',t):Tile(tuple(v),time.monotonic()+120.) for t,v in features.items()}
+        settings={'traffic_strategy':'vector','optimization_tolerance':0.}
+        async def execute(fn,*args):return fn(*args)
+        values=[]
+        for factor in (False,True):
+            p=plan_joint_domains(*args,**kw,max_branches=27,factor_normal=factor)
+            run=Run.for_refresh(client,settings)
+            result=await refine_joint_domains(client,settings,run,matcher,execute,p,pp,cache_only=True)
+            self.assertIsNotNone(result.chosen)
+            self.assertTrue(result.chosen.verified)
+            self.assertEqual(len(result.evaluated),3 if factor else 27)
+            values.append(result.chosen.result.travel_seconds)
+        self.assertAlmostEqual(*values,places=6)
+        self.assertEqual(client.calls,[])

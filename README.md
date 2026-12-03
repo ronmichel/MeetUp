@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.5.6 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.6.0 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -51,6 +51,10 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## v0.6.0 — Routing semantics and production readiness
+
+Car assumes an existing vehicle position on a suitable public road, with an uncharged GPS correction. Taxi compares walking and vehicle occupancy hypotheses, including pure-mode references and optional access/egress walking. Missing traffic observations use free-flow ETA costs and are explicitly marked incomplete; verified bounds remain separate. Regional recovery, continuous transfer refinement and GPS sensitivity can continue over bounded refresh slices. Loaded-model and conditional map-extension bounds do not certify an unrestricted global optimum. See [release notes](RELEASE_NOTES_0.6.0.md).
 
 ## Multimodal Taxi routing (0.5.0 — field-test release)
 

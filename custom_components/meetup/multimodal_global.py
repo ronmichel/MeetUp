@@ -77,9 +77,10 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     first=tuple(dict.fromkeys((modes,tuple('car' if m=='taxi' else m for m in modes),
                                tuple('walking' if m=='taxi' else m for m in modes))))
     order=first+tuple(sorted((r for r in configurations if r not in first),key=floors.__getitem__))
-    signature=(points,modes,walking_mps,normal,expanded,car_expanded,
-               None if target_point is None else tuple(target_point),traffic_sources,
-               tolerance,physical_geometry,coverage.keys)
+    signature=None if resume_token is None else (
+        points,modes,walking_mps,normal,expanded,car_expanded,
+        None if target_point is None else tuple(target_point),traffic_sources,
+        tolerance,physical_geometry,coverage.keys)
     branches=[];deferred=[];pruned=[];upper=inf;stats={'solves':0,'cache_hits':0}
     completed=set()
     if previous is not None:

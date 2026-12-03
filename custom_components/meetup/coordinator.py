@@ -58,6 +58,9 @@ HTTP_POOL_TIMEOUT = 180
 HTTP_FALLBACK_TIMEOUT = 90
 # Limit CPU/disk work per refresh while permitting cheap cached expansions.
 MAX_SEARCH_STEPS = 12
+# Soft wall-clock slice: yield only at a completely evaluated map snapshot.
+# A single activation/solve can exceed this target; never interrupt it here.
+JOINT_MAP_SLICE_SECONDS = 12.
 LOCAL_BATCH_MAX = 8
 LOCAL_BATCH_NEAR = 4
 CONFLICT_RETRY_SECONDS = 3600
@@ -1815,6 +1818,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         joint_exploration=0
         joint_low_priority=0
         joint_exploration_deferred=False
+        joint_map_budget_deferred=False
+        first_evaluated_keys=None
+        resume_map_slice=bool((self.last_result or {}).get('joint_map_budget_deferred'))
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
         for step in range(MAX_SEARCH_STEPS+1):
@@ -1854,6 +1860,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     if added: local_batches+=1;local_tiles_added+=added
             await self.activate(records)
             evaluations+=1
+            if first_evaluated_keys is None:first_evaluated_keys=frozenset(records)
             coverage = self.coverage()
             candidates = await self._executor_job(partial(coverage.candidates,points,self.routing_speeds(points),side_cache=side_cache)) if local_ready else await self._executor_job(coverage.candidates, points, self.routing_speeds(points))
             result, checked = None, False
@@ -2047,6 +2054,19 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if step == MAX_SEARCH_STEPS:
                 reason = "Local search step limit reached; continuing next refresh"
                 break
+            # Do not start another expensive activation after the soft slice.
+            # On the next refresh permit at least one actual map extension,
+            # even if re-evaluating the initial snapshot already took >12 s.
+            # This is scheduling only: no candidate is excluded, and the
+            # returned route/coverage describe the same evaluated snapshot.
+            if (result and result.get('multimodal_joint_domain')
+                    and time.monotonic()-search_started>=JOINT_MAP_SLICE_SECONDS
+                    and (not resume_map_slice or frozenset(records)!=first_evaluated_keys)):
+                joint_map_budget_deferred=True
+                reason='Joint map time slice reached; continuing next refresh'
+                self.log('MAP joint time slice elapsed=%.3fs evaluations=%d; preserving current route',
+                         time.monotonic()-search_started,evaluations)
+                break
             if result and not progress_published and not result.get('within_tolerance'):
                 progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
             if local_ready:
@@ -2177,6 +2197,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'joint_frontier_low_priority_tiles':joint_low_priority,
             'joint_frontier_exploratory_tiles_added':joint_exploration,
             'joint_frontier_exploration_deferred':joint_exploration_deferred,
+            'joint_map_budget_deferred':joint_map_budget_deferred,
             'search_area_km2': round(active.area, 3) if active else None,
             'search_area_limit_km2': round(limit, 3),
             'search_online_area_limit_km2':round(online_limit,3),
@@ -4099,7 +4120,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # proceed even while HTTP is throttled.
             local_work = (str(self.last_result.get('reason', '')).startswith('Local search step limit')
                           or bool(self.last_result.get('multimodal_recovery_local_pending'))
-                          or bool(self.last_result.get('multimodal_refinement_local_pending')))
+                          or bool(self.last_result.get('multimodal_refinement_local_pending'))
+                          or bool(self.last_result.get('joint_map_budget_deferred')))
             provider=getattr(self,'pbf_provider',None)
             local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
             http_blocked=self.http_blocked(now)

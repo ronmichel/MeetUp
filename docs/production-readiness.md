@@ -360,3 +360,16 @@ No wall-clock pass threshold on shared runners. The tile is preloaded and
 HTTP is disabled; this does not replay the user's actual OSM/traffic snapshot,
 measure live API latency or establish geographic completeness. Real-device
 performance and private live-log replay remain separate acceptance gates.
+
+## S11b: bounded geographic refresh slices
+
+Once a usable joint route has been evaluated, do not start a further map
+expansion after 12 s in the geographic scheduler. Return the evaluated
+snapshot with an explicit joint_map_budget_deferred flag; the remaining
+frontier is unchanged, and the result is not marked exhausted or certified.
+A subsequent refresh bypasses HTTP-wait result reuse and allows at least
+one real expansion before yielding again, even if the first evaluation is
+slow. This applies to cached and provider-backed tiles alike. This is a soft
+scheduling target, not a hard runtime limit: a single graph activation,
+route solve, traffic pass or mandatory acquisition can exceed it. No change
+to Walking/Car-only routing or allowed recovery domains.

@@ -261,6 +261,32 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
         # scheduling even if the physical fixture has an easy certificate.
         return replace(b,loaded_seconds=b.global_seconds)
 
+    async def test_joint_map_slice_resumes_cached_expansion_during_http_cooldown(self):
+        import tempfile
+        from unittest.mock import patch
+        from test_tiles import get_coordinator,record
+        from test_local_snap_recovery import KEY
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,1000)
+            for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+                k=(KEY[0]+dy,KEY[1]+dx)
+                c.tile_disk.write(k,record(k,[],when=time.time()))
+            with patch.object(get_coordinator(),'JOINT_MAP_SLICE_SECONDS',0.):
+                first=await c._calculate()
+                self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
+                self.assertTrue(first['search_pending'])
+                self.assertFalse(first['search_exhausted'])
+                self.assertFalse(first['within_tolerance'])
+                self.assertIsNotNone(first['individual_seconds'])
+                self.assertEqual(set(c.active_records),{KEY})
+                self.assertTrue(c.http_blocked(time.time()))
+                second=await c._calculate()
+                self.assertGreater(len(c.active_records),1)
+                self.assertIsNotNone(second['individual_seconds'])
+                self.assertAlmostEqual(second['travel_seconds'],first['travel_seconds'],places=6)
+                self.assertEqual(c.calls,[])
+
     async def test_real_refresh_advances_after_geographic_exhaustion(self):
         import tempfile
         from unittest.mock import patch

@@ -179,3 +179,24 @@ frontiers and alternative component diagnostics. Further static
 position-hypothesis recovery on genuinely unresolved connectivity
 still needs evaluation and independent tests; do not silently select
 a farther road to reduce travel time.
+
+## S6a: proof-gated normal-domain factoring
+
+For two or more Taxi participants, retain the native and both pure
+reference witnesses. If all three are feasible at stage 1, check exact
+source/target containment in the native Taxi problem. For a fixed zone
+the references already establish independent feasibility at that same
+exact destination. For moving sources additionally validate both pure
+references at one common, legal original OSM vertex (same node ID and
+coordinate); this needs at most two bounded optional solves. Every mixed
+normal reference then has a feasible rendezvous without invoking staged
+recovery. Its lifted domain is contained in the native domain, including
+the union of finite transfer cuts. Hence omit its redundant search, not
+its independent geographic floor. Keep the two pure witnesses for
+traffic-independent upper bounds and hysteresis.
+
+The optimization is opt-in at the planner API, static-domain only, and
+must fall back on any stage-2/5 recovery, incompatible root/target,
+unclean/deferred map or proof-work limit. It does not certify continuous
+optimality, unknown map coverage or future live traffic. The legacy
+exhaustive interface remains available as an independent comparison.

@@ -11,7 +11,7 @@ from itertools import product
 from math import inf, isfinite
 
 from .cancellation import check_cancelled
-from .multimodal import Layer
+from .multimodal import Attachment, Layer
 from .bounds import geometric_lower_seconds
 from .driving import CAR_CAP_KMH
 from .multimodal_recovery import RecoveryOutcome, recover
@@ -67,6 +67,123 @@ def lift_reference_problem(problem,modes,traffic_sources):
                                    car_targets=car_targets,traffic=i in traffic_sources))
     return replace(problem,sources=tuple(sources),
                    target_attachments=None if targets is None else tuple(targets))
+
+
+class NormalDominanceBudgetExceeded(Exception):
+    """Optional normal-domain factoring must not block recovery."""
+
+
+def _contains_lifted_domain(native,other):
+    """Exact source-wise containment, including target namespaces.
+
+    Every lifted reference uses only one of the source's normal modes.
+    Candidate transfer cuts are a monotone union of these attachments.
+    Mapped zone approach geometry is source-local and must be identical.
+    """
+    if (native.origins!=other.origins or native.target_point!=other.target_point
+            or native.geometric!=other.geometric or len(native.sources)!=len(other.sources)):
+        return False
+    for a,b in zip(native.sources,other.sources):
+        if (replace(a,starts=(),car_starts=(),car_targets=())!=
+                replace(b,starts=(),car_starts=(),car_targets=())):
+            return False
+        if not (set(b.starts)<=set(a.starts) and set(b.car_starts)<=set(a.car_starts)
+                and set(b.car_targets)<=set(a.car_targets)):
+            return False
+    if native.target_attachments is None or other.target_attachments is None:
+        return native.target_attachments is other.target_attachments
+    if len(native.target_attachments)!=len(other.target_attachments):return False
+    if not all(set(b)<=set(a) for a,b in zip(native.target_attachments,other.target_attachments)):
+        return False
+    return (len(native.target_approaches)==len(other.target_approaches) and
+            all(b is None or a is b for a,b in zip(native.target_approaches,other.target_approaches)))
+
+
+def _node_terminal_problem(profiles,problem,node,point):
+    """A real shared OSM vertex, never a new zero-cost GPS connector."""
+    targets=[]
+    for source in problem.sources:
+        if source.mode not in ('walking','car'):return None
+        p=profiles[source.mode]
+        if p.graph.nodes.get(node)!=point or node not in p.stops:return None
+        aa=[]
+        for j in p.graph.incidence.get(node,()):
+            if p.target_edges is not None and j not in p.target_edges:continue
+            if not p.by_edge.get(j):continue
+            e=p.graph.edges[j]
+            aa.append(Attachment(j,0. if e.u==node else 1.,0.))
+        if not aa:return None
+        targets.append(tuple(aa))
+    return replace(problem,target_point=point,target_attachments=tuple(targets),target_approaches=())
+
+
+def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
+                            time_budget=.75,clock=None,stats=None):
+    """Prove that every joint reference stays in its normal domain.
+
+    For a fixed destination, feasibility of both pure replacements proves
+    feasibility of their arbitrary independent combinations. For moving
+    participants, require a common *original OSM vertex* reachable in both
+    pure replacement problems. A coordinate match alone is insufficient.
+    The native Taxi problem must contain both lifted domains exactly.
+    Therefore it also contains each mixed normal reference's starts,
+    targets and transfer cuts. This is finite-domain dominance, not a
+    continuous/geographic certificate. Traffic can subsequently change
+    costs but cannot create a new static recovery domain in this model.
+    If anything is missing or the optional proof exceeds its budget, keep
+    the existing enumerator. No recovery radius is enlarged by this proof.
+    """
+    from time import monotonic
+    clock=monotonic if clock is None else clock
+    modes=tuple(modes);normal=tuple(normal)
+    if modes.count('taxi')<2:return False
+    car_modes=tuple('car' if m=='taxi' else m for m in modes)
+    walk_modes=tuple('walking' if m=='taxi' else m for m in modes)
+    by_mode={b.reference_modes:b for b in branches}
+    rows=tuple(by_mode.get(m) for m in (modes,car_modes,walk_modes))
+    if any(b is None or not b.feasible or b.reference.stage!=1
+           or b.reference.pending or b.reference.recovered or b.reference.radii!=normal
+           or b.reference.problem is None or b.lifted is None for b in rows):
+        return False
+    native,car,walk=rows
+    p=native.lifted.problem
+    if not all(_contains_lifted_domain(p,b.lifted.problem) for b in (car,walk)):
+        return False
+    if any(native.lifted.result.travel_seconds>
+           b.lifted.result.travel_seconds+1e-7 for b in (car,walk)):
+        return False
+    if p.target_point is not None:return True
+    # Closest eligible original endpoint of the pure Car witness's
+    # terminal road. Validate both pure problems at the SAME vertex.
+    # A failed proposal invokes the ordinary fallback.
+    from .routing import distance
+    road=profiles['car'];walking=profiles['walking']
+    stop=next((r.car_stop for s,r in zip(car.reference.problem.sources,car.reference.result.routes)
+               if s.mode=='car' and r.car_stop is not None),None)
+    if stop is None:return False
+    edge=road.graph.edges[stop[0]]
+    common=[n for n in (edge.u,edge.v) if n>=0 and n in road.stops and n in walking.stops
+            and walking.graph.nodes.get(n)==road.graph.nodes[n]]
+    if not common:return False
+    node=min(common,key=lambda n:(distance(road.graph.nodes[n],car.reference.result.point),n))
+    point=road.graph.nodes[node]
+    deadline=clock()+max(0.,time_budget)
+    def bounded():
+        check_cancelled(cancel)
+        if clock()>=deadline:raise NormalDominanceBudgetExceeded()
+        return False
+    try:
+        for b in (car,walk):
+            bounded()
+            local=_node_terminal_problem(profiles,b.reference.problem,node,point)
+            if local is None:return False
+            if stats is not None:stats['solves']+=1
+            r=local.solve(profiles,cancel=bounded)
+            if not r.routes:return False
+        bounded()
+    except NormalDominanceBudgetExceeded:
+        return False
+    return True
 
 
 class RecoveryGeometryCache:

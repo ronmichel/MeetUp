@@ -744,3 +744,23 @@ and mapped-zone model, re-run GPS scenarios on a congested public
 road and verify Coordinator cache/run identity and no extra fetch.
 Publication also revokes joint sampled ranges when their route
 certificate is invalidated. Full regression CI remains required.
+
+### AP14a: independent legacy regressions and joint-ledger benchmarks
+
+Use 12 seeded physical OSM grids with variable road lengths, speed
+limits, walking speeds and optional pedestrian shortcuts. Compare
+bounded Taxi (2–4 total participants, moving and fixed target) against
+the independent legacy Walking and Car solvers, and compare the
+five-branch plan and its continuous loaded lower bound against the
+exhaustive finite reference ledger. Verify accounting of all reference
+configurations, including deferred ones. These checks do not claim
+that the exhaustive finite solution is the continuous optimum.
+
+Add an explicit --joint mode to the offline benchmark: report separate
+ledger and bound-construction times, branch and solver counts, finite
+incumbent, physical and loaded floors, and an exhaustive two-mobile
+comparison. Run 13x13 and 25x25 grids in CI, including four moving
+participants and fixed target. Do not compare the joint time to the
+native-only solver as though they solve the same domain. Report timing
+rather than invent a machine-independent wall-clock limit.
+No production routing or PBF/index changes in this test commit.

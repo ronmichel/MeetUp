@@ -875,3 +875,21 @@ behavior. This is scheduler groundwork only; the coordinator does not
 yet enable traffic recovery continuation. Runtime integration must
 preserve independent witnesses, bound retained/reconstructed static
 models and ensure rotation is not blocked by map maintenance or expiry.
+
+### AP14b4b: bounded static model replay for traffic
+
+Traffic rotation now includes feasible archived records, not just
+retained full rows. For a selected bounded window, reconstruct the
+original reference LocalProblem from its recorded radii, strict GPS
+hypotheses and conditional walking alternatives, then solve the
+unoverlaid reference and its Taxi embedding. Require the exact graph
+generation identity, planner token and an unoverlaid baseline. Verify
+reference feasibility, embedding dominance and reproduction of the
+archived finite travel time. A mismatch fails explicitly rather than
+inventing a new recovery hypothesis. The reconstructed temporary
+ledger preserves all other records; it is not the persistent memo.
+No reconstructed time is a verified traffic time. The existing final
+snapshot comparison still evaluates the selected rows dynamically.
+Tests cover fixed-target geometry, rotation through archived rows,
+wider Car recovery, corrupted costs and generation rejection.
+The coordinator activation and end-to-end scheduling remain AP14b4c.

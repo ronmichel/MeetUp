@@ -203,3 +203,68 @@ class JointContinuationTests(unittest.TestCase):
             return continuous_domain_bounds(pp,plan,points,modes,foot,normal,expanded,
                 self.kw['car_expanded_radii'],physical_geometry=True,clean=True,open_nodes=())
         self.assertEqual(bounds(p),bounds(full))
+
+    def test_archived_traffic_window_replays_exact_fixed_target_domains(self):
+        from dataclasses import replace
+        from tile_test.multimodal_global import restore_traffic_window,traffic_window
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        args=(pp,coverage,points,modes,foot,normal+(.1,),expanded+(.1,))
+        token=object()
+        kw=dict(self.kw,target_point=xy(50,50),traffic_sources=(0,1,2),resume_token=token)
+        full=plan_joint_domains(*args,**kw,max_branches=27)
+        archive=compact_static_ledger(full,max_full=1)
+        originals={b.reference_modes:b for b in full.branches}
+        self.assertTrue(archive.replay_static)
+        cursor=0;seen=set()
+        for _ in range(14):
+            selected,cursor=traffic_window(archive,cursor=cursor,max_branches=2)
+            fresh=restore_traffic_window(archive,pp,selected,resume_token=token,max_branches=2)
+            self.assertLessEqual(sum(b.lifted is not None for b in fresh.branches),3)
+            for b in fresh.branches:
+                if b.reference_modes not in selected:continue
+                old=originals[b.reference_modes]
+                self.assertEqual(b.reference.domain,old.reference.domain)
+                self.assertEqual(b.reference.result,old.reference.result)
+                self.assertEqual(b.lifted.result,old.lifted.result)
+                self.assertEqual(b.lifted.problem.sources,old.lifted.problem.sources)
+                self.assertEqual(b.lifted.problem.target_attachments,old.lifted.problem.target_attachments)
+                seen.add(b.reference_modes)
+        self.assertEqual(seen,{b.reference_modes for b in full.branches if b.feasible})
+        self.assertEqual(sum(b.lifted is not None for b in archive.branches),1)
+        chosen=next(b for b in archive.branches if isinstance(b,StaticBranchRecord) and b.feasible)
+        with self.assertRaises(ValueError):
+            restore_traffic_window(archive,pp,(chosen.reference_modes,),resume_token=object())
+        with self.assertRaises(ValueError):
+            restore_traffic_window(archive,dict(pp),(chosen.reference_modes,),resume_token=token)
+        with self.assertRaises(ValueError):
+            restore_traffic_window(replace(archive,replay_static=False),pp,(chosen.reference_modes,),resume_token=token)
+        corrupted=replace(archive,branches=tuple(
+            replace(b,finite_seconds=b.finite_seconds+1.) if b is chosen else b for b in archive.branches))
+        with self.assertRaises(ValueError):
+            restore_traffic_window(corrupted,pp,(chosen.reference_modes,),resume_token=token)
+
+    def test_archived_traffic_replay_preserves_wider_car_hypothesis(self):
+        from tile_test.multimodal_global import restore_traffic_window
+        # Small nearest public road versus a longer component outside
+        # the initial radius, but within the wider Car comparison radius.
+        points=[xy(0),xy(10),xy(0,30),xy(500,30)]
+        pp=profiles(raw(points,[((1,2),{}),((3,4),{'maxspeed':'36'})]))
+        coverage=TileCoverage(frozenset({KEY}))
+        args=(pp,coverage,(points[0],),('taxi',),(1.4,),(5.,100.),(100.,100.))
+        token=object()
+        plan=plan_joint_domains(*args,car_expanded_radii=(100.,),target_point=xy(200,30),
+                                traffic_sources=(0,),resume_token=token,max_branches=3)
+        car=next(b for b in plan.branches if b.reference_modes==('car',))
+        self.assertTrue(car.feasible)
+        self.assertEqual(car.reference.domain.strict_hypotheses[0].radius,100.)
+        # Keep the original finite winner and ensure the Car row is
+        # archived even if it happens to be the finite winner itself.
+        from dataclasses import replace
+        record=StaticBranchRecord(car.reference_modes,replace(car.reference,problem=None,result=None),
+                                  True,car.lifted.result.travel_seconds)
+        archive=replace(plan,branches=tuple(record if b is car else b for b in plan.branches))
+        fresh=restore_traffic_window(archive,pp,(('car',),),resume_token=token)
+        replay=next(b for b in fresh.branches if b.reference_modes==('car',))
+        self.assertEqual(replay.reference.domain,car.reference.domain)
+        self.assertEqual(replay.lifted.problem.sources,car.lifted.problem.sources)
+        self.assertEqual(replay.lifted.result,car.lifted.result)

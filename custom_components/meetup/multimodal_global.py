@@ -8,7 +8,9 @@ from dataclasses import dataclass,field,replace
 from math import inf, isfinite
 
 from .cancellation import check_cancelled
-from .multimodal_joint_recovery import iter_joint_recoveries, reference_configurations, reference_lower_bounds
+from .multimodal_joint_recovery import (JointRecoveryBranch, iter_joint_recoveries,
+                                        lift_reference_problem, reference_configurations, reference_lower_bounds)
+from .multimodal_adapters import prepare_local_problem
 from .traffic.multimodal import refine
 
 
@@ -42,6 +44,7 @@ class JointPlan:
     resume_token: object = field(default=None,repr=False,compare=False)
     resume_profiles: object = field(default=None,repr=False,compare=False)
     resume_inputs: object = field(default=None,repr=False,compare=False)
+    replay_static: bool = field(default=False,repr=False,compare=False)
 
     @property
     def native(self):
@@ -190,7 +193,10 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
             upper=min(upper,value)
     return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'],
                      resume_token=resume_token,resume_profiles=profiles if resume_token is not None else None,
-                     resume_inputs=signature if resume_token is not None else None)
+                     resume_inputs=signature if resume_token is not None else None,
+                     replay_static=bool(resume_token is not None and
+                         all(kwargs.get(k) is None for k in ('overlay','allowed_arcs','stop_ranges'))
+                         and (previous is None or previous.replay_static)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,8 +233,80 @@ class _SnapshotVersion:
         return self.generation
 
 
+def restore_traffic_window(plan,profiles,selected_modes,*,resume_token,open_nodes=(),
+                           max_branches=5,cancel=None):
+    """Materialize selected archived rows on their original static graph.
+
+    A caller must own the same immutable generation token as the static
+    planner. Only the unoverlaid baseline can be reconstructed by this
+    function. A successful reference is replayed with its exact recorded
+    conditional domain, not by repeating or widening GPS recovery.
+    Neither the archive nor a prior traffic result is a dynamic witness.
+    Return a temporary plan; do not retain all reconstructed rows in the
+    persistent ledger. Use its selected_modes for the traffic comparison.
+    """
+    if (resume_token is None or plan.resume_token is not resume_token
+            or plan.resume_profiles is not profiles or not plan.replay_static):
+        raise ValueError('Invalid traffic replay generation')
+    points,modes,foot,_,_,_,target,traffic,_,_,_=plan.resume_inputs
+    if not traffic:raise ValueError('Traffic replay requires traffic sources')
+    selected=tuple(selected_modes)
+    if (type(max_branches) is not int or max_branches<1 or not selected
+            or len(selected)>max_branches or len(set(selected))!=len(selected)):
+        raise ValueError('Invalid replay window')
+    eligible={b.reference_modes:b for b in plan.branches if b.feasible}
+    if any(row not in eligible for row in selected):
+        raise ValueError('Unknown or infeasible replay branch')
+    zone_cache={}
+    open_nodes=tuple(open_nodes)
+    if target is not None:
+        from .zone_approach import remember_approach
+        for b in plan.branches:
+            check_cancelled(cancel)
+            p=b.reference.problem
+            if p is None:continue
+            for approach in p.target_approaches:
+                if approach is not None and approach.car is profiles['car'] and approach.walk is profiles['walking'].graph:
+                    remember_approach(zone_cache,approach)
+    restored={}
+    for row in selected:
+        check_cancelled(cancel)
+        b=eligible[row]
+        if not isinstance(b,StaticBranchRecord):
+            if b.lifted is None:raise ValueError('Missing full traffic branch')
+            continue
+        domain=b.reference.domain
+        if domain is None or domain.radii!=b.reference.radii:
+            raise ValueError('Missing archived recovery domain')
+        strict=domain.strict_choices()
+        if set(strict)!={i for i,m in enumerate(row) if m in ('car','taxi')}:
+            raise ValueError('Incomplete archived strict GPS domain')
+        ref_traffic=tuple(i for i in traffic if row[i]!='walking')
+        problem=prepare_local_problem(profiles,points,row,foot,domain.radii[:len(points)],
+            target_point=target,target_radius=domain.radii[-1] if target is not None else None,
+            traffic_sources=ref_traffic,alternative_walk=domain.alternative_walk,
+            strict_starts=strict,zone_cache=zone_cache,cancel=cancel)
+        result=problem.solve(profiles,open_nodes=open_nodes,cancel=cancel)
+        if not result.routes:raise ValueError('Archived reference is no longer feasible')
+        reference=replace(b.reference,problem=problem,result=result)
+        if row==modes:
+            lifted=reference
+        else:
+            p=lift_reference_problem(problem,modes,traffic)
+            r=p.solve(profiles,open_nodes=open_nodes,cancel=cancel)
+            if not r.routes or r.travel_seconds>result.travel_seconds+max(1e-7,1e-12*result.travel_seconds):
+                raise ValueError('Restored reference embedding failed')
+            lifted=replace(reference,problem=p,result=r)
+        if (not isfinite(b.finite_seconds) or
+                abs(lifted.result.travel_seconds-b.finite_seconds)>max(1e-7,1e-12*b.finite_seconds)):
+            raise ValueError('Archived finite travel time changed')
+        restored[row]=JointRecoveryBranch(row,reference,lifted)
+    check_cancelled(cancel)
+    return replace(plan,branches=tuple(restored.get(b.reference_modes,b) for b in plan.branches))
+
+
 def traffic_window(plan,*,cursor=0,protected=(),max_branches=5):
-    """Select a bounded, rotating set of full static branch identities.
+    """Select a bounded, rotating set of feasible static branch identities.
 
     Protected identities (e.g. the previous traffic winner and the best
     traffic-independent witness) consume the same budget as other rows.
@@ -239,7 +317,7 @@ def traffic_window(plan,*,cursor=0,protected=(),max_branches=5):
     """
     if type(cursor) is not int or cursor<0 or type(max_branches) is not int or max_branches<1:
         raise ValueError('Invalid traffic branch window')
-    eligible=tuple(b.reference_modes for b in plan.branches if b.feasible and b.lifted is not None)
+    eligible=tuple(b.reference_modes for b in plan.branches if b.feasible)
     if len(eligible)<=max_branches:return eligible,0
     selected=list(dict.fromkeys(row for row in protected if row in eligible))
     if len(selected)>=max_branches:

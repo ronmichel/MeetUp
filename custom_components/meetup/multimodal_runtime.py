@@ -561,10 +561,11 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         c._fixed_progress['gps_snap_frontier_keys']=frontier
         data['gps_snap_frontier_keys']=frontier
         data['gps_snap_network_pending']=True
-    # Do not keep full scenario/solver states in HA data; only a bounded
-    # model context owned by this coordinator and exact graph identity.
-    # The native-only estimator cannot yet cover this joint domain.
-    c._layered_uncertainty_context=None
+    # The joint static estimator reruns all reference configurations on
+    # this exact graph generation. Traffic needs a separate common
+    # pinned-snapshot scenario evaluator; do not reuse winner-only costs.
+    if verified and not inp.traffic and not pending and not data['gps_snap_network_pending']:
+        c._layered_uncertainty_context=(profiles,inp,coverage.keys,index.nodes,selected.point,selected.travel_seconds)
     perf=getattr(c,'_search_perf',None)
     if perf is not None:perf['mixed_solver_seconds']+=time.monotonic()-start
     c.detail('TAXI INCUMBENT access_s=%s drive_s=%s egress_s=%s total_s=%s',data['car_start_walk_seconds'],data['car_drive_seconds'],data['car_target_walk_seconds'],data['travel_seconds'])
@@ -573,36 +574,43 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
 
 
 async def estimate_layered(c,points,result,accuracy):
-    from .multimodal_uncertainty import estimate
+    from .multimodal_joint_uncertainty import estimate_joint,METHOD
     ctx=getattr(c,'_layered_uncertainty_context',None)
     base=empty_estimate(accuracy,fixed=0 in c.routing_speeds(points))
-    base['uncertainty_method']='gps_layered_static_scenarios'
+    base.update(uncertainty_method=METHOD,uncertainty_scope='loaded_joint_finite_sampled_model')
+    if c.active_traffic():
+        # Traffic branch models are not interchangeable. AP13.5b will
+        # evaluate the common pinned snapshot instead of the winner.
+        base.update(uncertainty_method='not_evaluated',uncertainty_scope='unavailable',
+                    uncertainty_status='incomplete_scenarios')
+        return base
     if ctx is None or c._profiles_cache is None or ctx[0] is not c._profiles_cache[1]:
         base['uncertainty_status']='incomplete_scenarios';return base
-    profiles,inp,overlay,allowed,stops,selected,seconds,verified=ctx
-    if (inp.points!=tuple(map(tuple,points)) or selected!=(result['latitude'],result['longitude'])
-            or seconds!=result['travel_seconds'] or (inp.traffic and not verified)):
+    profiles,inp,keys,open_nodes,selected,seconds=ctx
+    if (c._profiles_cache[0] is not c.graph or keys!=c.coverage().keys
+            or inp.points!=tuple(map(tuple,points)) or inp.accuracy!=tuple(accuracy)
+            or selected!=(result['latitude'],result['longitude'])
+            or seconds!=result['travel_seconds'] or inp.traffic or len(inp.order)!=len(points)
+            or not result.get('multimodal_route_verified') or result.get('gps_snap_network_pending')
+            or c.map_conflicting()):
         base['uncertainty_status']='incomplete_scenarios';return base
-    if len(inp.order)!=len(points):
-        # A coincident mobile start was omitted from the zero-length nominal
-        # route. Perturbing it needs a separate scenario dimension.
-        base['uncertainty_status']='incomplete_scenarios';return base
-    key=('layered',inp,tuple(accuracy),selected,seconds,overlay,allowed,stops)
+    key=('joint_layered_static',inp,tuple(accuracy),selected,seconds,c.coverage().keys)
     if c.uncertainty_key is not None and c.uncertainty_key[0] is c.graph and c.uncertainty_key[1]==key:
         return c.uncertainty_result
     if getattr(c,'_recheck_cache_only',False):
         base['uncertainty_status']='deferred_gps_change';return base
     started=time.monotonic()
     try:
-        data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(estimate,profiles,c.coverage(),inp.mobile_values(inp.points),
-            inp.mobile_values(inp.modes),inp.mobile_values(inp.foot),inp.ordered(accuracy),selected,seconds,
-            inp.ordered(inp.normal),inp.ordered(inp.expanded),target_point=inp.target,
-            traffic_sources=inp.traffic,overlay=overlay,allowed_arcs=allowed,stop_ranges=stops,
-            clean=not c.map_conflicting(),cancel=c.search_cancel_probe()))
+        data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(estimate_joint,
+            profiles,c.coverage(),inp.mobile_values(inp.points),inp.mobile_values(inp.modes),
+            inp.mobile_values(inp.foot),inp.ordered(accuracy),selected,seconds,
+            inp.ordered(inp.normal),inp.ordered(inp.expanded),
+            car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
+            clean=True,open_nodes=open_nodes,cancel=c.search_cancel_probe()))
     except SearchSuperseded:raise
     except Exception:
         import logging
-        logging.getLogger(__name__).exception('Layered GPS sensitivity failed')
+        logging.getLogger(__name__).exception('Joint layered GPS sensitivity failed')
         data=base;data['uncertainty_status']='error'
     data['input_gps_accuracy_m']=list(accuracy)
     c._uncertainty_elapsed=time.monotonic()-started

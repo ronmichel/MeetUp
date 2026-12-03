@@ -818,6 +818,35 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
             self.assertTrue(c.tile_progress['search_pending'])
 
+    async def test_static_joint_uncertainty_is_wired_to_verified_graph(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q=xy(-100),xy(100)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+            c.gps_accuracy=[0.,0.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
+            result,_=await c.run_solver([p,q])
+            self.assertIsNotNone(c._layered_uncertainty_context)
+            estimate=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(estimate['uncertainty_method'],'gps_joint_static_scenarios')
+            self.assertEqual(estimate['uncertainty_status'],'estimated')
+            self.assertEqual(estimate['time_uncertainty_seconds'],0)
+            self.assertEqual(estimate['uncertainty_reference_configurations'],3)
+            self.assertEqual(estimate['uncertainty_unique_scenarios'],1)
+            self.assertIs(await c.uncertainty([p,q],result,accuracy=[0.,0.]),estimate)
+            # Superseded route cannot inherit a cached sensitivity.
+            bad=dict(result,travel_seconds=result['travel_seconds']+1.)
+            self.assertEqual((await c.uncertainty([p,q],bad,accuracy=[0.,0.]))['uncertainty_status'],
+                             'incomplete_scenarios')
+
     async def test_layered_routing_is_independent_of_tile_provider_and_index(self):
         import tempfile
         from types import SimpleNamespace

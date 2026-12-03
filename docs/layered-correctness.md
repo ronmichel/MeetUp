@@ -639,3 +639,54 @@ benchmarks. The real Coordinator regression preloads neighboring
 cached cells and checks one exploratory addition per refresh,
 continuation on the next refresh and no false exhaustion/certification.
 Full repository CI remains required.
+
+### AP13.5a: static joint GPS sensitivity
+
+Re-enable the production layered uncertainty context only for verified
+static routes without pending snap/network recovery. For every unique
+GPS sample (including the center), evaluate all reference configurations
+using the same staged Car/Walking/Taxi recovery and full Car comparison
+radius. Do not fix the nominal winner or optimize GPS roots by route
+time. Recompute candidate clearances for perturbed coordinates and
+reject unresolved open components. The entire expanded snap envelope
+must fit the loaded coverage at every sampled point. For moving
+meetings, minimize the cost at the selected exact network identity
+across ALL feasible branches as well as the independently reoptimized
+meeting cost. Ambiguous coincident terminal identities are not
+certified. Fixed targets retain their real recovery domains.
+
+The center must reproduce both the selected and optimized times
+within numeric roundoff. In particular do not translate a native-only
+or finite-center deviation onto an improved continuous incumbent.
+A mismatch, missing branch, uncovered position or unresolved recovery
+leaves uncertainty unavailable. This is a deterministic sampled
+estimate on a frozen finite joint model, not an exhaustive continuous
+confidence interval. Count original scenarios, deduplicate actual
+solves, use the existing graph-work budget and 0.5 s cooperative
+deadline; partial scenario ranges are never published. The context
+is graph-identity scoped and cached by inputs, coverage and result.
+No extra map requests, traffic requests or provider/index dependence.
+Traffic sensitivity remains unavailable until a common pinned-snapshot
+scenario evaluator can compare every branch without winner-only
+overlay assumptions. This is AP13.5b, not silently approximated here.
+
+The runtime context also pins tile-key coverage, profile/graph
+identity and the nominal effective accuracy tuple. A different
+accuracy can change the physical Taxi recovery radius and cannot
+reuse an old route's sampling context. The exact zero-accuracy
+case ignores sub-microsecond numerical center differences rather
+than rounding them up to a spurious one-second uncertainty.
+
+Validation of the exact joint estimator (Git blob
+3623baede78faaf88172c715b1bad774a8de06e8): 2,500 randomized independent
+range-oracle comparisons, including 1,255 fixed and 1,245 moving
+scenarios, 11,134 distinct synthetic GPS tuples and 80,484 branch
+results. The winning reference changed in 2,353 cases. All 200
+targeted missing-data, center-mismatch, frontier, work/deadline and
+cancellation checks passed. The Python syntax check also passed.
+The local harness uses synthetic branch costs and mocked graph,
+projection and coverage interfaces; these tests do not establish
+physical OSM routing correctness or regional runtime performance.
+New real-profile fixed/moving and Coordinator regressions require
+repository CI. Traffic explicitly reports not_evaluated until
+AP13.5b; it must not claim static sensitivity on a traffic route.

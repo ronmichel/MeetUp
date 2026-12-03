@@ -12,7 +12,7 @@ from .search import SAFETY_M
 from .uncertainty import empty_estimate,scenarios,scenario_count,SCENARIO_WORK_BUDGET
 
 
-def exact_targets(profiles,modes,point):
+def exact_targets(profiles,modes,point,*,require_unique=False):
     """Common real terminal identity, including legal taxi-only car stops."""
     rows=[]
     for mode in modes:
@@ -37,7 +37,7 @@ def exact_targets(profiles,modes,point):
                 by_key.setdefault(key,[]).append(Attachment(j,f,0.,layer))
         rows.append(by_key)
     common=set.intersection(*(set(row) for row in rows)) if rows else set()
-    if not common:return tuple(() for _ in rows)
+    if not common or (require_unique and len(common)!=1):return tuple(() for _ in rows)
     # A single common OSM identity AND geometry across all participants.
     # No free connection between unrelated coincident paths.
     key=min(common)

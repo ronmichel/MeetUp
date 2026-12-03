@@ -795,3 +795,15 @@ configuration count times loaded profile edge count <= 200,000. This
 conservative proxy is not a byte limit. Traffic and large-graph retention
 are intentionally unchanged pending separate work. No PBF-dependent
 routing eligibility or search ordering is introduced.
+
+### AP14b2b: full refresh continuation regressions
+
+Exercise the real coordinator calculation, disk-backed physical OSM
+fixture and layered solver with three mobile Taxi sources. Force a
+conservative loaded floor (the global geometric floor) to isolate the
+scheduler from coincidentally tight fixture bounds. Verify bounded
+progress through unchanged-input refreshes after geographic exhaustion
+and during HTTP cooldown, preservation of the best upper witness,
+complete ledger accounting, and invalidation on GPS accuracy or movement.
+The area-exhausted case must not fetch tiles. These are offline tests,
+not a live Home Assistant latency or traffic validation.

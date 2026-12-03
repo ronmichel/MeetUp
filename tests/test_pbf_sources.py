@@ -1,4 +1,4 @@
-"""v0.3.9: binary fixtures, cache migration, geographic safety and HTTP fallback."""
+"""v0.3.9: binary fixtures, cache isolation, geographic safety and HTTP fallback."""
 import gzip
 import json
 import struct
@@ -133,17 +133,24 @@ class LocalPbfTests(unittest.TestCase):
         with self.assertRaises(ValueError):list(pbf_binary.fields(b'\x0a\x05a'))
 
 
-class MigrationTests(unittest.TestCase):
-    def test_migrate_newest_source_and_no_resurrection(self):
+class CleanCacheTests(unittest.TestCase):
+    def test_old_endpoint_namespace_is_never_imported_or_resurrected(self):
         with tempfile.TemporaryDirectory() as td:
             base=Path(td)
-            for host,stamp,when in [('a','2026-11-24T16:00:00Z',10),('b','2026-11-23T16:00:00Z',20)]:
-                folder=base/f'{CACHE_SCHEMA}-{sha256(host.encode()).hexdigest()[:24]}';folder.mkdir()
-                with gzip.open(folder/f'{KEY[0]}_{KEY[1]}.json.gz','wt') as f:json.dump(record(KEY,stamp=stamp,when=when),f)
-            d=TileDisk(base,'new');self.assertEqual(d.read(KEY)['timestamp'],10)
-            self.assertEqual(d.stats()['tile_cache_total'],1)
-            self.assertEqual(TileDisk(base,'another').read(KEY),d.read(KEY))
-            d.clear();self.assertIsNone(TileDisk(base,'new').read(KEY))
+            folder=base/f'{CACHE_SCHEMA}-{sha256(b"old").hexdigest()[:24]}'
+            folder.mkdir()
+            with gzip.open(folder/f'{KEY[0]}_{KEY[1]}.json.gz','wt') as f:
+                json.dump(record(KEY,stamp='2026-11-24T16:00:00Z',when=10),f)
+            d=TileDisk(base,'new')
+            self.assertIsNone(d.read(KEY))
+            self.assertEqual(d.stats()['tile_cache_total'],0)
+            d.write(KEY,record(KEY,stamp='2026-11-23T16:00:00Z',when=20))
+            self.assertEqual(TileDisk(base,'another').read(KEY)['timestamp'],20)
+            d.clear()
+            self.assertIsNone(TileDisk(base,'new').read(KEY))
+            self.assertFalse(hasattr(d,'migrate'))
+            # No implicit import or deletion of other namespaces.
+            self.assertTrue(folder.exists())
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):

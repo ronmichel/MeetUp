@@ -126,9 +126,6 @@ async def async_remove_entry(hass, entry):
     from homeassistant.helpers.storage import Store
     _LOGGER.debug('REMOVE deleting map and budget: entry=%s', entry.entry_id)
     await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.{CACHE_SCHEMA}').async_remove()
-    # Removal only: discard obsolete active indices without reading them.
-    for suffix in ('', '.xyz13'):
-        await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}{suffix}').async_remove()
     await Store(hass, 1, f'{DOMAIN}.{entry.entry_id}.budget').async_remove()
     last=not any(other.entry_id!=entry.entry_id for other in hass.config_entries.async_entries(DOMAIN))
     shared=hass.data.get('meetup_osm_disks',{})

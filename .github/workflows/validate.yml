@@ -193,6 +193,11 @@ jobs:
           PY
           done
 
+      - name: Compare normal-domain factoring with independent enumeration
+        run: |
+          python scripts/benchmark_normal_factoring.py --side 13
+          python scripts/benchmark_normal_factoring.py --side 65 --first-batch
+
   legacy-mode-contract:
     name: Compare ordinary Walking and Car to v0.5.6
     if: github.event_name == 'pull_request'

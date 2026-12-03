@@ -207,3 +207,11 @@ floor pruning. Keep the continuation/rotation regression explicitly on
 the fallback and exercise the default unpatched path with real coordinator
 refreshes and a frozen closure/congestion snapshot. The planner default
 remains exhaustive for independent comparisons and the retention benchmark.
+
+S6c adds an independent benchmark of the proof-gated planner. The 13×13
+physical OSM grid exhausts all 81 old configurations and requires equal
+finite ETA with only three retained factored branches. The 65×65 grid
+compares the old first five branches with the new first refresh, reporting
+optional proof-budget fallback honestly. No noisy wall-clock threshold is
+used as a correctness gate. Timings exclude graph construction and do not
+represent a full HA refresh or live API latency.

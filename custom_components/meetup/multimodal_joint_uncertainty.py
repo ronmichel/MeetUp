@@ -288,13 +288,13 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             # solve of a normal subset cannot improve the native result.
             # Apply this only to real static problems, not injected or
             # changing traffic models. Fall back if native has no witness.
-            native=None
+            native=None;native_has_witness=False
             if _iter is None and not traffic_sources:
                 from .multimodal_joint_recovery import _contains_lifted_domain
                 native=next((b for b in feasible if b.reference_modes==modes),None)
                 if native is not None:feasible=(native,)+tuple(b for b in feasible if b is not native)
             for b in feasible:
-                if (native is not None and b is not native and at
+                if (native_has_witness and b is not native
                         and _contains_lifted_domain(native.lifted.problem,b.lifted.problem)):
                     continue
                 budget_cancel()
@@ -305,7 +305,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 else:
                     charge()
                     route=local.solve(profiles,cancel=budget_cancel)
-                if route.routes and isfinite(route.travel_seconds):at.append(route.travel_seconds)
+                if route.routes and isfinite(route.travel_seconds):
+                    at.append(route.travel_seconds)
+                    if b is native:native_has_witness=True
             if not at:return None
             return min(at),best.travel_seconds,best.point,winner.reference.stage>1
         center=seen.get(all_points)

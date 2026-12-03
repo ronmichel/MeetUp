@@ -134,6 +134,17 @@ class LocalPbfTests(unittest.TestCase):
 
 
 class CleanCacheTests(unittest.TestCase):
+    def test_retired_schema_is_never_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td);old=base/'xyz13-safety1';old.mkdir()
+            with gzip.open(old/f'{KEY[0]}_{KEY[1]}.json.gz','wt') as f:
+                json.dump(record(KEY),f)
+            d=TileDisk(base,'new')
+            self.assertEqual(d.root.name,'xyz13-v2')
+            self.assertIsNone(d.read(KEY))
+            self.assertEqual(d.stats()['tile_cache_total'],0)
+            self.assertTrue(old.exists())
+
     def test_old_endpoint_namespace_is_never_imported_or_resurrected(self):
         with tempfile.TemporaryDirectory() as td:
             base=Path(td)

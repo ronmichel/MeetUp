@@ -35,7 +35,7 @@ from .uncertainty import accuracy_value, estimate, empty_estimate, scenario_coun
 from .routing import validate_points, bbox_area, distance, from_osm, solve, solve_zone, SnapError, preserve_way_prefix
 from .snap_recovery import recover_local_snap, walking_start_recovery, car_stop_reachability
 from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
-from .prepared import PreparedDisk
+from .prepared import PreparedDisk, PREPARED_NAMESPACE
 from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk, record_fingerprint
 from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed, joint_frontier_plan, JOINT_EXPLORATORY
@@ -183,7 +183,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._tile_owner=entry.entry_id
         self.tile_disk=shared_tile_disk(hass,self.settings)
         self.tile_disk.protect(self._tile_owner,())
-        self.prepared_disk=PreparedDisk(self._entry_tile_base/'prepared-v1')
+        self.prepared_disk=PreparedDisk(self._entry_tile_base/PREPARED_NAMESPACE)
         self._prepared_task=None
         self._prepared_last={}
         self.pbf_provider=None

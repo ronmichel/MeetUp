@@ -453,6 +453,20 @@ def retain_traffic_sample(old,key,current,candidates):
     return replace(current,chosen=replace(row,problem=problem,result=result))
 
 
+def geographic_work_satisfied(*,sealed,pending,recovery_pending,verified,assumed_position,lower,upper,tolerance):
+    """Stop optional map work, not certify stable global GPS recovery.
+
+    The provider-neutral physical floor covers all unknown routes.
+    The upper is a current verified physical witness. A sufficiently
+    small gap cannot justify additional search for a faster route,
+    but this does not prove invariance of a conditional snapping policy.
+    """
+    return bool(sealed and not pending and not recovery_pending and verified
+        and not assumed_position and lower is not None and upper is not None
+        and isfinite(lower) and isfinite(upper) and 0<=lower<=upper
+        and upper-lower<=tolerance+1e-8)
+
+
 async def run_layered(c,profiles,index,coverage,points,candidates):
     start=time.monotonic();cancel=c.search_cancel_probe();check_cancelled(cancel)
     inp=inputs(c,points)
@@ -783,6 +797,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     optimal_point=selected.point
     optimal_distance=data['distance_m']
     held=False
+    search_satisfied=geographic_work_satisfied(sealed=sealed,pending=pending,
+        recovery_pending=recovery_pending,verified=verified,
+        assumed_position=data['multimodal_position_assumption_uncertain'],
+        lower=lower,upper=selected.travel_seconds,tolerance=tolerance)
     progress()
     # A conditional minimum across GPS hypotheses is not the measured
     # physical access time. Also expose a verified charged-access upper
@@ -801,6 +819,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     if data['multimodal_position_assumption_uncertain'] else 'physical_access_model'),
                 multimodal_physical_access_upper_seconds=physical_upper)
     data.update(multimodal_joint_domain=True,multimodal_proof_scope='joint_recovery_continuous_geometric',
+                multimodal_search_satisfied=search_satisfied,
                 multimodal_reference_modes=inp.expand(branch.reference_modes,'stationary'),
                 multimodal_recovery_branches=len(plan.configurations),
                 multimodal_recovery_evaluated=len(plan.branches),

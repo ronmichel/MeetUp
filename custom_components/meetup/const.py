@@ -20,7 +20,7 @@ PROOF_FIELDS=(
     'multimodal_route_verified','multimodal_upper_scope',
     'multimodal_physical_access_upper_seconds','multimodal_eta_scope',
     'multimodal_position_hypothesis','multimodal_assumed_gps_correction_m',
-    'multimodal_position_assumption_uncertain',
+    'multimodal_position_assumption_uncertain','multimodal_search_satisfied',
     'multimodal_global_witness_stable','multimodal_global_lower_seconds','multimodal_global_upper_seconds',
     'multimodal_global_gap_seconds','multimodal_global_within_tolerance',
     'multimodal_global_proof_reason',

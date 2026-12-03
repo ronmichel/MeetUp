@@ -318,6 +318,7 @@ def publication_data(data):
                 elif key.endswith(('_within_tolerance','_recovery_stable','_witness_stable','_route_verified')):out[key]=False
             out['upper_bound_seconds']=None;out['optimality_gap_seconds']=None
             out['within_tolerance']=False;out['boundary_checked']=False
+            out['multimodal_search_satisfied']=False
             for key in ('traffic_incumbent_seconds','traffic_model_gap_seconds','traffic_local_gap_seconds'):
                 if key in out:out[key]=None
             for key in ('traffic_verified','traffic_model_local_within_tolerance','traffic_path_model_complete'):

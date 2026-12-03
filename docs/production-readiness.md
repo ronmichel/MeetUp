@@ -79,3 +79,16 @@ rather than the legacy refresh_limit shortcut. This is safe
 network-work elimination, not exhaustive continuous branch-and-bound;
 a stronger bound-driven candidate search remains necessary where
 the physical floor is loose.
+
+## K5: scoped geographic termination
+
+A verified current physical witness and the provider-neutral global
+physical floor can justify ending optional map expansion if their gap
+is within tolerance, the attachment scope is covered, no recovery work
+or frontier is pending and no displaced Taxi vehicle root is assumed.
+Use a separate search-satisfied flag; do not turn global GPS stability
+or the global proof certificate on. Maintenance, evidence expiry and
+input invalidation still reopen work. Publication clears the flag
+when the witness becomes invalid. This supplies a safe sufficient
+stop condition, not a proof of completeness for arbitrary unknown
+OSM topology and all conditional recovery policies.

@@ -163,6 +163,17 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertEqual(select_traffic_window(plan,modes,safe,new,cursor,a,False),(new,cursor))
 
 
+    def test_scoped_geographic_stop_requires_current_physical_witness(self):
+        from tile_test.multimodal_runtime import geographic_work_satisfied
+        kw=dict(sealed=True,pending=False,recovery_pending=False,verified=True,
+                assumed_position=False,lower=10.,upper=12.,tolerance=2.)
+        self.assertTrue(geographic_work_satisfied(**kw))
+        for change in (dict(sealed=False),dict(pending=True),dict(recovery_pending=True),
+                       dict(verified=False),dict(assumed_position=True),dict(upper=None),
+                       dict(lower=13.),dict(lower=9.)):
+            self.assertFalse(geographic_work_satisfied(**dict(kw,**change)))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time

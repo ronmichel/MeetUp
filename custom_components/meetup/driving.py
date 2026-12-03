@@ -74,22 +74,18 @@ def speed_kmh(tags, direction):
 
 
 def traffic_speed_cap_kmh(tags,direction):
-    """Separate modeled speed ceiling from the static reference speed.
+    """Bound traffic speeds by the OSM reference model.
 
-    Explicit numeric/directional limits and recognized symbolic limits
-    already determine the reference speed. For absent limits, a road
-    class's assumed free-flow speed is NOT a legal maximum. Permit
-    absolute observations up to the physical model cap. Do not invent
-    a higher limit for an unresolved explicit/conditional limit or a
-    living street. The model cap is not a statement of local traffic law.
+    Missing maxspeed does not license a 160 km/h optimistic shortcut.
+    The reference is a modeled ceiling, not a claim about traffic law.
+    Preserve the explicit unrestricted-motorway exception only.
     """
     base=speed_kmh(tags,direction)
     value=tags.get('maxspeed:'+direction,tags.get('maxspeed','')).strip().lower()
     if any(k.startswith('maxspeed') and k.endswith(':conditional') for k in tags):
         return base
-    if tags['highway']=='living_street':return base
     if value=='none' and tags['highway']=='motorway':return CAR_CAP_KMH
-    return base if value else CAR_CAP_KMH
+    return base
 
 
 def directions(tags):

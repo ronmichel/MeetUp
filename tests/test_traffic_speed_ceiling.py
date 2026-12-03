@@ -1,4 +1,4 @@
-"""Static reference speeds are not automatically legal maxima."""
+"""Traffic model ceilings must not invent high-speed residential shortcuts."""
 import unittest
 from test_car_profile import raw,profiles
 from test_local_snap_recovery import xy
@@ -9,7 +9,9 @@ from tile_test.multimodal_split import SplitTopology
 class TrafficSpeedCeilingTests(unittest.TestCase):
     def test_explicit_and_unresolved_limits(self):
         for tags,direction,base,cap in (
-            ({'highway':'residential'},'forward',30.,CAR_CAP_KMH),
+            ({'highway':'residential'},'forward',30.,30.),
+            ({'highway':'service'},'forward',speed_kmh({'highway':'service'},'forward'),speed_kmh({'highway':'service'},'forward')),
+            ({'highway':'motorway'},'forward',120.,120.),
             ({'highway':'residential','maxspeed':'50'},'forward',50.,50.),
             ({'highway':'residential','maxspeed':'50','maxspeed:backward':'20'},'backward',20.,20.),
             ({'highway':'primary','maxspeed':'30 mph'},'forward',48.28032,48.28032),
@@ -25,13 +27,13 @@ class TrafficSpeedCeilingTests(unittest.TestCase):
         pp=profiles(raw([xy(0),xy(100),xy(200)],[((1,2),{}),
                     ((2,3),{'maxspeed:forward':'40','maxspeed:backward':'20'})]))
         car=pp['car']
-        self.assertEqual(set(car.speedup_floor_times),{(0,True),(0,False)})
+        self.assertFalse(car.speedup_floor_times)
         self.assertEqual(car.arc_by_key[1,True].traffic_cap_kmh,40.)
         self.assertEqual(car.arc_by_key[1,False].traffic_cap_kmh,20.)
         view=SplitTopology(pp,{(1,2):(.25,.75)}).profiles['car']
         children=[a for a in view.arcs if a.way==car.arc_by_key[0,True].way]
         self.assertTrue(children)
-        self.assertTrue(all(a.traffic_cap_kmh==CAR_CAP_KMH for a in children))
+        self.assertTrue(all(a.traffic_cap_kmh==30. for a in children))
         self.assertAlmostEqual(sum(a.traffic_floor_s for a in children if a.forward),
                                car.arc_by_key[0,True].traffic_floor_s)
 
@@ -45,9 +47,8 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         a,b,c=xy(0),xy(120),xy(240)
         pp=profiles(raw([a,b,c],[((1,2),{}),((2,3),{'maxspeed:forward':'40','maxspeed:backward':'20'})]))
         car=pp['car'];m=Matcher(car)
-        # 60 km/h over half of the first edge, 20 km/h over the
-        # other half: total equals the 30 km/h OSM reference, yet
-        # the first half must be routed at twice the reference speed.
+        # 60 km/h observations on residential roads are capped by the
+        # modeled 30 km/h reference; the slower half remains measured.
         h=interpolate(a,b,.5)
         features=(Feature((a,h),'residential',1.,60.,False,True),
                   Feature((h,b),'residential',1.,20.,False,True),
@@ -57,8 +58,8 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         obs,pieces,_,_=m.observations(tiles,{})
         costs,rates=m.cost_overlay(obs,pieces)
         base=car.base_times
-        self.assertAlmostEqual(costs[0,True],base[0,True],places=5)
-        self.assertAlmostEqual(rates[0,True][0][2],base[0,True]/2,places=5)
+        self.assertAlmostEqual(costs[0,True],base[0,True]*1.25,places=5)
+        self.assertAlmostEqual(rates[0,True][0][2],base[0,True],places=5)
         self.assertAlmostEqual(rates[0,True][-1][2],base[0,True]*1.5,places=5)
         self.assertAlmostEqual(obs[1,True].estimate,base[1,True],places=5)
         self.assertAlmostEqual(obs[1,False].estimate,base[1,False],places=5)
@@ -68,7 +69,7 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((0,True),allowed)
         self.assertEqual(lo.pieces[0,True],hi.pieces[0,True])
 
-    async def test_real_car_and_taxi_faster_than_static_reference(self):
+    async def test_real_car_and_taxi_do_not_speed_up_untagged_residential(self):
         import time
         from test_traffic import Matcher,Feature,Tile,FakeClient,Run,route,CAP,solve_profiles
         from tile_test.multimodal_adapters import prepare_local_problem
@@ -83,27 +84,31 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         p=prepare_local_problem(pp,(a,),('taxi',),(1.4,),(5.,),
                                 traffic_sources=(0,),target_point=b,target_radius=5.)
         settings={'traffic_strategy':'vector','optimization_tolerance':0.}
-        # Cold missing evidence: ETA remains the OSM time, lower can
-        # already guide acquisition to a potentially faster road.
+        # Cold missing evidence: both nominal and optimistic models
+        # use the same static reference, without spurious fast roads.
         client=FakeClient({})
         missing=await refine(client,settings,Run.start(),m,self.execute,p,pp,cache_only=True)
         self.assertAlmostEqual(missing.nominal.travel_seconds,base,places=5)
-        self.assertAlmostEqual(missing.optimistic.travel_seconds,base*30./CAR_CAP_KMH,places=5)
-        # Walking remains a real traffic-independent upper even when
-        # no driving observations exist. It must not hide the faster ETA.
-        self.assertTrue(missing.upper.routes)
-        self.assertAlmostEqual(missing.upper.travel_seconds,car.graph.edges[0].length/1.4,places=5)
-        self.assertGreater(missing.upper.travel_seconds,missing.nominal.travel_seconds)
+        self.assertAlmostEqual(missing.optimistic.travel_seconds,base,places=5)
+        # Missing driving observations are not a verified fast upper.
+        self.assertFalse(missing.upper.routes)
         features=(Feature((a,b),'residential',1.,60.,False,True),
                   Feature((b,a),'residential',1.,60.,False,True))
         client.cache={('vector',t):Tile(features,time.monotonic()+120.) for t in m.edge_tiles(0)}
         r,_,meta,_=await route(client,settings,Run.start(),m,self.execute,args,initial,bb,{0},cache_only=True)
         tr=await refine(client,settings,Run.start(),m,self.execute,p,pp,cache_only=True)
         self.assertTrue(tr.upper.routes)
-        self.assertAlmostEqual(r['travel_seconds'],base/2,places=5)
-        self.assertAlmostEqual(meta['traffic_incumbent_seconds'],base/2,places=5)
-        self.assertAlmostEqual(meta['traffic_local_lower_seconds'],base/2,places=5)
+        self.assertAlmostEqual(r['travel_seconds'],base,places=5)
+        self.assertAlmostEqual(meta['traffic_incumbent_seconds'],base,places=5)
+        self.assertAlmostEqual(meta['traffic_local_lower_seconds'],base,places=5)
         self.assertAlmostEqual(tr.upper.travel_seconds,r['travel_seconds'],places=5)
         self.assertAlmostEqual(tr.optimistic.travel_seconds,tr.upper.travel_seconds,places=5)
         self.assertLessEqual(tr.upper.travel_seconds,initial['travel_seconds'])
         self.assertEqual(client.calls,[])
+
+    def test_only_explicit_unrestricted_motorway_has_speedup_floor(self):
+        a,b,c=xy(0),xy(120),xy(240)
+        pp=profiles(raw([a,b,c],[((1,2),{'highway':'motorway','maxspeed':'none'}),((2,3),{})]))
+        car=pp['car']
+        self.assertEqual(set(car.speedup_floor_times),{(0,True)})
+        self.assertAlmostEqual(car.speedup_floor_times[0,True],car.graph.edges[0].length*3.6/CAR_CAP_KMH)

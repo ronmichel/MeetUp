@@ -605,3 +605,20 @@ whole moving sample does not fit, report time_limit rather than publishing
 a partial GPS range or repeatedly attempting an unchanged sample. Compare
 both selected-point and reoptimized sensitivity against the original
 full-graph-accounted estimator on a real single-road meeting fixture.
+
+## S10g2: completed joint-solve replay within unfinished moving GPS samples
+
+Keep at most 24 complete joint finite-model solves and 32768 retained
+attachment/route-step items for the next unfinished regional static
+moving sample. Include the entire source tuple, exact target attachments,
+target point and geometry policy in the key. Replay reference and lifted
+solves, optional original-node proof solves and exact selected-point
+solves under the same cooperative cancellation. Boundary labels are not
+needed for sensitivity and are not requested or stored by this replay
+path. No partial Dijkstra states or per-participant moving optima are
+retained. Recovery and frontier checks are repeated normally. Allow up
+to four consecutive slices with new retained joint results but no full
+sample; stop immediately if no new result survives the cache. Only
+complete samples count represented references (prevent double counting
+when the terminal solve times out). All existing nominal reproduction
+and complete range requirements remain unchanged.

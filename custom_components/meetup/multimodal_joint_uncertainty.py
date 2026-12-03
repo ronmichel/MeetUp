@@ -48,6 +48,10 @@ class ScenarioCheckpoint:
     fixed_source_hits: int = 0
     fixed_source_stalled_slices: int = 0
     fixed_potential_hits: int = 0
+    moving_sample: tuple | None = None
+    moving_rows: tuple = ()
+    moving_hits: int = 0
+    moving_stalled_slices: int = 0
 
 
 def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,normal,expanded,car_expanded,target):
@@ -228,7 +232,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if center_reused:base['uncertainty_center_reused']=True
         seen=dict(checkpoint.seen)
         if (tuple(seen)!=unique[:len(seen)] or (not seen and not
-                (regional and fixed and len(points)>1 and checkpoint.fixed_source_rows and checkpoint.fixed_source_stalled_slices))):
+                (regional and ((fixed and len(points)>1 and checkpoint.fixed_source_rows and checkpoint.fixed_source_stalled_slices)
+                 or (not fixed and checkpoint.moving_rows and checkpoint.moving_stalled_slices))))):
             raise ValueError('Invalid completed scenario ledger')
         base.update(uncertainty_reference_solves=solves,uncertainty_reference_subsumed=subsumed,
                     uncertainty_work_units=work)
@@ -245,6 +250,24 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         initial_cache_keys=set(fixed_cache.rows)
         base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
         base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
+    moving_cache=None
+    moving_initial_keys=set()
+    moving_initial_sample=None
+    moving_stalled=checkpoint.moving_stalled_slices if checkpoint is not None else 0
+    if regional and not fixed:
+        from .multimodal_scenario_cache import ScenarioSolveCache
+        if checkpoint is not None and checkpoint.moving_rows and (len(seen)>=len(unique) or checkpoint.moving_sample!=unique[len(seen)]):
+            raise ValueError('Moving sample checkpoint changed')
+        moving_cache=ScenarioSolveCache(profiles,checkpoint.moving_sample if checkpoint is not None else None,
+                                        checkpoint.moving_rows if checkpoint is not None else (),
+                                        checkpoint.moving_hits if checkpoint is not None else 0)
+        moving_initial_keys=set(moving_cache.rows)
+        moving_initial_sample=moving_cache.sample
+        base['uncertainty_moving_cache_hits']=moving_cache.hits
+    def solve_complete(problem,*,cancel):
+        result=moving_cache.solve(problem,charge=charge,charge_result=charge_result,cancel=cancel)
+        base['uncertainty_moving_cache_hits']=moving_cache.hits
+        return result
     try:
         # Check each distinct coordinate once, including the nominal
         # center even when all requested ring points happen to be valid.
@@ -261,6 +284,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         def sample(q):
             nonlocal subsumed,native_center,center_reused
             budget_cancel()
+            if moving_cache is not None:moving_cache.begin(q)
             target=q[-1] if fixed else None
             mobile=q[:-1] if fixed else q
             # Recompute frontier clearances for perturbed coordinates.
@@ -286,14 +310,14 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                         factor_normal=True,_disable_floor_pruning=True,
                         _geometry_cache=geometry,_charge_solve=charge,
                         _charge_result=charge_result if regional else None,
-                        _fixed_source_cache=fixed_cache)
+                        _fixed_source_cache=fixed_cache,
+                        _solve_complete=solve_complete if moving_cache is not None else None)
                 if fixed_cache is not None:
                     base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
                     base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
                 branches=plan.branches;represented=set(plan.normal_subsumed)
                 if plan.deferred or set(plan.pruned)!=represented:return None
-                subsumed+=len(represented)
-                base['uncertainty_reference_subsumed']=subsumed
+                # Count represented rows only when the whole sample finishes.
             evaluated={b.reference_modes for b in branches}
             if (len(evaluated)!=len(branches) or evaluated&represented
                     or evaluated|represented!=set(configurations)
@@ -324,7 +348,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 winner=min(feasible,key=lambda b:b.lifted.result.travel_seconds)
                 best=winner.lifted.result
             if not isfinite(best.travel_seconds):return None
-            if fixed:return best.travel_seconds,best.travel_seconds,best.point,winner.reference.stage>1
+            if fixed:
+                subsumed+=len(represented)
+                base['uncertainty_reference_subsumed']=subsumed
+                return best.travel_seconds,best.travel_seconds,best.point,winner.reference.stage>1
             at=[]
             # Native exact containment means that a second selected-point
             # solve of a normal subset cannot improve the native result.
@@ -344,6 +371,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 # an independently snapped or merely coincident road.
                 local=at_exact_point(b.lifted.problem,selected_point,targets)
                 if traffic_sources:route=verified(local)
+                elif moving_cache is not None:route=solve_complete(local,cancel=budget_cancel)
                 else:
                     charge()
                     route=local.solve(profiles,cancel=budget_cancel)
@@ -352,6 +380,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                     at.append(route.travel_seconds)
                     if b is native:native_has_witness=True
             if not at:return None
+            subsumed+=len(represented)
+            base['uncertainty_reference_subsumed']=subsumed
             return min(at),best.travel_seconds,best.point,winner.reference.stage>1
         center=seen.get(all_points)
         if center is None:center=sample(all_points)
@@ -419,6 +449,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if fixed_cache is not None:
             base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
             base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
+        if moving_cache is not None:base['uncertainty_moving_cache_hits']=moving_cache.hits
         result=unavailable('time_limit')
         if seen:result['uncertainty_completed_unique_scenarios']=len(seen)
         # Regional fixed-goal work can finish a participant before the
@@ -428,14 +459,25 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         completed=len(seen)>initial_completed
         new_source=bool(fixed_cache is not None and set(fixed_cache.rows)-initial_cache_keys)
         source_progress=new_source and stalled_slices<2
-        if allow_checkpoint and not traffic_sources and (completed or source_progress):
+        # Only the next unfinished sample can be replayed. A completed
+        # sample's witnesses need not occupy the bounded replay cache.
+        moving_current=bool(moving_cache is not None and len(seen)<len(unique)
+                            and moving_cache.sample==unique[len(seen)])
+        moving_new=bool(moving_current and (set(moving_cache.rows)-
+                        (moving_initial_keys if moving_cache.sample==moving_initial_sample else set())))
+        moving_progress=moving_new and moving_stalled<4
+        if allow_checkpoint and not traffic_sources and (completed or source_progress or moving_progress):
             result.update(uncertainty_local_pending=True,uncertainty_completed_unique_scenarios=len(seen),
                           _scenario_checkpoint=ScenarioCheckpoint(profiles,signature,tuple(seen.items()),
                                                                   work,solves,subsumed,native_center,center_reused,
                                                                   fixed_cache.snapshot() if fixed_cache is not None else (),
                                                                   fixed_cache.hits if fixed_cache is not None else 0,
                                                                   0 if completed else stalled_slices+1,
-                                                                  fixed_cache.potential_hits if fixed_cache is not None else 0))
+                                                                  fixed_cache.potential_hits if fixed_cache is not None else 0,
+                                                                  moving_cache.sample if moving_current else None,
+                                                                  moving_cache.snapshot() if moving_current else (),
+                                                                  moving_cache.hits if moving_cache is not None else 0,
+                                                                  0 if completed else moving_stalled+1 if moving_progress else 0))
         return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

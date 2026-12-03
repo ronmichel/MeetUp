@@ -118,7 +118,7 @@ def _node_terminal_problem(profiles,problem,node,point):
 
 
 def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
-                            time_budget=.75,clock=None,stats=None,before_solve=None,after_solve=None):
+                            time_budget=.75,clock=None,stats=None,before_solve=None,after_solve=None,solve_complete=None):
     """Prove that every joint reference stays in its normal domain.
 
     For a fixed destination, feasibility of both pure replacements proves
@@ -177,10 +177,12 @@ def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
             bounded()
             local=_node_terminal_problem(profiles,b.reference.problem,node,point)
             if local is None:return False
-            if before_solve is not None:before_solve()
             if stats is not None:stats['solves']+=1
-            r=local.solve(profiles,cancel=bounded)
-            if after_solve is not None:after_solve(r)
+            if solve_complete is not None:r=solve_complete(local,cancel=bounded)
+            else:
+                if before_solve is not None:before_solve()
+                r=local.solve(profiles,cancel=bounded)
+                if after_solve is not None:after_solve(r)
             if not r.routes:return False
         bounded()
     except NormalDominanceBudgetExceeded:
@@ -212,7 +214,7 @@ def _original_meeting_node(profiles,outcome):
     return next(iter(nodes)) if len(nodes)==1 else None
 
 
-def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=None,after_solve=None,stats=None):
+def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=None,after_solve=None,stats=None,solve_complete=None):
     """Prove common normal feasibility at a real endpoint of a route."""
     if _original_meeting_node(profiles,outcome) is not None:return True
     problem=outcome.problem
@@ -232,16 +234,18 @@ def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=Non
         check_cancelled(cancel)
         local=_node_terminal_problem(profiles,problem,node,p.graph.nodes[node])
         if local is None:continue
-        if before_solve is not None:before_solve()
         if stats is not None:stats['solves']+=1
-        result=local.solve(profiles,cancel=cancel)
-        if after_solve is not None:after_solve(result)
+        if solve_complete is not None:result=solve_complete(local,cancel=cancel)
+        else:
+            if before_solve is not None:before_solve()
+            result=local.solve(profiles,cancel=cancel)
+            if after_solve is not None:after_solve(result)
         if result.routes:return True
     return False
 
 
 def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None,
-                            time_budget=.25,clock=None,stats=None,before_solve=None,after_solve=None):
+                            time_budget=.25,clock=None,stats=None,before_solve=None,after_solve=None,solve_complete=None):
     """Factor a normal subcube even if another pure reference needs recovery.
 
     Suppose native Taxi and the all-Walking reference are feasible in
@@ -287,7 +291,8 @@ def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None,
             try:
                 bounded()
                 reachable=_reachable_original_terminal(profiles,b.reference,cancel=bounded,
-                                                       before_solve=before_solve,after_solve=after_solve,stats=stats)
+                                                       before_solve=before_solve,after_solve=after_solve,stats=stats,
+                                                       solve_complete=solve_complete)
                 bounded()
             except NormalDominanceBudgetExceeded:
                 continue
@@ -318,7 +323,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
                           cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None,
-                          _charge_solve=None,_charge_result=None,_fixed_source_cache=None):
+                          _charge_solve=None,_charge_result=None,_fixed_source_cache=None,_solve_complete=None):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -365,6 +370,8 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                         remember_approach(zone_cache,approach)
     if _fixed_source_cache is not None and (target_point is None or traffic_sources or overlay is not None or allowed_arcs is not None or stop_ranges is not None):
         raise ValueError('Fixed source cache is static sensitivity only')
+    if _solve_complete is not None and (target_point is not None or traffic_sources or overlay is not None or allowed_arcs is not None or stop_ranges is not None or _fixed_source_cache is not None):
+        raise ValueError('Joint scenario replay is static moving sensitivity only')
     def solve(problem):
         check_cancelled(cancel)
         key=(problem.sources,problem.target_point,problem.target_attachments,problem.geometric)
@@ -372,7 +379,9 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
             memo.move_to_end(key)
             if _stats is not None:_stats['cache_hits']+=1
             return memo[key]
-        if _fixed_source_cache is not None:
+        if _solve_complete is not None:
+            result=_solve_complete(problem,cancel=cancel)
+        elif _fixed_source_cache is not None:
             result=_fixed_source_cache.solve(profiles,problem,charge=_charge_solve,
                                              charge_result=_charge_result,cancel=cancel)
         else:

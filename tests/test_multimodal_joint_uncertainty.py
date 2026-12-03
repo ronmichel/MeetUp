@@ -111,6 +111,58 @@ class JointSensitivityTests(unittest.TestCase):
                     'uncertainty_scenarios','uncertainty_reference_subsumed'):
             self.assertEqual(regional[key],reference[key],key)
 
+    def test_regional_moving_checkpoint_replays_whole_joint_solves_before_center(self):
+        from tile_test.multimodal_global import plan_joint_domains
+        from tile_test.multimodal_adapters import LocalProblem
+        from tile_test.multimodal_uncertainty import SensitivityBudgetExceeded
+        coords=[self.a,self.b]
+        ways=[((1,2),{'maxspeed':'36'})]
+        for j in range(120):
+            coords.extend((xy(-500+5*j,700),xy(-498+5*j,700)))
+            ways.append(((len(coords)-1,len(coords)),{'maxspeed':'30'}))
+        pp=profiles(raw(coords,ways));cov=self.cov
+        points=(self.a,self.b);modes=('taxi','taxi');foot=(1.,1.)
+        radii=(5.,5.);cases=(points,(xy(-98),self.b))
+        plan=plan_joint_domains(pp,cov,points,modes,foot,radii,radii,
+              car_expanded_radii=radii,max_branches=9,factor_normal=True,
+              _disable_floor_pruning=True)
+        best=plan.best.lifted.result
+        args=dict(profiles=pp,coverage=cov,points=points,modes=modes,walking_mps=foot,
+                  accuracy=(2.,0.),selected_point=best.point,selected_seconds=best.travel_seconds,
+                  normal_radii=radii,expanded_radii=radii,car_expanded_radii=radii,
+                  clock=lambda:0.,allow_checkpoint=True)
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        original=LocalProblem.solve;calls=[]
+        def interrupt(p,*a,**kw):
+            calls.append(p.sources)
+            if len(calls)==2:raise SensitivityBudgetExceeded()
+            return original(p,*a,**kw)
+        with patch('tile_test.multimodal_joint_uncertainty.scenarios',return_value=cases), \
+                patch('tile_test.multimodal_joint_uncertainty.native_hypothesis_times',return_value=[]), \
+                patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*2*len(cases)*2-1):
+            with patch.object(LocalProblem,'solve',interrupt):
+                first=estimate_joint(**args)
+            self.assertEqual(first['uncertainty_status'],'time_limit')
+            self.assertTrue(first['uncertainty_local_pending'])
+            self.assertEqual(first['uncertainty_completed_unique_scenarios'],0)
+            self.assertIsNone(first['time_uncertainty_seconds'])
+            cp=first['_scenario_checkpoint']
+            self.assertEqual(cp.moving_sample,points)
+            self.assertEqual(len(cp.moving_rows),1)
+            self.assertEqual(cp.moving_stalled_slices,1)
+            with patch.object(LocalProblem,'solve',side_effect=SensitivityBudgetExceeded()):
+                stalled=estimate_joint(**dict(args,checkpoint=cp))
+            self.assertFalse(stalled.get('uncertainty_local_pending',False))
+            self.assertIsNone(stalled['time_uncertainty_seconds'])
+            final=estimate_joint(**dict(args,checkpoint=cp))
+            reference=estimate_joint(**args)
+        self.assertEqual(final['uncertainty_status'],'estimated')
+        self.assertGreater(final['uncertainty_moving_cache_hits'],0)
+        for key in ('sampled_earliest_seconds','sampled_latest_seconds',
+                    'time_uncertainty_seconds','optimal_time_uncertainty_seconds',
+                    'uncertainty_reference_subsumed','uncertainty_scenarios'):
+            self.assertEqual(final[key],reference[key],key)
+
     def test_static_terminal_containment_matches_exhaustive_moving_reference(self):
         from tile_test.multimodal_global import plan_joint_domains
         # The grid fixture can select a terminal with several coincident

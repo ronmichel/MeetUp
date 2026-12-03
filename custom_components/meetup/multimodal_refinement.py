@@ -21,6 +21,26 @@ from .routing import distance, interpolate
 from .search import SAFETY_M
 
 
+# Optional static sampling remains bounded even across many refreshes.
+STATIC_REFINEMENT_TOTAL_SAMPLES=32
+
+
+@dataclass(frozen=True,slots=True,eq=False)
+class RefinementCheckpoint:
+    profiles: object
+    original: object
+    open_nodes: tuple
+    tolerance: float
+    road_cap_mps: float | None
+    sampled_problem: object
+    best_problem: object
+    best: object
+    cuts: tuple
+    heap: tuple
+    graph: object
+    total_samples: int
+
+
 @dataclass(frozen=True, slots=True)
 class Refinement:
     problem: object
@@ -33,6 +53,7 @@ class Refinement:
     pruned: int
     tolerance: float
     reason: str
+    checkpoint: RefinementCheckpoint | None = None
 
     @property
     def upper_seconds(self):return self.result.travel_seconds
@@ -78,7 +99,7 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
                           open_nodes=(),tolerance=0.,max_segments=2048,max_intervals=4096,
                           max_samples=16,batch_size=4,max_graph_settled=20000,cancel=None,
                           initial_result=None,known_lower=None,incumbent_seconds=inf,
-                          road_cap_mps=None,max_extra_solves=None):
+                          road_cap_mps=None,max_extra_solves=None,checkpoint=None,retain_checkpoint=False):
     """Return a real finite witness and safe loaded continuous-domain gap.
 
     A caller may reuse an already verified initial_result from the
@@ -101,6 +122,17 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
     if (known_lower is not None and (not isfinite(known_lower) or known_lower<0)) or not (incumbent_seconds>=0) or (road_cap_mps is not None and (not isfinite(road_cap_mps) or road_cap_mps<0)) or (max_extra_solves is not None and (type(max_extra_solves) is not int or max_extra_solves<0)):
         raise ValueError('Invalid refinement proof or solve budget')
     check_cancelled(cancel)
+    original=problem
+    open_nodes=tuple(open_nodes)
+    if retain_checkpoint or checkpoint is not None:
+        if overlay is not None or allowed_arcs is not None or stop_ranges is not None:
+            raise ValueError('Continuous checkpoint is static-only')
+    if checkpoint is not None:
+        if (not retain_checkpoint or checkpoint.profiles is not profiles
+                or checkpoint.original is not original or checkpoint.open_nodes!=open_nodes
+                or checkpoint.tolerance!=tolerance or checkpoint.road_cap_mps!=road_cap_mps):
+            raise ValueError('Continuous checkpoint generation changed')
+        max_samples=min(max_samples,STATIC_REFINEMENT_TOTAL_SAMPLES-checkpoint.total_samples)
     # This fast path avoids even building candidate cuts or running a
     # second Dijkstra when the caller's independent floor already suffices.
     if initial_result is not None and initial_result.routes:
@@ -112,33 +144,51 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
             return Refinement(problem,initial_result,min(upper,lower),
                 RelaxedGraphBound(0.,0,False,'external_bound'),0,0,0,0,tolerance,
                 'lower_within_tolerance' if lower>=threshold-tolerance else 'work_limit')
-    open_nodes=tuple(open_nodes)
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
     stop_ranges=None if stop_ranges is None else {j:tuple(rows) for j,rows in stop_ranges.items()}
-    problem=problem.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
-    cuts={key:set(fs) for key,fs in candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
-                                    overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel).items()}
+    if checkpoint is None:
+        problem=problem.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
+        cuts={key:set(fs) for key,fs in candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
+                                        overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel).items()}
+    else:
+        problem=checkpoint.sampled_problem
+        cuts={key:set(fs) for key,fs in checkpoint.cuts}
     taxi=any(s.mode=='taxi' for s in problem.sources)
     def solve(p):
         kwargs=dict(overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
         if not taxi:return p.solve(profiles,**kwargs)
         return SplitTopology(profiles,{k:tuple(sorted(v)) for k,v in cuts.items() if v},cancel=cancel).solve(
             p.sources,target_point=p.target_point,target_attachments=p.target_attachments,geometric=p.geometric,**kwargs)
-    best_problem=problem;best=solve(problem) if initial_result is None else initial_result
-    solves=int(initial_result is None);initial_solves=solves
-    graph=relaxed_graph_lower(profiles,problem,max_settled=max_graph_settled,cancel=cancel)
+    if checkpoint is None:
+        best_problem=problem;best=solve(problem) if initial_result is None else initial_result
+        solves=int(initial_result is None)
+        graph=relaxed_graph_lower(profiles,problem,max_settled=max_graph_settled,cancel=cancel)
+    else:
+        best_problem,best,graph=checkpoint.best_problem,checkpoint.best,checkpoint.graph
+        solves=0
+    initial_solves=solves
     air,via=_geometry(profiles,problem,road_cap_mps)
     lower=max(graph.lower_seconds,air,known_lower if known_lower is not None else 0.)
     scanned=samples=pruned=0
+    heap=list(checkpoint.heap) if checkpoint is not None else []
+    serial=count(1+max((row[1] for row in heap),default=-1))
+    prior_samples=checkpoint.total_samples if checkpoint is not None else 0
     def threshold():return min(best.travel_seconds if best.routes else inf,incumbent_seconds)
     def can_prune(bound):return isfinite(threshold()) and bound>=threshold()-tolerance
     def finish(reason):
         if best.routes and lower>best.travel_seconds+1e-6:raise ValueError('Continuous lower bound exceeds feasible route')
-        return Refinement(best_problem,best,min(lower,best.travel_seconds) if best.routes else lower,graph,scanned,samples,solves,pruned,tolerance,reason)
+        saved=None
+        if (retain_checkpoint and reason=='continuous_unresolved' and heap and samples
+                and prior_samples+samples<STATIC_REFINEMENT_TOTAL_SAMPLES):
+            saved=RefinementCheckpoint(profiles,original,open_nodes,tolerance,road_cap_mps,
+                problem,best_problem,best,tuple((k,tuple(sorted(v))) for k,v in cuts.items()),
+                tuple(heap),graph,prior_samples+samples)
+        return Refinement(best_problem,best,min(lower,best.travel_seconds) if best.routes else lower,
+                          graph,scanned,samples,solves,pruned,tolerance,reason,saved)
     def done():return can_prune(lower)
     if done():return finish('lower_within_tolerance')
     if not max_samples or not max_segments or not max_intervals or max_extra_solves==0:return finish('work_limit')
-    walk,car=profiles['walking'],profiles['car'];heap=[];serial=count()
+    walk,car=profiles['walking'],profiles['car']
     everyone=tuple(range(len(problem.sources)))
     walk_segments=vars(walk).get('meeting_segments',{})
     car_segments=vars(car).get('meeting_segments',{})
@@ -153,7 +203,7 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
         heappush(heap,(bound,next(serial),kind,key,source,a,b,lo,hi))
     # Parking intervals are usually few. Scan them first so a regional
     # shared-segment domain cannot starve the fixed destination.
-    if problem.target_point is not None:
+    if checkpoint is None and problem.target_point is not None:
         for i,approach in enumerate(problem.target_approaches):
             if approach is None:continue
             source=problem.sources[i]
@@ -176,7 +226,7 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
                     for l,r in zip(fs,fs[1:]):
                         if intervals>=max_intervals:break
                         add('parking',j,i,a,b,l,r);intervals+=1
-    if taxi and scanned<max_segments and intervals<max_intervals:
+    if checkpoint is None and taxi and scanned<max_segments and intervals<max_intervals:
         # Do not build a full additional segment index just for optional
         # refinement. Missing/unscanned regions remain in the lower model.
         # Prefer segments actually used by a feasible witness. A regional

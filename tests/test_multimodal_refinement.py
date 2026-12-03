@@ -135,3 +135,34 @@ class ContinuousRefinementTests(unittest.TestCase):
         self.assertIs(r.result,base)
         self.assertEqual(r.result.routes[0].target,base.routes[0].target)
         self.assertLessEqual(r.solves,2)
+
+
+class StaticRefinementCheckpointTests(unittest.TestCase):
+    def test_retains_sampled_cuts_and_interval_queue_without_rescanning(self):
+        source=NS(mode='car',walking_mps=1.,starts=(Attachment(0,0.),),car_starts=(),car_targets=())
+        graph=NS(edges=(NS(u=1,v=2),),nodes={1:(48.,11.),2:(48.,11.001)})
+        pp=dict(walking=NS(graph=graph),car=NS(graph=graph))
+        # The best initial sample is .5. The next interval sample (.75)
+        # has a lower real cost. Preserve all earlier attachments.
+        approach=NS(radius_domains={0:((.5,1.),)},immediate_cost=lambda j,f:100.*abs(f-.75))
+        p=ToyProblem((source,),((Attachment(0,1.,25.),),),(approach,))
+        baseline=p.solve(pp)
+        opts=dict(initial_result=baseline,known_lower=0.,max_graph_settled=0,
+                  max_samples=1,batch_size=1,max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        self.assertIsNotNone(a.checkpoint)
+        self.assertEqual(a.scanned,1)
+        self.assertEqual(a.samples,1)
+        self.assertEqual(a.upper_seconds,30.)
+        b=refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint)
+        self.assertEqual(b.scanned,0)
+        self.assertEqual(b.samples,1)
+        self.assertAlmostEqual(b.upper_seconds,7.5)
+        self.assertEqual(b.checkpoint.total_samples,2)
+        self.assertEqual({x.fraction for x in b.checkpoint.sampled_problem.target_attachments[0]},
+                         {.5,.75,1.})
+        self.assertEqual(p.target_attachments[0],(Attachment(0,1.,25.),))
+        with self.assertRaises(ValueError):
+            refine_loaded_problem(dict(pp),p,**opts,checkpoint=a.checkpoint)
+        with self.assertRaises(ValueError):
+            refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint,allowed_arcs=frozenset())

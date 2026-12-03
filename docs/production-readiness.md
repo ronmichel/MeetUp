@@ -414,3 +414,14 @@ with uniform, inverse-speed and inverse-square-speed weights; retain the
 maximum of the old and new floors. No assumption about provider, loaded
 roads or persistence of the GPS root. Fixed-target and pair bounds are
 unchanged. This is a lower bound, never a global route certificate.
+
+## S11d1: resumable bounded static interval refinement primitive
+
+Retain the actual sampled problem, transfer cuts, interval heap and best
+verified witness across a static refinement slice. Resume the queued
+intervals instead of reconstructing and revisiting the same first samples.
+Check profile and original problem identity, open nodes, tolerance and
+road speed cap. The cumulative cap is 32 samples per branch. No checkpoint
+for traffic, no unfinished solve retained, no claim of continuous domain
+completeness. Unscanned segments retain the independent loaded lower bound.
+The next integration step schedules these checkpoints fairly across branches.

@@ -549,3 +549,9 @@ Retain at most 96 rows and 32768 attachment/cut/route-step items across
 completed-scenario checkpoints. Never retain partial searches or split
 views in checkpoints. Changes to source, target or shared cuts invalidate
 reuse exactly; no enlarged transfer domain is silently substituted.
+
+S10f1 follow-up: compare a complete three-scenario regional cache run
+against the unmodified joint estimator, including both sampled ranges,
+nominal reproduction, recovery counts and reference domain count. Log
+actual participant solve counts, cache hits and work-accounting scope in
+the regional benchmark; no performance claim without those measurements.

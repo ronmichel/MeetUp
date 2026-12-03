@@ -288,6 +288,42 @@ class FactoredSensitivityTests(unittest.TestCase):
         self.assertIsNone(r['time_uncertainty_seconds'])
         self.assertNotIn('_scenario_checkpoint',r)
 
+    def test_regional_source_reuse_matches_full_joint_scenario_results(self):
+        from tile_test.multimodal_global import plan_joint_domains
+        a,goal,b=xy(-100),xy(0),xy(100)
+        coords=[a,goal,b]
+        ways=[((1,2,3),{'maxspeed':'36'})]
+        for j in range(120):
+            coords.extend((xy(-500+5*j,700),xy(-498+5*j,700)))
+            ways.append(((len(coords)-1,len(coords)),{'maxspeed':'30'}))
+        pp=profiles(raw(coords,ways))
+        cov=TileCoverage(frozenset({KEY}))
+        points=(a,b);modes=('taxi','taxi');foot=(1.,1.)
+        radii=(5.,5.,5.);car_radii=(5.,5.)
+        plan=plan_joint_domains(pp,cov,points,modes,foot,radii,radii,
+              car_expanded_radii=car_radii,target_point=goal,max_branches=9,
+              factor_normal=True,_disable_floor_pruning=True)
+        nominal=plan.best.lifted.result.travel_seconds
+        args=dict(profiles=pp,coverage=cov,points=points,modes=modes,walking_mps=foot,
+                  accuracy=(2.,2.,0.),selected_point=goal,selected_seconds=nominal,
+                  normal_radii=radii,expanded_radii=radii,car_expanded_radii=car_radii,
+                  target_point=goal,clock=lambda:0.)
+        cases=((a,b,goal),(xy(-98),b,goal),(a,xy(98),goal))
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        with patch('tile_test.multimodal_joint_uncertainty.scenarios',return_value=cases):
+            reference=estimate_joint(**args)
+            self.assertEqual(reference['uncertainty_status'],'estimated')
+            with patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*2*len(cases)-1):
+                measured=estimate_joint(**dict(args,allow_checkpoint=True))
+        self.assertEqual(measured['uncertainty_status'],'estimated')
+        self.assertEqual(measured['uncertainty_work_accounting'],'settled_plus_attempt_setup')
+        self.assertGreater(measured['uncertainty_fixed_source_cache_hits'],0)
+        for key in ('sampled_earliest_seconds','sampled_latest_seconds',
+                    'time_uncertainty_seconds','optimal_time_uncertainty_seconds',
+                    'uncertainty_scenarios','uncertainty_reference_configurations',
+                    'uncertainty_recovered_scenarios'):
+            self.assertEqual(measured[key],reference[key],key)
+
     def test_fixed_four_participants_fit_actual_solve_budget(self):
         from test_normal_factoring import NormalFactoringTests
         from tile_test.multimodal_global import plan_joint_domains

@@ -96,6 +96,10 @@ def row(c,result,elapsed,case,mode,phase,fixed):
            uncertainty_status=result.get('uncertainty_status'),
            uncertainty_completed=result.get('uncertainty_completed_unique_scenarios',0),
            uncertainty_pending=result.get('uncertainty_local_pending',False),
+           uncertainty_reference_solves=result.get('uncertainty_reference_solves'),
+           uncertainty_fixed_source_cache_hits=result.get('uncertainty_fixed_source_cache_hits',0),
+           uncertainty_work_units=result.get('uncertainty_work_units'),
+           uncertainty_work_accounting=result.get('uncertainty_work_accounting'),
            global_certified=result.get('multimodal_global_within_tolerance',False),
            blocked_download_attempts=len(c.calls))
     print('REGIONAL_REFRESH',json.dumps(r,sort_keys=True),flush=True)

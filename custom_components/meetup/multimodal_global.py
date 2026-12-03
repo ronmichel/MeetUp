@@ -13,6 +13,21 @@ from .traffic.multimodal import refine
 
 
 @dataclass(frozen=True, slots=True)
+class StaticBranchRecord:
+    """An evaluated static row, not a route that can be published or refined.
+
+    Its finite time is a historical upper witness in the identical
+    generation, never a lower bound. Keep GPS/domain/frontier metadata
+    even for failed references. Full witnesses live in other ledger rows.
+    """
+    reference_modes: tuple
+    reference: object
+    feasible: bool
+    finite_seconds: float
+    lifted: None = None
+
+
+@dataclass(frozen=True, slots=True)
 class JointPlan:
     configurations: tuple
     branches: tuple
@@ -34,7 +49,8 @@ class JointPlan:
 
     @property
     def best(self):
-        return min((b for b in self.branches if b.feasible),key=lambda b:b.lifted.result.travel_seconds,default=None)
+        return min((b for b in self.branches if b.feasible and b.lifted is not None),
+                   key=lambda b:b.lifted.result.travel_seconds,default=None)
 
     @property
     def global_lower_seconds(self):
@@ -70,6 +86,35 @@ def compact_static_boundaries(plan):
                     replace(b,reference=reference,lifted=lifted))
     # Call before constructing sampled refinement candidates so that they
     # cannot retain all the original branch objects through their payload.
+    return replace(plan,branches=tuple(rows))
+
+
+def compact_static_ledger(plan,*,max_full=5):
+    """Bound retained full static branches, not the evaluated domain.
+
+    Always retain the finite winner, plus up to max_full-1 candidates
+    ordered by their independent floor and then finite time. Newly
+    evaluated branches must have had their opportunity for optional
+    refinement before this call. No compact record is a solver input.
+    Any already improved sampled witness is retained separately by the
+    plan's static_refinement. All omitted continuous alternatives stay
+    in the independent bounds; this is a memory/work policy, not pruning.
+    """
+    if type(max_full) is not int or max_full<1:raise ValueError('Invalid full branch retention')
+    winner=plan.best
+    floors=dict(plan.floors)
+    candidates=sorted((b for b in plan.branches if b.feasible and b.lifted is not None
+                       and b is not winner),
+                      key=lambda b:(floors[b.reference_modes],b.lifted.result.travel_seconds))
+    keep={b.reference_modes for b in candidates[:max_full-1]}
+    if winner is not None:keep.add(winner.reference_modes)
+    rows=[]
+    for b in plan.branches:
+        if isinstance(b,StaticBranchRecord) or b.reference_modes in keep:
+            rows.append(b);continue
+        seconds=b.lifted.result.travel_seconds if b.feasible else inf
+        rows.append(StaticBranchRecord(b.reference_modes,
+            replace(b.reference,problem=None,result=None),b.feasible,seconds))
     return replace(plan,branches=tuple(rows))
 
 

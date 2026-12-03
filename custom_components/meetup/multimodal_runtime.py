@@ -16,8 +16,7 @@ from .driving import CostOverlay
 from .multimodal_recovery import joint_gps_frontier
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
-from .multimodal_global import plan_joint_domains,refine_joint_domains,compact_static_boundaries
-from .multimodal_joint_recovery import reference_configurations
+from .multimodal_global import plan_joint_domains,refine_joint_domains,compact_static_boundaries,compact_static_ledger
 from .multimodal_domain_bounds import continuous_domain_bounds
 from .multimodal_proof import proof_metadata
 from .multimodal_joint_refinement import Candidate as RefinementCandidate,refine_candidates
@@ -215,15 +214,17 @@ def defer_layered_map(*,static_ready,full_snap_coverage,recovery_pending,recover
     return incumbent-local_lower>tolerance
 
 
-# Temporary conservative work-size gate until compact branch retention
-# is available. This is an edge-count proxy, NOT a byte-memory guarantee.
-RESUME_EDGE_WORK_LIMIT=200_000
+# Bound the number of new full solves on a regional graph. Edge count
+# is a work proxy, not a reason to stop the recovery ledger progressing.
+RESUME_BATCH_EDGE_WORK=200_000
 
 def static_resume_allowed(profiles,inp,clean,defer_wide):
-    if inp.traffic or not clean or defer_wide:return False
-    count=len(reference_configurations(inp.mobile_values(inp.modes)))
+    return not inp.traffic and clean and not defer_wide
+
+
+def static_resume_batch(profiles):
     edges=sum(len(profiles[k].graph.edges) for k in ('walking','car'))
-    return count*edges<=RESUME_EDGE_WORK_LIMIT
+    return max(1,min(5,RESUME_BATCH_EDGE_WORK//max(1,edges)))
 
 
 def recovery_can_continue(plan,tolerance):
@@ -284,7 +285,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     resume_allowed=static_resume_allowed(profiles,inp,clean,key[-2])
     def refine_static(p):
         return refine_candidates(profiles,
-            (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible),
+            (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible and b.lifted is not None),
             p.continuous_bounds,p.floors,tolerance=tolerance,open_nodes=index.nodes,
             enabled=refinement_enabled and not any(b.reference.pending for b in p.branches),
             cancel=cancel,**remaining())
@@ -311,9 +312,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     target_point=inp.target,traffic_sources=inp.traffic,candidates=ordered_candidates,
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
                     tolerance=tolerance,physical_geometry=True,cancel=cancel,
-                    previous=previous if resume else None,resume_token=token)
+                    previous=previous if resume else None,resume_token=token,
+                    max_branches=static_resume_batch(profiles) if resume else 5)
             if not inp.traffic:p=compact_static_boundaries(p)
-            if p.best is None:return p
+            if p.best is None:return p if inp.traffic else compact_static_ledger(p)
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
@@ -321,7 +323,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             if inp.traffic:return p
             extra=refine_static(p)
             if resume:extra=retain_static_witness(previous.static_refinement,extra)
-            return replace(p,static_refinement=extra)
+            return compact_static_ledger(replace(p,static_refinement=extra))
         plan=await execute(build_plan)
         check_cancelled(cancel)
         charge(plan.static_refinement)
@@ -376,7 +378,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     traffic=None;verified=not inp.traffic
     no_car_traffic=bool(inp.traffic and not _uses_traffic(problem,static))
     joint_traffic=None
-    all_no_car=all(not _uses_traffic(b.lifted.problem,b.lifted.result)
+    all_no_car=bool(inp.traffic) and all(not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
     meta={}
@@ -529,6 +531,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_evaluated=len(plan.branches),
                 multimodal_recovery_pruned=len(plan.pruned),
                 multimodal_recovery_deferred=len(plan.deferred),
+                multimodal_recovery_full_witnesses=sum(b.feasible and b.lifted is not None for b in plan.branches),
                 multimodal_recovery_local_pending=recovery_pending,
                 multimodal_recovery_unresolved=len(joint_traffic.unresolved if joint_traffic else plan.unresolved),
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,

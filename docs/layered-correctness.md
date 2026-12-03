@@ -841,3 +841,22 @@ remain independent. Tests check approach identity across batches, fresh
 generation isolation, comparison-radius separation and equality of the
 best finite witness against a complete search. No change to graph limits,
 provider selection or traffic certification.
+
+### AP14b3c: bounded full static witnesses and progressive regional work
+
+The static runtime keeps at most five complete finite ledger rows after
+each batch. Every other evaluated row keeps its reference configuration,
+conditional recovery domain, pending/frontier/failure diagnostics and
+historical finite cost, not its full problem or route. An archived row
+is explicitly distinct from a full witness and cannot be passed to a
+solver or published as a route. The best finite row always survives;
+a previously improved sampled witness is kept separately. New full
+rows participate in optional refinement before compaction. Archived
+rows do not get repeated optional refinement, but are never removed
+from the independent continuous floors or classified as infeasible.
+The static continuation gate no longer depends on graph size.
+The initial five-branch batch retains the original priority; subsequent
+batches use max(1,min(5,200000//profile_edges)) new configurations.
+This bounds the number of retained full rows and continuation work units,
+not actual bytes or worst-case per-solve latency. Traffic ledgers remain
+uncompacted by this policy. No PBF-dependent decisions are introduced.

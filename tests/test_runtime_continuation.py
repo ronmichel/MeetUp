@@ -3,12 +3,12 @@ import unittest
 from types import SimpleNamespace as NS
 
 import test_tiles
-from tile_test.multimodal_runtime import static_resume_allowed,recovery_can_continue,retain_static_witness
+from tile_test.multimodal_runtime import static_resume_allowed,static_resume_batch,recovery_can_continue,retain_static_witness
 from tile_test.multimodal_joint_refinement import JointRefinement
 
 
 class RuntimeContinuationPolicyTests(unittest.TestCase):
-    def test_only_clean_small_static_models(self):
+    def test_clean_static_models_progress_at_any_graph_size(self):
         pp={k:NS(graph=NS(edges=range(100))) for k in ('walking','car')}
         inp=NS(traffic=(),modes=('taxi',)*4,mobile_values=lambda x:x)
         self.assertTrue(static_resume_allowed(pp,inp,True,False))
@@ -17,8 +17,12 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         inp.traffic=(0,)
         self.assertFalse(static_resume_allowed(pp,inp,True,False))
         inp.traffic=()
+        self.assertEqual(static_resume_batch(pp),5)
         pp['car'].graph.edges=range(100000)
-        self.assertFalse(static_resume_allowed(pp,inp,True,False))
+        self.assertTrue(static_resume_allowed(pp,inp,True,False))
+        self.assertEqual(static_resume_batch(pp),1)
+        pp['car'].graph.edges=range(1000000)
+        self.assertEqual(static_resume_batch(pp),1)
 
     def test_local_pending_uses_loaded_gap_not_geographic_certificate(self):
         plan=NS(deferred=(1,),resume_token=object(),best=None,
@@ -101,6 +105,7 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(q.resume_token,p.resume_token)
                     self.assertLess(len(q.deferred),len(p.deferred))
                     self.assertLessEqual(len(q.branches)-len(p.branches),5)
+                    self.assertLessEqual(result['multimodal_recovery_full_witnesses'],5)
                     self.assertLessEqual(result['travel_seconds'],previous['travel_seconds']+1e-7)
                     self.assertFalse(result['within_tolerance'])
                     self.assertEqual(len(q.branches)+len(q.pruned)+len(q.deferred),27)

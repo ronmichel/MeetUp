@@ -4,7 +4,7 @@ import unittest
 from test_car_profile import raw,profiles
 from test_local_snap_recovery import KEY,xy
 from tile_test.search import TileCoverage
-from tile_test.multimodal_global import plan_joint_domains,compact_static_boundaries
+from tile_test.multimodal_global import plan_joint_domains,compact_static_boundaries,compact_static_ledger,StaticBranchRecord
 
 
 class JointContinuationTests(unittest.TestCase):
@@ -165,3 +165,41 @@ class JointContinuationTests(unittest.TestCase):
         # though the initial permitted GPS projection radius is identical.
         self.assertEqual(calls.call_count,6)
         self.assertEqual({c.kwargs['comparison_radius'] for c in calls.call_args_list},{.1,200.})
+
+    def test_bounded_full_rows_preserve_exhaustive_static_winner(self):
+        from tile_test.multimodal_domain_bounds import continuous_domain_bounds
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        token=object()
+        p=compact_static_ledger(plan_joint_domains(*self.args,**self.kw,resume_token=token),max_full=2)
+        for _ in range(27):
+            self.assertLessEqual(sum(b.lifted is not None for b in p.branches),2)
+            if not p.deferred:break
+            old=p
+            p=compact_static_ledger(plan_joint_domains(*self.args,**self.kw,
+                max_branches=1,previous=old,resume_token=token),max_full=2)
+            self.assertLessEqual(p.best.lifted.result.travel_seconds,old.best.lifted.result.travel_seconds)
+            self.assertLess(len(p.deferred),len(old.deferred))
+        self.assertFalse(p.deferred)
+        full=plan_joint_domains(*self.args,**self.kw,max_branches=27)
+        self.assertEqual(p.best.reference_modes,full.best.reference_modes)
+        self.assertEqual(p.best.lifted.result,full.best.lifted.result)
+        self.assertEqual(p.unresolved,full.unresolved)
+        self.assertEqual(p.floors,full.floors)
+        self.assertEqual(len(p.branches),len(full.branches))
+        originals={b.reference_modes:b for b in full.branches}
+        for b in p.branches:
+            original=originals[b.reference_modes]
+            self.assertEqual(b.feasible,original.feasible)
+            self.assertEqual(b.reference.domain,original.reference.domain)
+            self.assertEqual(b.reference.frontier,original.reference.frontier)
+            self.assertEqual(b.reference.pending,original.reference.pending)
+            if isinstance(b,StaticBranchRecord):
+                self.assertIsNone(b.reference.problem)
+                self.assertIsNone(b.reference.result)
+                self.assertIsNone(b.lifted)
+                if b.feasible:self.assertEqual(b.finite_seconds,original.lifted.result.travel_seconds)
+        self.assertTrue(any(isinstance(b,StaticBranchRecord) for b in p.branches))
+        def bounds(plan):
+            return continuous_domain_bounds(pp,plan,points,modes,foot,normal,expanded,
+                self.kw['car_expanded_radii'],physical_geometry=True,clean=True,open_nodes=())
+        self.assertEqual(bounds(p),bounds(full))

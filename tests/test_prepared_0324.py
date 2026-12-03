@@ -8,9 +8,20 @@ from test_tiles import record
 from tile_test.search import point_tile
 from tile_test.routing import from_osm,solve
 from tile_test.driving import driving_profile,walking_profile,solve_profiles
-from tile_test.prepared import PreparedDisk
+from tile_test.prepared import PreparedDisk, PREPARED_NAMESPACE
 
 class PreparedRoundTrip(unittest.TestCase):
+    def test_retired_prepared_namespace_is_discarded_not_loaded(self):
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td)
+            retired=base/'prepared-v1';retired.mkdir();(retired/'car.bin').write_bytes(b'old')
+            other=base/'pbf-index.sqlite';other.write_bytes(b'raw index')
+            disk=PreparedDisk(base/PREPARED_NAMESPACE)
+            self.assertIsNone(disk.load({},'car'))
+            self.assertFalse(retired.exists())
+            self.assertEqual(other.read_bytes(),b'raw index')
+            self.assertFalse(disk.root.exists())
+
     def test_all_profiles_and_corruption(self):
         pts=[BASE,east(BASE,100),east(BASE,200),east(BASE,300)]
         data=raw(pts,[((1,2),{}),((2,3),{'oneway':'yes','maxspeed':'40'}),((3,4),{'maxspeed:backward':'20'})],
@@ -21,7 +32,7 @@ class PreparedRoundTrip(unittest.TestCase):
         _=wg.spatial_index,cp.graph.spatial_index
         _=wg.connector_guard.graph.spatial_index,cp.graph.connector_guard.graph.spatial_index
         with tempfile.TemporaryDirectory() as td:
-            disk=PreparedDisk(Path(td)/'prepared-v1')
+            disk=PreparedDisk(Path(td)/PREPARED_NAMESPACE)
             for kind in ('walking','car','mixed'):
                 self.assertTrue(disk.save(records,kind,wg,pp,disk.generation))
                 restored=PreparedDisk(disk.root).load(records,kind)
@@ -72,7 +83,7 @@ class PreparedActivation(unittest.IsolatedAsyncioTestCase):
             c.settings.update(person_count=2)
             c.trackers=['person.example','zone.example']
             c.car_modes=[True,False];c.stationary_modes=[False,True];c.traffic_modes=[False,False]
-            c.prepared_disk=PreparedDisk(Path(td)/'prepared-v1')
+            c.prepared_disk=PreparedDisk(Path(td)/PREPARED_NAMESPACE)
             profile=driving_profile(data)
             _=profile.graph.spatial_index
             self.assertTrue(c.prepared_disk.save(records,'car',profile.graph,{'car':profile},0))

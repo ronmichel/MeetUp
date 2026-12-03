@@ -26,6 +26,7 @@ from .tiles import record_fingerprint
 
 _LOGGER=logging.getLogger(__name__)
 MAGIC=b'MUPR\x05'
+PREPARED_NAMESPACE='prepared-v2'
 KINDS=('walking','car','mixed')
 ROADS=tuple(sorted(ROAD_SPEED))
 OBSTACLES=('point','barrier','motorroad')
@@ -212,6 +213,19 @@ class PreparedDisk:
     def __init__(self,root):
         self.root=Path(root);self.lock=Lock();self.generation=0
         self._known={}
+        self._retired_checked=False
+    def _discard_retired(self):
+        """Discard only the known retired derived snapshot, never import it."""
+        with self.lock:
+            if self._retired_checked:return
+            self._retired_checked=True
+            if self.root.name!=PREPARED_NAMESPACE:return
+            retired=self.root.with_name('prepared-v1')
+            try:
+                if retired.is_symlink():retired.unlink()
+                elif retired.is_dir():shutil.rmtree(retired)
+            except OSError:
+                run_debug(_LOGGER,'Unable to discard retired prepared cache; ignoring it',exc_info=True)
     def path(self,kind):
         if kind not in KINDS: raise ValueError('Invalid prepared graph kind')
         return self.root/(kind+'.bin')
@@ -223,6 +237,7 @@ class PreparedDisk:
             self.generation+=1;self._known.clear()
             if self.root.exists(): shutil.rmtree(self.root)
     def load(self,records,kind,*,with_metadata=False):
+        self._discard_retired()
         path=self.path(kind)
         try:
             with path.open('rb') as f:
@@ -246,6 +261,7 @@ class PreparedDisk:
             run_debug(_LOGGER,'Prepared routing snapshot unavailable; rebuilding from OSM')
             return None
     def save(self,records,kind,graph,profiles,generation,metadata=None):
+        self._discard_retired()
         try:
             key=source_key(records,kind);path=self.path(kind)
             with self.lock:

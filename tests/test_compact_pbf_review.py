@@ -117,10 +117,11 @@ class CompactIndex(unittest.TestCase):
         self.assertFalse(pbf.covered((47.9,10.9,48.2,11.2),rings));self.assertFalse(pbf.covered((48.02,11.02,48.04,11.04),rings))
         with self.assertRaises(ValueError):pbf.parse_geojson('{"type":"Point","coordinates":[1,2]}')
 
-    def test_clear_does_not_migrate(self):
+    def test_clear_empty_cache_does_not_create_namespace(self):
         with tempfile.TemporaryDirectory() as td:
             d=TileDisk(td,'endpoint')
-            with patch.object(d,'migrate',side_effect=AssertionError('do not migrate to delete')):d.clear()
+            d.clear()
+            self.assertFalse(d.root.exists())
             self.assertEqual(d.stats()['tile_cache_total'],0)
 
 

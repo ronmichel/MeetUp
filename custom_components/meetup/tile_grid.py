@@ -6,7 +6,7 @@ XYZ helpers use (z, x, y). No old grid compatibility or wrapping of routes.
 from math import atan, asinh, degrees, floor, pi, radians, sinh, tan
 
 OSM_ZOOM = 13
-CACHE_SCHEMA = f"xyz{OSM_ZOOM}-safety1"
+CACHE_SCHEMA = f"xyz{OSM_ZOOM}-v2"
 ROW_COUNT = 1 << OSM_ZOOM
 MERCATOR_LIMIT = degrees(atan(sinh(pi)))
 MAX_TILE_SIDE_M = 5000  # z13 reaches ~4.89 km at the equator

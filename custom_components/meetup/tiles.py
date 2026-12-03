@@ -12,7 +12,6 @@ from hashlib import sha256
 from math import ceil, cos, floor, isfinite, radians
 from pathlib import Path
 from threading import RLock,Lock
-import re
 import zlib
 from .routing import R, way_allowed, blocked, foot_directions
 from .connector import obstacle_way, obstacle_signature
@@ -142,66 +141,13 @@ class TileDisk:
     def __init__(self, root, endpoint, touch_on_read=False):
         self.base=Path(root)
         self.root=self.base/CACHE_SCHEMA
-        self._migrated=False
         self._stats=None
         self.touch_on_read=touch_on_read
-
-    def migrate(self):
-        """Import all compatible legacy namespaces once; newest OSM snapshot wins.
-
-        Leave legacy files intact until the atomic completion marker is written.
-        A failed migration can be retried without losing the original records.
-        """
-        if self._migrated:
-            return
-        marker=self.base/f'.{CACHE_SCHEMA}-migration-done'
-        if not marker.exists():
-            imported=0
-            for directory in sorted(self.base.glob(f'{CACHE_SCHEMA}-*')):
-                if not directory.is_dir() or not re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
-                    continue
-                for path in directory.glob('*.json.gz'):
-                    try:
-                        key=tuple(map(int,path.name[:-8].split('_')))
-                        with gzip.open(path,'rt',encoding='utf8') as f:
-                            record=json.load(f)
-                        if not valid_record(record,key):
-                            continue
-                        nodes={el['id'] for el in record['raw']['elements'] if el['type']=='node'}
-                        if any(ref not in nodes for el in record['raw']['elements'] if el['type']=='way' for ref in el['nodes']):
-                            continue
-                    except (EOFError,ValueError,TypeError,IndexError,RecursionError,zlib.error):
-                        continue
-                    except OSError as exc:
-                        if isinstance(exc,gzip.BadGzipFile):
-                            continue
-                        raise
-                    current=self._read(key)
-                    def priority(r):
-                        t,_=stamp(r['raw'])
-                        return (t if t is not None else float('-inf'),r['timestamp'])
-                    if current is None or priority(record)>priority(current):
-                        self._write(key,record)
-                        imported+=1
-            self.base.mkdir(parents=True,exist_ok=True)
-            marker.touch()
-            if imported: _LOGGER.info("Migrated %d compatible OSM tiles into server-independent cache",imported)
-        # Old copies are only removed after all writes succeeded.
-        for directory in self.base.glob(f'{CACHE_SCHEMA}-*'):
-            if directory.is_dir() and re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
-                try: shutil.rmtree(directory)
-                except OSError: _LOGGER.warning("Could not remove migrated legacy OSM tile namespace",exc_info=True)
-        self._migrated=True
-        self._stats=None
 
     def path(self,key):
         return self.root/f'{key[0]}_{key[1]}.json.gz'
 
     def read(self,key):
-        self.migrate()
-        return self._read(key)
-
-    def _read(self,key):
         try:
             with self.path(key).open('rb') as raw:
                 before=os.fstat(raw.fileno())
@@ -244,7 +190,6 @@ class TileDisk:
                 st=self.path(key).stat()
                 return _stat_identity(st)
             except OSError:return None
-        self.migrate()
         for key in keys:
             before=identity(key)
             old=memo.pop(key,None)
@@ -263,7 +208,6 @@ class TileDisk:
         return result
 
     def stats(self):
-        self.migrate()
         if self._stats is not None:
             return dict(self._stats)
         count=size=0
@@ -312,17 +256,9 @@ class TileDisk:
         """Remove shared tiles, not the request budget or PBF index."""
         if self.root.exists():
             shutil.rmtree(self.root)
-        for directory in self.base.glob(f'{CACHE_SCHEMA}-*'):
-            if directory.is_dir() and re.fullmatch(r'[0-9a-f]{24}',directory.name[len(CACHE_SCHEMA)+1:]):
-                shutil.rmtree(directory)
-        self._migrated=True
         self._stats={'tile_cache_total':0,'tile_cache_size_bytes':0}
 
     def write(self,key,record):
-        self.migrate()
-        return self._write(key,record)
-
-    def _write(self,key,record):
         if not valid_record(record,key):
             raise ValueError('Invalid tile record')
         self.root.mkdir(parents=True,exist_ok=True)
@@ -359,7 +295,6 @@ class SharedTileDisk(TileDisk):
     """
     def __init__(self,root,endpoint,touch_on_read=False):
         super().__init__(root,endpoint,touch_on_read)
-        self._migrated=True  # fresh shared namespace, no legacy migration
         self._disk_lock=RLock();self._owners_lock=Lock();self._protected={}
 
     def protect(self,owner,keys):

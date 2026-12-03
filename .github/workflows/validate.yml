@@ -193,6 +193,39 @@ jobs:
           PY
           done
 
+  legacy-mode-contract:
+    name: Compare ordinary Walking and Car to v0.5.6
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - name: Independent baseline and deliberate policy correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/pre-ap" 6be253d1ccd71019e3edcdf158b22f350d54a5ba
+          python scripts/check_mode_isolation.py --repo "$RUNNER_TEMP/pre-ap" --output "$RUNNER_TEMP/old-modes.json"
+          python scripts/check_mode_isolation.py --repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/new-modes.json"
+          python - "$RUNNER_TEMP/old-modes.json" "$RUNNER_TEMP/new-modes.json" <<'PY'
+          import json,sys
+          a,b=(json.load(open(p)) for p in sys.argv[1:])
+          assert a['connected'].keys()==b['connected'].keys()
+          for k,v in a['connected'].items():
+              # Multiple equal-time rendezvous points may be optimal.
+              assert abs(v[0]-b['connected'][k][0])<1e-6,(k,v,b['connected'][k])
+          assert not a['local_public_root'] and b['local_public_root']
+          print('LEGACY_MODE_CONTRACT',json.dumps({'ordinary_cases':len(a['connected']),'approved_local_public_root_change':True}))
+          PY
+
+
   joint-traffic-performance:
     name: Compare exact joint traffic reuse
     if: github.event_name == 'pull_request'

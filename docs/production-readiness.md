@@ -1,0 +1,44 @@
+# Production readiness: Walking, Car and Taxi (K1–K8)
+
+The target is a production-ready integration for **all three modes**, not
+another experimental Taxi release. No release/version change is authorized by
+this work. Keep PBF exclusively an optional OSM tile provider; no migration.
+Each K package has an independently reviewable commit. Final acceptance
+requires the complete CI matrix, real cross-mode comparisons, actual
+coordinator refreshes and explicit disclosure of unsupported guarantees.
+
+## Acceptance gates
+
+- K1: Walking and Car retain their established routing contracts, except
+  explicitly approved corrections. Compare against v0.5.6 (6be253d).
+  Do not assume passing updated tests proves unchanged behaviour.
+- K2: pure Walking and Car witnesses are considered first and retained;
+  compare actual independent legacy solvers and the lifted Taxi domain
+  under identical inputs/evidence, including recovery and fixed goals.
+- K3: physical access walks are paid; a strict vehicle GPS correction is
+  a distinct position hypothesis, not a free walk. Conditional minimum
+  across different hypotheses is not an unconditional physical ETA.
+- K4: prioritize candidates by admissible optimistic bounds and verified
+  upper witnesses, not just visits; retain unresolved domains on exhaustion.
+- K5: safe scoped stop conditions, no false global certificate; loaded-map
+  and provider-independent missing-map bounds remain distinct.
+- K6: reevaluate the previous exact terminal identity on current evidence;
+  keep only a verified witness within tolerance.
+- K7: bounded work during movement and GPS sensitivity, exact cache
+  invalidation, no stale numeric uncertainty.
+- K8: independent end-to-end regression, provider equivalence, traffic
+  closures and refresh latency; no release before all gates are satisfied.
+
+## K1: explicitly reviewed shared changes
+
+The legacy Walking solver (routing.py) is unchanged. The Car policy for
+iterative discovery of the longer public road network is retained as a
+deliberate owner-requested correction (AP13), not misrepresented as
+behavioural parity with v0.5.6. A separate local fixture must show the
+difference. AP10 spherical target-radius cuts are a deliberate shared
+correctness improvement for mapped zone egress; the exact zone centre
+and actual directed walking connection remain mandatory. No change to
+configuration or PBF provider is necessary. All other ordinary connected
+Walking/Car cases should retain their previous results. The differential
+check below is a first gate, not evidence for every legacy recovery
+case or live coordinator lifecycle.

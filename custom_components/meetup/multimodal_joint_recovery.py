@@ -118,7 +118,7 @@ def _node_terminal_problem(profiles,problem,node,point):
 
 
 def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
-                            time_budget=.75,clock=None,stats=None):
+                            time_budget=.75,clock=None,stats=None,before_solve=None):
     """Prove that every joint reference stays in its normal domain.
 
     For a fixed destination, feasibility of both pure replacements proves
@@ -177,6 +177,7 @@ def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
             bounded()
             local=_node_terminal_problem(profiles,b.reference.problem,node,point)
             if local is None:return False
+            if before_solve is not None:before_solve()
             if stats is not None:stats['solves']+=1
             r=local.solve(profiles,cancel=bounded)
             if not r.routes:return False
@@ -272,7 +273,8 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           expanded_radii,*,car_expanded_radii,target_point=None,
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
-                          cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None):
+                          cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None,
+                          _charge_solve=None):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -324,6 +326,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
             memo.move_to_end(key)
             if _stats is not None:_stats['cache_hits']+=1
             return memo[key]
+        if _charge_solve is not None:_charge_solve()
         result=problem.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
                              stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
         if _stats is not None:_stats['solves']+=1

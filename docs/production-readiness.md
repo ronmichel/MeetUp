@@ -294,3 +294,17 @@ The fixed-destination fixture has one source on a pedestrian path with
 no normal Car root. The Car reference needs its wider GPS hypothesis.
 Compare the reduced and full reference ledger on identical inputs;
 retain all configurations that can use the recovered Car hypothesis.
+
+
+## S10a: joint GPS sensitivity uses proven normal factoring
+
+Do not reject ordinary GPS scenarios based on 81 hypothetical reference
+configurations. Use the same proof-gated planner with floor pruning
+explicitly disabled and no continuation. Every configuration must be
+solved or represented by a proven native normal domain; incomplete or
+pending branches still invalidate the numeric range. Charge each actual
+routing solve (including the optional common-terminal proof and verified
+traffic/selected-point solves) against the existing graph-work budget.
+Keep the independent cooperative time limit and exact nominal-center
+reproduction. On either limit return no partial numeric uncertainty.
+The original exhaustive iterator remains available for independent tests.

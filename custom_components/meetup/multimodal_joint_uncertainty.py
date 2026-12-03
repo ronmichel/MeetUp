@@ -1,8 +1,8 @@
 """Joint-domain GPS sensitivity on a frozen, provider-neutral static graph.
 
 Sampled sensitivity is not a confidence interval or a continuous
-optimality proof. Re-run every conditional reference, not the native
-Taxi model or the selected branch alone. Never translate deviations
+optimality proof. Cover every conditional reference, either by a fresh
+solve or a proven containing normal domain. Never translate deviations
 from an unrelated center model onto the published route.
 """
 from math import ceil,isfinite
@@ -12,6 +12,7 @@ from .cancellation import check_cancelled
 from .driving import CAR_CAP_KMH
 from .multimodal_joint_recovery import iter_joint_recoveries,reference_configurations,RecoveryGeometryCache
 from .multimodal_recovery import joint_gps_frontier
+from .multimodal_global import plan_joint_domains
 from .multimodal_uncertainty import (SensitivityBudgetExceeded,at_exact_point,exact_targets)
 from .routing import distance
 from .search import SAFETY_M
@@ -21,6 +22,10 @@ from .uncertainty import empty_estimate,scenarios,SCENARIO_WORK_BUDGET
 METHOD='gps_joint_static_scenarios'
 TRAFFIC_METHOD='gps_joint_verified_traffic_scenarios'
 TRAFFIC_SCOPE='loaded_joint_finite_verified_traffic_model'
+
+
+class ScenarioWorkExceeded(Exception):
+    """The actual scenario solve budget is exhausted."""
 
 
 def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
@@ -72,19 +77,27 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     cases=tuple(tuple(map(tuple,q)) for q in scenarios(all_points,accuracy))
     unique=tuple(dict.fromkeys((all_points,)+cases))
     base['uncertainty_scenarios_planned']=len(cases)
-    # Each branch may need three recovery solves, one lifted solve and
-    # one exact-target solve; traffic adds a verified solve. This is a graph-work estimate,
-    # not a hard CPU guarantee; the cooperative deadline remains active.
+    # The former 3^N worst-case preflight rejected even normal domains.
+    # Charge actual solver invocations instead, including optional proof,
+    # recovery, verified traffic and exact-point solves. The independent
+    # cooperative time budget still limits wall-clock work.
     edges=2*len(profiles['walking'].graph.edges)+len(profiles['car'].graph.edges)
-    work=edges*len(points)*len(configurations)*len(unique)*((4 if fixed else 5)+int(bool(traffic_sources)))
-    if work>SCENARIO_WORK_BUDGET:return unavailable('graph_too_large')
+    work_per_solve=max(1,edges*len(points))
+    if work_per_solve*len(unique)*(1 if fixed else 2)>SCENARIO_WORK_BUDGET:
+        return unavailable('graph_too_large')
+    work=solves=subsumed=0
     deadline=clock()+max(0.,time_budget)
     def budget_cancel():
         check_cancelled(cancel)
         if clock()>=deadline:raise SensitivityBudgetExceeded()
         return False
-    call=iter_joint_recoveries if _iter is None else _iter
-    geometry={} if _iter is not None else {'_geometry_cache':RecoveryGeometryCache()}
+    def charge():
+        nonlocal work,solves
+        budget_cancel()
+        if work+work_per_solve>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
+        work+=work_per_solve;solves+=1
+        base.update(uncertainty_reference_solves=solves,uncertainty_work_units=work)
+    geometry=RecoveryGeometryCache()
     caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6)
                for m,v in zip(modes,walking_mps))+((0.,) if fixed else ())
     open_nodes=tuple(open_nodes)
@@ -102,17 +115,31 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         targets=None if fixed else exact_targets(profiles,modes,selected_point,require_unique=True)
         if not fixed and not all(targets):return unavailable('incomplete_scenarios',1)
         def sample(q):
+            nonlocal subsumed
             budget_cancel()
             target=q[-1] if fixed else None
             mobile=q[:-1] if fixed else q
             # Recompute frontier clearances for perturbed coordinates.
             # Do not reuse the nominal candidate's clearance tuple.
             candidates=coverage.candidates(q,caps)
-            branches=tuple(call(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
-                car_expanded_radii=car_expanded,target_point=target,clean=True,
-                candidates=candidates,open_nodes=open_nodes,traffic_sources=traffic_sources,cancel=budget_cancel,**geometry))
-            if (len(branches)!=len(configurations) or
-                    {b.reference_modes for b in branches}!=set(configurations)
+            kw=dict(car_expanded_radii=car_expanded,target_point=target,clean=True,
+                candidates=candidates,open_nodes=open_nodes,traffic_sources=traffic_sources,cancel=budget_cancel)
+            represented=set()
+            if _iter is not None:
+                # Independent exhaustive/injected reference for regressions.
+                branches=tuple(_iter(profiles,coverage,mobile,modes,walking_mps,normal,expanded,**kw))
+            else:
+                plan=plan_joint_domains(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
+                    **kw,max_branches=len(configurations),tolerance=0.,physical_geometry=False,
+                    factor_normal=True,_disable_floor_pruning=True,
+                    _geometry_cache=geometry,_charge_solve=charge)
+                branches=plan.branches;represented=set(plan.normal_subsumed)
+                if plan.deferred or set(plan.pruned)!=represented:return None
+                subsumed+=len(represented)
+                base['uncertainty_reference_subsumed']=subsumed
+            evaluated={b.reference_modes for b in branches}
+            if (len(evaluated)!=len(branches) or evaluated&represented
+                    or evaluated|represented!=set(configurations)
                     or any(b.reference.pending for b in branches)):
                 return None
             pending,_,_=joint_gps_frontier(profiles['car'],branches,open_nodes,candidates,cancel=budget_cancel)
@@ -120,7 +147,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             feasible=tuple(b for b in branches if b.feasible)
             if not feasible:return None
             def verified(problem):
-                budget_cancel()
+                charge()
                 return traffic_model.solve(profiles,problem,open_nodes=open_nodes,cancel=budget_cancel)
             if traffic_sources:
                 # The actual recovery stages depend on static feasibility,
@@ -143,7 +170,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 # Attach to the identical physical target identity, not
                 # an independently snapped or merely coincident road.
                 local=at_exact_point(b.lifted.problem,selected_point,targets)
-                route=verified(local) if traffic_sources else local.solve(profiles,cancel=budget_cancel)
+                if traffic_sources:route=verified(local)
+                else:
+                    charge()
+                    route=local.solve(profiles,cancel=budget_cancel)
                 if route.routes and isfinite(route.travel_seconds):at.append(route.travel_seconds)
             if not at:return None
             return min(at),best.travel_seconds,best.point,winner.reference.stage>1
@@ -181,3 +211,5 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations))
     except SensitivityBudgetExceeded:
         return unavailable('time_limit')
+    except ScenarioWorkExceeded:
+        return unavailable('graph_too_large')

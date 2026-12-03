@@ -133,7 +133,7 @@ def compact_static_ledger(plan,*,max_full=5,protected=()):
 def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
                        *,car_expanded_radii,target_point=None,traffic_sources=(),
                        tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,
-                       previous=None,resume_token=None,factor_normal=False,**kwargs):
+                       previous=None,resume_token=None,factor_normal=False,_disable_floor_pruning=False,**kwargs):
     """Native, all-Car and all-Walking references first, then mixed cases.
 
     Keep every configuration's geometry floor, including pruned, failed
@@ -154,6 +154,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     """
     if type(max_branches) is not int or max_branches<1 or not isfinite(tolerance) or tolerance<0:
         raise ValueError('Invalid joint domain budget')
+    if _disable_floor_pruning and (previous is not None or resume_token is not None):
+        raise ValueError('Unpruned comparison cannot resume a production ledger')
     points=tuple(map(tuple,points));modes=tuple(modes);walking_mps=tuple(walking_mps)
     normal=tuple(normal_radii);expanded=tuple(expanded_radii);car_expanded=tuple(car_expanded_radii)
     traffic_sources=frozenset(traffic_sources)
@@ -194,7 +196,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
         # The pure-mode references enforce strict dominance, not merely
         # dominance within the user's optimization tolerance.
         threshold=upper if row in first else upper-tolerance
-        if not traffic_sources and isfinite(upper) and floors[row]>=threshold and not (try_factor and row in first):
+        if (not _disable_floor_pruning and not traffic_sources and isfinite(upper)
+                and floors[row]>=threshold and not (try_factor and row in first)):
             pruned.append(row);return False
         if len(branches)-initial_count>=max_branches:
             deferred.append(row);return False
@@ -208,7 +211,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
             if floors[branch.reference_modes]>value+1e-7:raise ValueError('Joint geometry exceeds feasible witness')
             upper=min(upper,value)
         if try_factor and len(branches)==len(first):
-            if normal_domain_dominance(profiles,branches,modes,normal,cancel=cancel,stats=stats):
+            if normal_domain_dominance(profiles,branches,modes,normal,cancel=cancel,stats=stats,
+                                       before_solve=kwargs.get('_charge_solve')):
                 normal_subsumed.extend(row for row in configurations if row not in first)
             else:
                 normal_subsumed.extend(partial_normal_subsumed(profiles,branches,modes,normal,cancel=cancel))

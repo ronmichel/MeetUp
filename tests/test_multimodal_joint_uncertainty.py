@@ -137,6 +137,36 @@ class JointSensitivityTests(unittest.TestCase):
             estimate_joint(**dict(self.args,cancel=lambda:True))
 
 
+class FactoredSensitivityTests(unittest.TestCase):
+    def test_fixed_four_participants_fit_actual_solve_budget(self):
+        from test_normal_factoring import NormalFactoringTests
+        from tile_test.multimodal_global import plan_joint_domains
+        args,kw=NormalFactoringTests().fixture(3,True)
+        pp,cov,points,modes,foot,normal,expanded=args
+        full=plan_joint_domains(*args,**kw,max_branches=27)
+        best=full.best.lifted.result
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        params=dict(car_expanded_radii=kw['car_expanded_radii'],target_point=kw['target_point'],
+                    clock=lambda:0.)
+        input=(pp,cov,points,modes,foot,(0.,)*4,best.point,best.travel_seconds,normal,expanded)
+        # Much smaller than the former 27 * 4 preflight, but enough
+        # for the actual three normal reference domains and lift solves.
+        with patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*len(points)*12):
+            r=estimate_joint(*input,**params)
+        self.assertEqual(r['uncertainty_status'],'estimated')
+        self.assertEqual(r['time_uncertainty_seconds'],0)
+        self.assertEqual(r['uncertainty_reference_configurations'],27)
+        self.assertEqual(r['uncertainty_reference_subsumed'],24)
+        self.assertLessEqual(r['uncertainty_reference_solves'],5)
+        self.assertLessEqual(r['uncertainty_work_units'],edges*len(points)*12)
+        with patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*len(points)*2):
+            limited=estimate_joint(*input,**params)
+        self.assertEqual(limited['uncertainty_status'],'graph_too_large')
+        self.assertIsNone(limited['time_uncertainty_seconds'])
+        self.assertEqual(limited['uncertainty_reference_solves'],2)
+        self.assertEqual(limited['uncertainty_scenarios'],0)
+
+
 class FrozenTrafficSensitivityTests(unittest.TestCase):
     def setUp(self):
         JointSensitivityTests.setup_model(self)

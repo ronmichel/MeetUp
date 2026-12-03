@@ -20,7 +20,7 @@ SAFE_FIELDS=(*PROOF_FIELDS, 'joint_frontier_low_priority_tiles','joint_frontier_
              "uncertainty_failed_scenarios", "uncertainty_recovered_scenarios", "gps_age_status", "gps_ready_count", "gps_missing_sources", "gps_stale_sources", "position_quality", "gps_snapshot_superseded", "fetch_failures",
              "map_age_hours", "cache_age_hours", "osm_data_age_hours", "oldest_gps_age_seconds",
              "departure_statuses", "departure_delays_seconds",
-             "uncertainty_scenarios_planned", "uncertainty_scope", "uncertainty_unique_scenarios", "uncertainty_reference_configurations", "bound_scope", "calculation_mode", "person_count", "desired_person_count", "slot_configuration_pending", "configuration_error", "unassigned_source_slots", "effective_person_count", "map_cache_expired", "fixed_target", "stationary_persons", "fixed_individual_lower_seconds")
+             "uncertainty_scenarios_planned", "uncertainty_scope", "uncertainty_unique_scenarios", "uncertainty_reference_configurations", "uncertainty_reference_solves", "uncertainty_reference_subsumed", "uncertainty_work_units", "bound_scope", "calculation_mode", "person_count", "desired_person_count", "slot_configuration_pending", "configuration_error", "unassigned_source_slots", "effective_person_count", "map_cache_expired", "fixed_target", "stationary_persons", "fixed_individual_lower_seconds")
 
 
 async def async_get_config_entry_diagnostics(hass, entry):

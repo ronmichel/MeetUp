@@ -51,6 +51,7 @@ DETAILS = (
     'input_gps_accuracy_m', 'meeting_accuracy_m', 'time_uncertainty_seconds',
     'optimal_time_uncertainty_seconds', 'uncertainty_method', 'uncertainty_status',
     'uncertainty_scope','uncertainty_unique_scenarios','uncertainty_reference_configurations',
+    'uncertainty_reference_solves','uncertainty_reference_subsumed','uncertainty_work_units',
     'uncertainty_scenarios', 'uncertainty_failed_scenarios', 'uncertainty_recovered_scenarios',
     'sampled_earliest_seconds', 'sampled_latest_seconds',
     'tiles_required', 'tiles_cached', 'tiles_missing', 'tiles_missing_start', 'tiles_expired',

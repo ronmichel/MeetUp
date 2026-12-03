@@ -764,3 +764,20 @@ participants and fixed target. Do not compare the joint time to the
 native-only solver as though they solve the same domain. Report timing
 rather than invent a machine-independent wall-clock limit.
 No production routing or PBF/index changes in this test commit.
+
+### AP14b1: resumable finite recovery ledger
+
+A caller may explicitly resume a previous JointPlan on the same immutable
+solver generation using an opaque identity token. The next batch skips
+completed and safely excluded configurations, retains the static incumbent
+and all geometric floors, and evaluates at most five new configurations
+by default. The total ledger is complete even when execution is deferred.
+A changed graph identity, base input signature or token is rejected. The
+caller is responsible for replacing the token when other solver inputs,
+including coverage details, candidates, open nodes or costs change.
+Continuous bounds and sampled refinements must be recomputed after resume.
+
+This is the planner primitive only: runtime refresh scheduling, bounded
+retention of large branch results and shared traffic work are not yet
+changed. The new tests compare continuation to exhaustive finite search;
+this is not a continuous-domain optimality proof.

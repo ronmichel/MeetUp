@@ -4,7 +4,7 @@ Finite candidate times are upper witnesses, never continuous-domain lower
 bounds. Keep complete branch identities and geometric floors even when a
 branch is not solved. Only compare traffic witnesses on one final snapshot.
 """
-from dataclasses import dataclass,replace
+from dataclasses import dataclass,field,replace
 from math import inf, isfinite
 
 from .cancellation import check_cancelled
@@ -23,6 +23,10 @@ class JointPlan:
     cache_hits: int
     continuous_bounds: object = None
     static_refinement: object = None
+    # Opaque caller-owned identity for one immutable solver generation.
+    resume_token: object = field(default=None,repr=False,compare=False)
+    resume_profiles: object = field(default=None,repr=False,compare=False)
+    resume_inputs: object = field(default=None,repr=False,compare=False)
 
     @property
     def native(self):
@@ -43,7 +47,8 @@ class JointPlan:
 
 def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
                        *,car_expanded_radii,target_point=None,traffic_sources=(),
-                       tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,**kwargs):
+                       tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,
+                       previous=None,resume_token=None,**kwargs):
     """Native, all-Car and all-Walking references first, then mixed cases.
 
     Keep every configuration's geometry floor, including pruned, failed
@@ -52,6 +57,12 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     tolerance. A static incumbent may prune only without traffic. With
     traffic, keep alternative branches alive even if the native static
     route is already excellent. Never union conditional per-person roots.
+    A continuation evaluates at most max_branches NEW configurations.
+    Its caller must keep the graph, coverage, candidate/open-node sets,
+    eligibility and costs immutable for the lifetime of resume_token.
+    Prior witnesses and exclusions are reusable only in that generation.
+    Bounds and static refinements are deliberately not carried forward.
+    Solve and cache-hit counts are cumulative across continuation batches.
     The recovery policy itself is the existing static policy; this is not
     yet a proof of its stability under map expansion or rematching.
     """
@@ -66,14 +77,33 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     first=tuple(dict.fromkeys((modes,tuple('car' if m=='taxi' else m for m in modes),
                                tuple('walking' if m=='taxi' else m for m in modes))))
     order=first+tuple(sorted((r for r in configurations if r not in first),key=floors.__getitem__))
+    signature=(points,modes,walking_mps,normal,expanded,car_expanded,
+               None if target_point is None else tuple(target_point),traffic_sources,
+               tolerance,physical_geometry,coverage.keys)
     branches=[];deferred=[];pruned=[];upper=inf;stats={'solves':0,'cache_hits':0}
+    completed=set()
+    if previous is not None:
+        if (resume_token is None or previous.resume_token is not resume_token
+                or previous.resume_profiles is not profiles
+                or previous.resume_inputs!=signature or previous.configurations!=configurations
+                or previous.floors!=tuple(floors.items())):
+            raise ValueError('Joint continuation generation changed')
+        branches=list(previous.branches);pruned=list(previous.pruned)
+        rows=[b.reference_modes for b in branches]+pruned+list(previous.deferred)
+        if len(rows)!=len(configurations) or set(rows)!=set(configurations):
+            raise ValueError('Invalid joint continuation ledger')
+        completed={b.reference_modes for b in branches}|set(pruned)
+        if previous.best is not None:upper=previous.best.lifted.result.travel_seconds
+        stats={'solves':previous.solves,'cache_hits':previous.cache_hits}
+    initial_count=len(branches)
     def admit(row):
+        if row in completed:return False
         # The pure-mode references enforce strict dominance, not merely
         # dominance within the user's optimization tolerance.
         threshold=upper if row in first else upper-tolerance
         if not traffic_sources and isfinite(upper) and floors[row]>=threshold:
             pruned.append(row);return False
-        if len(branches)>=max_branches:
+        if len(branches)-initial_count>=max_branches:
             deferred.append(row);return False
         return True
     for branch in iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal,expanded,
@@ -84,7 +114,9 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
             value=branch.lifted.result.travel_seconds
             if floors[branch.reference_modes]>value+1e-7:raise ValueError('Joint geometry exceeds feasible witness')
             upper=min(upper,value)
-    return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'])
+    return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'],
+                     resume_token=resume_token,resume_profiles=profiles if resume_token is not None else None,
+                     resume_inputs=signature if resume_token is not None else None)
 
 
 @dataclass(frozen=True, slots=True)

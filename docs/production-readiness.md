@@ -465,3 +465,16 @@ start cells with normal geographic scheduling and no HTTP. Record graph
 size, activations, evaluations, pending state, uncertainty and elapsed
 full-refresh time; blocked download attempts are not network requests.
 No fixed runtime threshold or claim of live regional completeness.
+
+## S11e: slice geographic work before the first feasible route
+
+Apply the same cooperative joint map time slice to an evaluated Taxi
+snapshot without a common route. All ordinary no-route snap, repair,
+traffic and frontier eligibility decisions happen before yielding. If
+there are eligible extensions, publish a provisional no-ETA result,
+not a terminal unreachable result. The next refresh can extend the
+same cached map even during HTTP backoff; the initial snapshot is
+re-evaluated, and at least one actual extension is permitted before
+another slice. No change to pure Walking/Car or to geographic proof
+rules. A single expensive solve or mandatory load can still exceed
+this soft budget.

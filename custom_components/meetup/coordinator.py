@@ -2060,13 +2060,13 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # even if re-evaluating the initial snapshot already took >12 s.
             # This is scheduling only: no candidate is excluded, and the
             # returned route/coverage describe the same evaluated snapshot.
-            if (result and result.get('multimodal_joint_domain')
+            if (self.layered_taxi() and (result is None or result.get('multimodal_joint_domain'))
                     and time.monotonic()-search_started>=JOINT_MAP_SLICE_SECONDS
                     and (not resume_map_slice or frozenset(records)!=first_evaluated_keys)):
                 joint_map_budget_deferred=True
                 reason='Joint map time slice reached; continuing next refresh'
-                self.log('MAP joint time slice elapsed=%.3fs evaluations=%d; preserving current route',
-                         time.monotonic()-search_started,evaluations)
+                self.log('MAP joint time slice elapsed=%.3fs evaluations=%d route_available=%s; preserving evaluated map',
+                         time.monotonic()-search_started,evaluations,result is not None)
                 break
             if result and not progress_published and not result.get('within_tolerance'):
                 progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
@@ -4181,6 +4181,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         status='traffic_route_unavailable'
                     elif self.tile_progress.get('search_exhausted') and (self.tile_progress.get('snap_failed_sources') or self.tile_progress.get('gps_snap_network_pending')):
                         status='snap_unresolved'
+                    elif self.tile_progress.get('joint_map_budget_deferred'):
+                        status='provisional'
                     elif not (self.boundary_details or {}).get('graph_no_route') and status=='no_common_path':
                         status='provisional' if self.tile_progress.get('search_pending') else 'osm_search_incomplete'
             elif result['within_tolerance'] and self.map_conflicting():

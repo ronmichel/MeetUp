@@ -292,6 +292,50 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(second['travel_seconds'],first['travel_seconds'],places=6)
                 self.assertEqual(c.calls,[])
 
+    async def test_joint_map_slice_without_route_resumes_and_connects_real_roads(self):
+        import tempfile
+        import time
+        from unittest.mock import patch
+        from test_tiles import record
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY
+        from osm_fixtures import subset_raw
+        from tile_test.tiles import tile_bbox
+        from tile_test.search import point_tile
+        from tile_test.multimodal_joint_recovery import normal_domain_dominance
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,1000)
+            s,w,n,e=tile_bbox(KEY)
+            lat=(s+n)/2
+            # Two separate roads overhang the eastern boundary.
+            # Only the eastern tile contains the connecting way.
+            coords=[(lat-.001,e-.003),(lat-.001,e-.002),(lat-.001,e+.002),
+                    (lat+.001,e-.002),(lat+.001,e+.002)]
+            points[:]=[coords[0],coords[1],coords[3]]
+            self.assertEqual({point_tile(p) for p in points},{KEY})
+            neighbor=point_tile(coords[2])
+            self.assertNotEqual(neighbor,KEY)
+            data=raw(coords,[((1,2,3),{'maxspeed':'30'}),
+                             ((4,5),{'maxspeed':'30'}),
+                             ((3,5),{'maxspeed':'30'})])
+            for k in (KEY,neighbor):
+                c.tile_disk.write(k,record(k,subset_raw(data,tile_bbox(k))['elements'],when=time.time()))
+            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+                    patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
+                first=await c._calculate()
+                self.assertEqual(first['status'],'provisional')
+                self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
+                self.assertTrue(first['search_pending'])
+                self.assertFalse(first['search_exhausted'])
+                self.assertIsNone(first.get('travel_seconds'))
+                self.assertEqual(set(c.active_records),{KEY})
+                self.assertTrue(c.http_blocked(time.time()))
+                second=await c._calculate()
+                self.assertIn(neighbor,c.active_records)
+                self.assertIsNotNone(second.get('travel_seconds'))
+                self.assertFalse(second['within_tolerance'])
+                self.assertEqual(c.calls,[])
+
     async def test_real_refresh_advances_after_geographic_exhaustion(self):
         import tempfile
         from unittest.mock import patch

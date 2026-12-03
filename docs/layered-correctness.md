@@ -929,3 +929,20 @@ bounded, and all feasible configurations eventually participate.
 GPS sensitivity is stubbed only for this scheduler regression.
 Also preserve the previous sampled static incumbent on a same-generation
 memo refinement retry, not only on a recovery continuation batch.
+
+### AP14c1: multi-batch retention benchmark
+
+Measure the production static traffic-baseline compaction policy against
+full retention on the same physical synthetic grid and same bounded
+batch sizes, with four Taxi sources and no dynamic costs. Traffic flags
+deliberately prevent static-incumbent pruning so the small (13x13) grid
+evaluates all 81 configurations; the larger (65x65) grid evaluates three
+batches beyond the former graph-size gate. Use a conservative explicit
+open-node index to stress retained prefix labels. Separate processes
+report graph build, per-batch solve/bounds/compaction times, total time,
+process peak RSS, retained result/label/route-step counts, and one
+archived replay time. CI checks numerical equality and structural
+retention bounds, not noisy wall-clock or RSS thresholds. RSS includes
+the graph and transient working memory and is not an exact ledger-byte
+measurement. This does not benchmark external API latency or establish
+a full continuous or dynamic optimum.

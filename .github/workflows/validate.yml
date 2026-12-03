@@ -145,6 +145,54 @@ jobs:
       - name: Stress actual 600k-edge active car graph
         run: python scripts/benchmark_short_switch.py --repo "$GITHUB_WORKSPACE" --dense-old --require-subsecond
 
+  joint-continuation-performance:
+    name: Measure multi-batch joint recovery retention
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - name: Complete small ledger and regional multi-batch comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          for spec in "13 81" "65 3"; do
+            read -r side batches <<< "$spec"
+            python scripts/benchmark_joint_continuation.py --side "$side" --batches "$batches" --retain-all --output "$RUNNER_TEMP/full-$side.json"
+            python scripts/benchmark_joint_continuation.py --side "$side" --batches "$batches" --output "$RUNNER_TEMP/compact-$side.json"
+            python - "$RUNNER_TEMP/full-$side.json" "$RUNNER_TEMP/compact-$side.json" <<'PY'
+          import json,sys
+          a,b=(json.load(open(p)) for p in sys.argv[1:])
+          assert len(a['rows'])==len(b['rows'])
+          for x,y in zip(a['rows'],b['rows']):
+              for k in ('evaluated','deferred','new_branches'):
+                  assert x[k]==y[k], (k,x,y)
+              for k in ('meeting_seconds','loaded_lower_seconds','global_lower_seconds'):
+                  assert abs(x[k]-y[k])<=1e-6, (k,x,y)
+              assert y['full_rows']<=5 and y['full_rows']<=x['full_rows']
+              assert y['boundary_rows']<=x['boundary_rows']
+          if a['side']==13:
+              assert a['completed'] and b['completed']
+              assert b['rows'][-1]['evaluated']==81
+          else:
+              assert b['old_edge_work_proxy']>200000
+              assert b['rows'][-1]['evaluated']>5
+          assert b['replay_one_archived_s'] is not None
+          print('JOINT_CONTINUATION_COMPARISON',json.dumps({
+              'side':b['side'],'evaluated':b['rows'][-1]['evaluated'],
+              'full_total_s':a['total_s'],'compact_total_s':b['total_s'],
+              'full_peak_rss_mib':a['peak_process_rss_mib'],'compact_peak_rss_mib':b['peak_process_rss_mib'],
+              'full_boundary_rows':a['rows'][-1]['boundary_rows'],'compact_boundary_rows':b['rows'][-1]['boundary_rows'],
+              'compact_max_batch_s':b['max_batch_s'],'replay_one_s':b['replay_one_archived_s']}))
+          PY
+          done
+
   traffic-performance:
     name: Compare cold and incremental traffic matching
     if: github.event_name == 'pull_request'

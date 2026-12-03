@@ -246,6 +246,7 @@ class FactoredSensitivityTests(unittest.TestCase):
         self.assertEqual(reference['time_uncertainty_seconds'],result['time_uncertainty_seconds'])
 
     def test_regional_static_fixed_work_uses_settled_states_not_whole_graph(self):
+        JointSensitivityTests.setup_model(self)
         # A short local solution plus many irrelevant disconnected roads.
         # Artificially lower the work budget to exercise the regional path
         # without requiring a slow, large graph in every unit test.
@@ -272,6 +273,7 @@ class FactoredSensitivityTests(unittest.TestCase):
         self.assertEqual(measured['uncertainty_scenarios'],reference['uncertainty_scenarios'])
 
     def test_regional_actual_work_exhaustion_publishes_no_partial_range(self):
+        JointSensitivityTests.setup_model(self)
         from tile_test.multimodal_joint_recovery import iter_joint_recoveries
         from tile_test.multimodal_adapters import LocalProblem
         from dataclasses import replace

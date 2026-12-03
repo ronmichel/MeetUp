@@ -1,4 +1,4 @@
-"""Provider-independent nearest public vehicle hypothesis and recovery."""
+"""Provider-independent longest local public network hypothesis and recovery."""
 import unittest
 from types import SimpleNamespace as NS
 from test_car_profile import raw,profiles,CAR_CAP_KMH
@@ -15,19 +15,19 @@ class IterativeGPSTests(unittest.TestCase):
         e=xy(0,160);f=xy(600,160);g=xy(0,800);h=xy(1500,800)
         return a,(a,b,c,d,e,f,g,h),[((1,2),{}),((3,4),{}),((5,6),{}),((7,8),{})]
 
-    def test_longer_remote_network_cannot_displace_nearest_public_root(self):
+    def test_iterative_longest_network_within_bounded_comparison_radius(self):
         a,points,ways=self.fixture()
         car=profiles(raw(points,ways))['car']
         for radius,competitors in ((5.,0),(100.,1),(200.,2),(900.,3)):
             choices,others=strict_gps_choices(car,a,radius)
             self.assertEqual(len(choices),1)
-            self.assertEqual(choices[0][0],0)
+            self.assertEqual(choices[0][0],competitors)
             self.assertEqual(len(others),competitors)
         normal,_=strict_gps_choices(car,a,5.,comparison_radius=200.)
         wide,_=strict_gps_choices(car,a,200.,comparison_radius=200.)
-        self.assertEqual(normal,wide)
-        # A missing nearby root, unlike a valid normal root, may require
-        # a wider positional hypothesis.
+        self.assertFalse(normal)
+        self.assertEqual(wide[0][0],2)
+        # A farther winning network is admitted only by the wider stage.
         p=xy(0,120)
         self.assertFalse(strict_gps_choices(car,p,5.)[0])
         self.assertTrue(strict_gps_choices(car,p,200.)[0])
@@ -45,15 +45,14 @@ class IterativeGPSTests(unittest.TestCase):
         a,points,ways=self.fixture()
         before=profiles(raw(points,ways[:2]))['car']
         old,competing=strict_gps_choices(before,a,100.)
-        self.assertEqual(old[0][0],0)
-        # Loading additional connections changes component sizes but
-        # must not move a valid nearest vehicle projection.
+        self.assertEqual(old[0][0],1)
+        # Additional connections may change which local component wins.
         after=profiles(raw(points,ways[:2]+[((2,8),{})]))['car']
         new,_=strict_gps_choices(after,a,100.)
         self.assertEqual(new[0][0],0)
-        open_node=before.graph.nodes[3]
+        open_node=before.graph.nodes[2]
         key=point_tile(open_node)
-        pending,keys,count=gps_component_frontier(before,competing,((3,open_node),),(NS(key=key),))
+        pending,keys,count=gps_component_frontier(before,competing,((2,open_node),),(NS(key=key),))
         self.assertTrue(pending);self.assertEqual(count,1)
         self.assertIn(key,keys)
 
@@ -78,9 +77,9 @@ class IterativeGPSTests(unittest.TestCase):
         roots,competing=strict_gps_choices(car,a,100.)
         self.assertTrue(competing)
         h.projections=tuple(roots);h.competing_components=frozenset(competing)
-        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(False,(),0))
+        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(True,(key,),1))
         p=car.graph.nodes[3];key=point_tile(p)
-        self.assertEqual(joint_gps_frontier(car,(good,),((3,p),),(NS(key=key),)),(True,(key,),1))
+        self.assertEqual(joint_gps_frontier(car,(good,),((3,p),),(NS(key=key),)),(False,(),0))
 
     def test_pure_car_reference_recovers_missing_root_in_wider_domain(self):
         a,points,ways=self.fixture()

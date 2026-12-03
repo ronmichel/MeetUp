@@ -44,7 +44,7 @@ class StatusTests(unittest.TestCase):
 
     def test_missing_key_result_is_an_uncertified_estimate(self):
         out=self.publish(example(**{**self.proof,'traffic_status':'unavailable','traffic_reason':'no_api_key'}))
-        self.assertEqual(out['status'],'traffic_data_incomplete')
+        self.assertEqual(out['status'],'traffic_api_key_missing')
         self.assertEqual(out['traffic_action_status'],'traffic_api_key_missing')
         self.assertTrue(out['route_available']);self.assertTrue(out['estimate'])
         self.assertFalse(out['traffic_model_within_tolerance'])

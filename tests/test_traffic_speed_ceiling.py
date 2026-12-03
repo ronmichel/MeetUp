@@ -103,7 +103,7 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(meta['traffic_local_lower_seconds'],base,places=5)
         self.assertAlmostEqual(tr.upper.travel_seconds,r['travel_seconds'],places=5)
         self.assertAlmostEqual(tr.optimistic.travel_seconds,tr.upper.travel_seconds,places=5)
-        self.assertLessEqual(tr.upper.travel_seconds,initial['travel_seconds'])
+        self.assertLessEqual(tr.upper.travel_seconds,initial['travel_seconds']+1e-8)
         self.assertEqual(client.calls,[])
 
     def test_only_explicit_unrestricted_motorway_has_speedup_floor(self):

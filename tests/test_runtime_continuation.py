@@ -216,7 +216,9 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertEqual(traversal_coverage({(0,True):green},[segment]),(False,False,True))
         vector=Observation(10.,10.,10.,'vector',covered=((0.,.6),),fallback=((.6,1.),))
         self.assertFalse(traversal_coverage({(0,True):vector},[(0,True,0.,.5)])[0])
-        self.assertTrue(traversal_coverage({(0,True):vector},[segment])[0])
+        self.assertEqual(traversal_coverage({(0,True):vector},[segment]),(False,False,False))
+        unmonitored=Observation(10.,10.,10.,'unmonitored')
+        self.assertEqual(traversal_coverage({(0,True):unmonitored},[segment]),(False,False,False))
         partial=Observation(10.,10.,float('inf'),'partial_vector',covered=((0.,.6),))
         self.assertTrue(missing_cost_advantage({(0,True):partial},[segment]))
         self.assertFalse(missing_cost_advantage({(0,True):partial},[(0,True,0.,.5)]))
@@ -312,8 +314,11 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
             lat=(s+n)/2
             # Two separate roads overhang the eastern boundary.
             # Only the eastern tile contains the connecting way.
-            coords=[(lat-.001,e-.003),(lat-.001,e-.002),(lat-.001,e+.002),
-                    (lat+.001,e-.002),(lat+.001,e+.002)]
+            # Keep the second road outside even the wider GPS comparison
+            # radius of the other sources; only the neighboring connector
+            # can resolve the disconnected graph, not a GPS remap.
+            coords=[(lat-.004,e-.003),(lat-.004,e-.002),(lat-.004,e+.002),
+                    (lat+.004,e-.002),(lat+.004,e+.002)]
             points[:]=[coords[0],coords[1],coords[3]]
             self.assertEqual({point_tile(p) for p in points},{KEY})
             neighbor=point_tile(coords[2])

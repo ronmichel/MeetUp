@@ -110,7 +110,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                         continue
                     if isinstance(e,sensor.MeetingStatus):
                         self.assertTrue(e.available)
-                        self.assertEqual(e.native_value,'traffic_data_incomplete')
+                        self.assertEqual(e.native_value,'traffic_data_incomplete' if reason=='unobserved_or_ambiguous_path' else expected)
                     elif isinstance(e,(sensor.MeetingTime,sensor.IndividualTime)):
                         self.assertTrue(e.available)
                         self.assertIsNotNone(e.native_value)
@@ -169,7 +169,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.data['route_available']);static=c.data['travel_seconds']
             c.set_traffic(0,True);self.assertTrue(c.data['mode_change_pending'])
             c.data=await c._async_update_data()
-            self.assertEqual(c.data['status'],'traffic_data_incomplete')
+            self.assertEqual(c.data['status'],'traffic_api_key_missing')
             self.assertEqual(c.data['traffic_action_status'],'traffic_api_key_missing')
             self.assertTrue(c.data['route_available'])
             self.assertAlmostEqual(c.data['travel_seconds'],static,places=6)

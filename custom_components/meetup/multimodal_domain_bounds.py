@@ -106,6 +106,40 @@ def _loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
     return min(bounds,default=0.),caps
 
 
+def _loaded_source_domains(plan,modes,normal,expanded,car_expanded):
+    """Union of all conditional start domains on THIS frozen graph.
+
+    A recorded nonempty normal Car choice cannot be replaced by wider
+    recovery. Missing hypotheses (including compacted/deferred rows)
+    retain the whole permitted radius, never the winner's attachments.
+    Native Taxi has a distinct, frozen normal vehicle hypothesis.
+    Walking alternatives retain their full physical access radius.
+    """
+    known=_hypotheses(plan)
+    rows=[]
+    for i,mode in enumerate(modes):
+        domains=[]
+        if mode in ('walking','taxi'):
+            domains.append(('walking',expanded[i],None))
+        if mode in ('car','taxi'):
+            wide=max(expanded[i] if mode=='car' else normal[i],car_expanded[i])
+            h=known.get((i,'car',normal[i]))
+            if h is not None and h.projections:
+                domains.append(('car',normal[i],h.projections))
+            elif h is not None and wide==normal[i]:
+                domains.append(('car',wide,h.projections))
+            else:
+                # A wider Car attempt can establish a missing root.
+                # Without the normal record do not infer its absence.
+                wider=known.get((i,'car',wide)) if h is not None else None
+                domains.append(('car',wide,wider.projections if wider is not None else None))
+        if mode=='taxi':
+            h=known.get((i,'taxi',normal[i]))
+            domains.append(('car',normal[i],h.projections if h is not None else None))
+        rows.append(tuple(domains))
+    return tuple(rows)
+
+
 def _time_index(profile,*,walking_speed=None,traffic=False):
     """Undirected time relaxation on existing indices, no graph copy.
 
@@ -148,7 +182,7 @@ def _weighted_floor(indices,groups,end,budget,cancel):
 
 
 def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_roots,cancel,
-                 weighted_budget=0,foot=None,traffic=False):
+                 weighted_budget=0,foot=None,traffic=False,source_domains=None):
     """Drop all connector costs and restrictions, not entire route choices.
 
     Include both endpoints of EVERY edge within an outward-expanded GPS
@@ -162,15 +196,20 @@ def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_ro
     indices=tuple(_index(p,False) for p in ps)
     if any(i is None for i in indices) or any('spatial_index' not in vars(p.graph) for p in ps):
         return 0.,0,'index_unavailable'
-    def roots(point,radius):
+    def roots(point,radius,domains=None):
         result=set()
-        for p in ps:
+        if domains is None:domains=(('walking',radius,None),('car',radius,None))
+        for name,r,projections in domains:
             check_cancelled(cancel)
-            for j,_,_ in radius_snaps(p.graph,point,radius+SAFETY_M,physical_connector=False):
+            p=profiles[name]
+            choices=(radius_snaps(p.graph,point,r+SAFETY_M,physical_connector=False)
+                     if projections is None else projections)
+            for j,_,_ in choices:
                 e=p.graph.edges[j];result.update((e.u,e.v))
                 if len(result)>max_roots:return None
         return result
-    groups=tuple(roots(p,r) for p,r in zip(points,radii))
+    groups=tuple(roots(p,r,None if source_domains is None else source_domains[i])
+                 for i,(p,r) in enumerate(zip(points,radii)))
     if any(not g for g in groups):return 0.,0,'root_domain_unavailable'
     end=None
     if target is not None:
@@ -298,6 +337,7 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
                              target_point=None,clean=False,open_nodes=None,physical_geometry=False,
                              max_arcs=200000,max_settled=8192,max_roots=8192,max_open=8192,
                              max_edges=100000,max_weighted_settled=4096,max_outside_splits=1024,
+                             max_gps_settled=4096,
                              cancel=None,traffic=False):
     """Bounds for all stages, continuous transfers and deferred branches.
 
@@ -309,7 +349,7 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     It does NOT assume that the current strict root persists on expansion.
     These scopes are not interchangeable.
     """
-    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges,max_weighted_settled,max_outside_splits)):
+    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges,max_weighted_settled,max_outside_splits,max_gps_settled)):
         raise ValueError('Invalid continuous bound budget')
     points=tuple(map(tuple,points));modes=tuple(modes);foot=tuple(foot)
     normal=tuple(normal);expanded=tuple(expanded);car_expanded=tuple(car_expanded)
@@ -332,6 +372,21 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
                                    caps,budget=max_settled,max_roots=max_roots,cancel=cancel,
                                    weighted_budget=max_weighted_settled,foot=foot,traffic=traffic)
+    # Strict/current root selection is not stable under map expansion.
+    # Preserve the full-envelope bound for the known-source extension
+    # scope. Tighten only the loaded scope, on a separate small budget.
+    extension_graph=graph
+    if max_settled and max_gps_settled and isfinite(graph) and reason not in (
+            'index_unavailable','root_domain_unavailable','target_domain_unavailable'):
+        domains=_loaded_source_domains(plan,modes,normal,expanded,car_expanded)
+        tight,n,tight_reason=_union_graph(profiles,points,radii,target,
+                 expanded[-1] if target is not None else None,caps,
+                 budget=(max_gps_settled+1)//2,weighted_budget=max_gps_settled//2,
+                 foot=foot,traffic=traffic,max_roots=max_roots,cancel=cancel,
+                 source_domains=domains)
+        settled+=n
+        if tight>graph:
+            graph=tight;reason='gps_domain_'+tight_reason
     best=plan.best
     if best is not None:
         upper=best.lifted.result.travel_seconds
@@ -339,16 +394,16 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
         # premise disagrees with a known real witness. Never publish an
         # infinite local bound against a finite route.
         if graph>upper+1e-6:
-            graph=0.;reason='inconsistent_with_witness'
+            graph=0.;extension_graph=0.;reason='inconsistent_with_witness'
         if actual_air>upper+1e-6:
             actual_air=global_floor;caps=physical_caps
-            graph=0.;reason='inconsistent_speed_or_gps_model'
+            graph=0.;extension_graph=0.;reason='inconsistent_speed_or_gps_model'
     full_points=points+(() if target is None else (target,))
     full_caps=caps+(() if target is None else (0.,))
     full_free=free+(() if target is None else (0.,))
     # Future strict roots may differ even on known edges. Do not reuse
     # actual_air for the additive-extension scope.
-    full_loaded=max(graph,_air(full_points,full_caps,full_free))
+    full_loaded=max(extension_graph,_air(full_points,full_caps,full_free))
     outside,outside_reason=_outside(profiles,points,physical_caps,free,target,open_nodes,
                                   clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel,
                                   max_splits=max_outside_splits)

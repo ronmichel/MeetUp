@@ -704,3 +704,18 @@ its coarse bound; optional subdivision exhaustion never truncates the
 incidence enumeration. No new graph vertices, transfer rules, routing
 choices or global proof claims. Tests cover true interior zero, fixed
 and heterogeneous moving cases, sampled point floors, and budget limits.
+
+## S11h4: narrower frozen GPS root union, separate from extension bounds
+
+Add a bounded loaded-only graph floor over mode-specific start domains.
+Walking roots use their full physical access radius on the walking
+profile; strict Car roots use recorded normal projections when present,
+or wider recovery choices only when the normal hypothesis is known
+empty. Unexamined or compacted hypotheses keep their full permitted
+radius. Native Taxi contributes its independent frozen normal vehicle
+roots plus the pure Car and Walking reference opportunities. Take the
+maximum of the existing full-envelope floor and the new loaded-only
+floor (4096 extra settled states, shared distance/time passes). Keep the
+original full-envelope graph floor for additive extension: a new way can
+change the strict GPS choice even on previously known edges. No global
+certificate, routing choice, snap rule or PBF dependency changes.

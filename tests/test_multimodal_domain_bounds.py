@@ -49,7 +49,7 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         p,q,pp,plan=self.fixture()
         with patch('tile_test.multimodal_domain_bounds._union_graph',return_value=(10.,7,'work_limit')) as graph:
             b=continuous_domain_bounds(pp,plan,(p,q),('taxi','car'),(1.,1.),(5.,5.),(5.,505.),(505.,505.),
-                         physical_geometry=True,clean=True,open_nodes=(),max_edges=0,max_settled=7)
+                         physical_geometry=True,clean=True,open_nodes=(),max_edges=0,max_settled=7,max_gps_settled=0)
         graph.assert_called_once()
         self.assertEqual(graph.call_args.kwargs['budget'],7)
         self.assertEqual((b.graph_seconds,b.settled,b.graph_reason),(10.,7,'work_limit'))
@@ -236,6 +236,43 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         result=_outside(pp,(xy(0),),(10.,),(0.,),xy(0),tuple(g.nodes.items()),
                         clean=True,max_open=10,max_edges=8,max_splits=1,cancel=None)
         self.assertEqual(result,(0.,'complete'))
+
+    def test_loaded_gps_domain_keeps_unknown_and_wider_car_alternatives(self):
+        from tile_test.multimodal_domain_bounds import _loaded_source_domains
+        def branch(mode,radius,projections):
+            h=NS(source_index=0,radius=radius,projections=projections)
+            return NS(reference_modes=(mode,),reference=NS(domain=NS(strict_hypotheses=(h,))))
+        normal=(5.,);expanded=(20.,);wide=(500.,)
+        roots=((3,.5,2.),)
+        taxi=branch('taxi',5.,roots)
+        # Native Taxi cannot stand in for the deferred pure Car row.
+        domains=_loaded_source_domains(NS(branches=(taxi,)),('taxi',),normal,expanded,wide)
+        self.assertEqual(domains,((('walking',20.,None),('car',500.,None),('car',5.,roots)),))
+        car=branch('car',5.,((8,.1,3.),))
+        domains=_loaded_source_domains(NS(branches=(taxi,car)),('taxi',),normal,expanded,wide)
+        self.assertEqual(domains[0][1],('car',5.,((8,.1,3.),)))
+        missing=branch('car',5.,())
+        recovered=branch('car',500.,((9,.2,200.),))
+        domains=_loaded_source_domains(NS(branches=(taxi,missing,recovered)),('taxi',),normal,expanded,wide)
+        self.assertEqual(domains[0][1],('car',500.,((9,.2,200.),)))
+        self.assertEqual(_loaded_source_domains(NS(branches=()),('walking',),normal,expanded,wide),
+                         ((('walking',20.,None),),))
+
+    def test_loaded_gps_floor_does_not_strengthen_extension_scope(self):
+        p,q,pp,plan=self.fixture()
+        args=(pp,plan,(p,q),('taxi','car'),(1.,1.),(5.,5.),(5.,505.),(505.,505.))
+        with patch('tile_test.multimodal_domain_bounds._union_graph',return_value=(0.,1,'complete')):
+            baseline=continuous_domain_bounds(*args,physical_geometry=True,clean=True,open_nodes=(),
+                                              max_gps_settled=0)
+        with patch('tile_test.multimodal_domain_bounds._union_graph',
+                   side_effect=((0.,1,'complete'),(20.,2,'complete'))) as solver:
+            tight=continuous_domain_bounds(*args,physical_geometry=True,clean=True,open_nodes=())
+        self.assertEqual(tight.graph_seconds,20.)
+        self.assertEqual(tight.graph_reason,'gps_domain_complete')
+        self.assertEqual(tight.settled,3)
+        self.assertEqual(tight.conditional_seconds,baseline.conditional_seconds)
+        self.assertEqual(tight.global_seconds,baseline.global_seconds)
+        self.assertIn('source_domains',solver.call_args.kwargs)
 
     def test_all_domain_graph_uses_deferred_hypotheses_not_winning_roots(self):
         from tile_test.multimodal_domain_bounds import _union_graph

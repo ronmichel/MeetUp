@@ -20,7 +20,7 @@ from .osm_sources import fallback_endpoints, query_for as osm_query_for
 from .overpass import (OSMResponseError, FetchDeferred, retry_delay, retry_after_seconds,
                        sanitize_budget, query_for, parse_map, MAX_RETRY_AFTER, QUERY_TIMEOUT)
 from .presentation import (position_quality, plan_inputs, build_departure_plan, add_schedule,
-                           presentation_status, hide_static_traffic_result, apply_green_eta,
+                           presentation_status, apply_green_eta,
                            classify_published_model, publication_data, SCHEDULE_KEYS, SCHEDULE_INTERVAL_SECONDS)
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN

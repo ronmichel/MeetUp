@@ -331,3 +331,6 @@ interval. A missing route is null, not zero or proof of impossibility.
 Do not publish partial tables on work/time exhaustion. This first diagnostic
 is deliberately limited to the native normal domain; wider recovered roots
 and unverified traffic estimates are not certified by it.
+
+S10b follow-up: expand conditional individual ETA rows to effective source
+order, inserting null for stationary or co-located non-routed sources.

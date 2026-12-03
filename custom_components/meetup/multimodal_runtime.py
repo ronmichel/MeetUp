@@ -1077,6 +1077,8 @@ async def estimate_layered(c,points,result,accuracy):
         import logging
         logging.getLogger(__name__).exception('Joint layered GPS sensitivity failed')
         data=base;data['uncertainty_status']='error'
+    if 'uncertainty_hypothesis_seconds' in data:
+        data['uncertainty_hypothesis_seconds']=inp.expand(data['uncertainty_hypothesis_seconds'],None)
     data['input_gps_accuracy_m']=list(accuracy)
     c._uncertainty_elapsed=time.monotonic()-started
     if data['uncertainty_status']!='time_limit':

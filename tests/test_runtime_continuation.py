@@ -197,9 +197,27 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
             return NS(traffic=NS(nominal=NS(travel_seconds=seconds,routes=routes)))
         a,b,c=row(30.),row(20.),row(1.,())
         comparison=NS(evaluated=(a,b,c,NS(traffic=NS(nominal=None))))
-        self.assertIs(faster_nominal_row(comparison,40.),b)
-        self.assertIsNone(faster_nominal_row(comparison,20.))
-        self.assertIsNone(faster_nominal_row(None,40.))
+        self.assertIs(faster_nominal_row(comparison,40.,lambda r:True),b)
+        self.assertIs(faster_nominal_row(comparison,40.,lambda r:r is a),a)
+        self.assertIsNone(faster_nominal_row(comparison,20.,lambda r:True))
+        self.assertIsNone(faster_nominal_row(None,40.,lambda r:True))
+
+    def test_missing_traffic_is_not_observed_interval_uncertainty(self):
+        from tile_test.traffic.optimization import traversal_coverage,missing_cost_advantage
+        from tile_test.traffic.matching import Observation
+        segment=(0,True,0.,1.)
+        self.assertEqual(traversal_coverage({},[segment]),(True,True,False))
+        self.assertTrue(missing_cost_advantage({},[segment]))
+        green=Observation(10.,10.,14.,'raster_green')
+        self.assertFalse(missing_cost_advantage({(0,True):green},[segment]))
+        self.assertEqual(traversal_coverage({(0,True):green},[segment]),(False,False,True))
+        vector=Observation(10.,10.,10.,'vector',covered=((0.,.6),),fallback=((.6,1.),))
+        self.assertFalse(traversal_coverage({(0,True):vector},[(0,True,0.,.5)])[0])
+        self.assertTrue(traversal_coverage({(0,True):vector},[segment])[0])
+        partial=Observation(10.,10.,float('inf'),'partial_vector',covered=((0.,.6),))
+        self.assertTrue(missing_cost_advantage({(0,True):partial},[segment]))
+        self.assertFalse(missing_cost_advantage({(0,True):partial},[(0,True,0.,.5)]))
+        self.assertFalse(missing_cost_advantage({(0,True):green},[segment,(1,True,0.,1.)]))
 
 
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):

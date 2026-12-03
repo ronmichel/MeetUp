@@ -9,7 +9,8 @@ from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, pos
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
-from .optimization import bounds_and_incumbent, stop_support, witness, known_arc, known_open, known_departure_open
+from .optimization import (bounds_and_incumbent, stop_support, witness, known_arc, known_open,
+                           known_departure_open, traversal_coverage, missing_cost_advantage)
 
 from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
@@ -552,7 +553,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     # actual matched costs and OSM free-flow on missing observations.
     # Never select the relaxed lower search itself as a feasible route.
     estimate_selected=bool(result is not None and incumbent is not None
-                           and result['travel_seconds']<incumbent['travel_seconds']-1e-7)
+                           and result['travel_seconds']<incumbent['travel_seconds']-1e-7
+                           and missing_cost_advantage(obs,(step for i in sources for step in result['route_paths'][i])))
     if incumbent is not None and not estimate_selected:
         result=incumbent
         bounds=optimistic_bounds
@@ -613,6 +615,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
               traffic_estimate_selected=estimate_selected,
+              traffic_data_incomplete=bool(result and traversal_coverage(obs,
+                  (step for i in sources for step in result['route_paths'][i]))[0]),
               traffic_start_blocked_sources=[blocked_start[0]+1] if blocked_start is not None else [],
               traffic_start_blocked_confirmed=blocked_confirmed,
               traffic_blocked_start_target_m=blocked_target_m,

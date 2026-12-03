@@ -22,6 +22,42 @@ def known_arc(o):
             or (o.state=='ambiguous' and isfinite(o.hi)))
 
 
+def traversal_coverage(obs, segments):
+    """Distinguish absent data from measured intervals on actual traversals.
+
+    Returns (incomplete observations, unbounded missing costs, bounded
+    interval/ambiguous evidence). Attachment support and unused reverse
+    directions are deliberately not traversals. A matched vector tile
+    with no observation has conditional free-flow cost, not live coverage.
+    """
+    incomplete=missing=interval=False
+    for j,f,a,b in segments:
+        lo,hi=sorted((a,b))
+        if hi-lo<=1e-9:continue
+        o=obs.get((j,f))
+        if o is None or o.state in ('unknown','raster_unknown','raster_needs_vector'):
+            incomplete=missing=True
+        elif o.state=='partial_vector':
+            covered=sum(max(0.,min(hi,r)-max(lo,l)) for l,r in o.covered)
+            incomplete=True
+            if covered<hi-lo-1e-6:missing=True
+        elif o.state in ('ambiguous','raster_estimate'):
+            incomplete=interval=True
+        elif o.state=='unmonitored':
+            incomplete=True
+        else:
+            if o.state=='raster_green':interval=True
+            if sum(max(0.,min(hi,r)-max(lo,l)) for l,r in o.fallback)>1e-6:
+                incomplete=True
+    return incomplete,missing,interval
+
+
+def missing_cost_advantage(obs, segments):
+    """Do not confuse a lower endpoint of observed uncertainty with free flow."""
+    _,missing,interval=traversal_coverage(obs,segments)
+    return missing and not interval
+
+
 def known_open(obs, profile, edge, fraction=None):
     for a in profile.by_edge[edge]:
         o=obs.get((a.edge,a.forward))

@@ -108,8 +108,12 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(e.available)  # no source state in this fixture
                         self.assertIsNone(e.latitude)
                         continue
-                    self.assertTrue(e.available)
-                    if isinstance(e,sensor.MeetingStatus): self.assertEqual(e.native_value,'traffic_data_incomplete')
+                    if isinstance(e,sensor.MeetingStatus):
+                        self.assertTrue(e.available)
+                        self.assertEqual(e.native_value,'traffic_data_incomplete')
+                    elif isinstance(e,(sensor.MeetingTime,sensor.IndividualTime)):
+                        self.assertTrue(e.available)
+                        self.assertIsNotNone(e.native_value)
 
     def test_evaluated_partial_unmonitored_and_local_results_remain_visible(self):
         mod=fixtures.get_coordinator()

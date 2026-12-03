@@ -127,12 +127,15 @@ class JointLazyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(decisions[-1][1])
         self.assertEqual(meta['traffic_reason'],'osm_first')
         self.assertTrue(meta['traffic_pending'])
-        self.assertEqual(result['travel_seconds'],meta['traffic_incumbent_seconds'])
+        self.assertTrue(meta['traffic_estimate_selected'])
+        self.assertTrue(meta['traffic_data_incomplete'])
+        self.assertLess(result['travel_seconds'],meta['traffic_incumbent_seconds'])
         self.assertGreater(meta['traffic_local_gap_seconds'],10)
         pinned=run.snapshot['vector',a]
         result2,_,meta2,_=await route(client,{},run,p,self.execute,args,r,bb,{0})
         self.assertEqual(client.calls,[('vector',a),('raster',b),('vector',b)])
-        self.assertLess(result2['travel_seconds'],result['travel_seconds'])
+        self.assertLessEqual(result2['travel_seconds'],result['travel_seconds']+1e-7)
+        self.assertLess(meta2['traffic_incumbent_seconds'],meta['traffic_incumbent_seconds'])
         self.assertLessEqual(meta2['traffic_local_gap_seconds'],1e-8)
         self.assertIs(run.snapshot['vector',a],pinned)
         self.assertNotIn(('vector',c),client.calls)
@@ -266,11 +269,10 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
                 result,checked,reason=await c.search_tiles(points)
                 self.assertIsNotNone(result)
                 missing=('osm',tile_bbox((b[2],b[1])))
-                # With no wider comparison domain, the first static
-                # corridor is sufficient; congestion discovers the
-                # missing OSM cell. With a wider GPS domain the same
-                # cell must be loaded BEFORE the first traffic request.
-                prefix=[('vector',a),missing] if not recovery else [missing,('vector',a)]
+                # A valid nearby vehicle root is not displaced by a
+                # wider recovery radius. Congestion still triggers map
+                # expansion before the second traffic batch.
+                prefix=[('vector',a),missing]
                 self.assertEqual(timeline,prefix+[('raster',b),('vector',b)])
                 self.assertTrue(result['traffic_joint_model_within_tolerance'])
                 self.assertTrue(checked)

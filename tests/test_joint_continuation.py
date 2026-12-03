@@ -245,10 +245,10 @@ class JointContinuationTests(unittest.TestCase):
 
     def test_archived_traffic_replay_preserves_wider_car_hypothesis(self):
         from tile_test.multimodal_global import restore_traffic_window
-        # Small nearest public road versus a longer component outside
-        # the initial radius, but within the wider Car comparison radius.
+        # No eligible road within the initial radius; recover the
+        # nearest vehicle root only in the wider Car radius.
         points=[xy(0),xy(10),xy(0,30),xy(500,30)]
-        pp=profiles(raw(points,[((1,2),{}),((3,4),{'maxspeed':'36'})]))
+        pp=profiles(raw(points,[((3,4),{'maxspeed':'36'})]))
         coverage=TileCoverage(frozenset({KEY}))
         args=(pp,coverage,(points[0],),('taxi',),(1.4,),(5.,100.),(100.,100.))
         token=object()

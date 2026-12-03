@@ -16,7 +16,7 @@ from ..driving import CostOverlay
 from ..multimodal import Layer,Segment,Transfer,LocalResult
 from ..multimodal_split import SplitTopology,candidate_transfers
 from ..tile_grid import xyz_bbox
-from .optimization import known_arc
+from .optimization import known_arc,traversal_coverage,missing_cost_advantage
 
 _LOG=DetailLogger(__name__)
 
@@ -147,6 +147,11 @@ def path_evidence(result,sources,profile):
     return tuple(out)
 
 
+def nominal_uses_missing_traffic(result,problem,profile,obs):
+    return missing_cost_advantage(obs,((s.edge,s.forward,s.start,s.end)
+        for _,segments in path_evidence(result,problem.sources,profile) for s in segments))
+
+
 def path_metadata(result,problem,profiles,traffic,matcher):
     rows=path_evidence(result,problem.sources,profiles['car'])
     keys=set().union(*(row[0] for row in rows)) if rows else set()
@@ -172,6 +177,8 @@ def path_metadata(result,problem,profiles,traffic,matcher):
                 fallback_m+=profiles['car'].graph.edges[step.edge].length*sum(
                     max(0.,min(hi,b)-max(lo,a)) for a,b in o.fallback)
     data['traffic_path_osm_gap_fallback_m']=fallback_m
+    data['traffic_data_incomplete']=traversal_coverage(obs,((s.edge,s.forward,s.start,s.end)
+        for _,segments in rows for s in segments))[0]
     if result is traffic.upper and states.get('raster_green'):
         times=list(result.individual_seconds)
         for i,(_,segments) in enumerate(rows):

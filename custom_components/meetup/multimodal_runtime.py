@@ -26,7 +26,7 @@ from .routing import distance,interpolate,SnapError
 from .search import SAFETY_M
 from .traffic.lazy import Run
 from .traffic.matching import Matcher
-from .traffic.multimodal import path_metadata,needed
+from .traffic.multimodal import path_metadata,needed,nominal_uses_missing_traffic
 from .traffic.scenario import capture_scenario_traffic
 from .uncertainty import empty_estimate
 
@@ -454,12 +454,12 @@ def retain_traffic_sample(old,key,current,candidates):
     return replace(current,chosen=replace(row,problem=problem,result=result))
 
 
-def faster_nominal_row(comparison,seconds):
+def faster_nominal_row(comparison,seconds,eligible):
     """Select an estimated route separately from the verified incumbent."""
     if comparison is None:return None
     return min((row for row in comparison.evaluated
                 if row.traffic.nominal is not None and row.traffic.nominal.routes
-                and row.traffic.nominal.travel_seconds<seconds-1e-7),
+                and row.traffic.nominal.travel_seconds<seconds-1e-7 and eligible(row)),
                key=lambda row:row.traffic.nominal.travel_seconds,default=None)
 
 
@@ -792,7 +792,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 # Preserve the verified winner/rotation and sampled upper
                 # separately. Publish the fastest current point estimate
                 # if its free-flow/nominal model improves the displayed ETA.
-                nominal_row=faster_nominal_row(joint_traffic,selected.travel_seconds)
+                nominal_row=faster_nominal_row(joint_traffic,selected.travel_seconds,lambda row:
+                    nominal_uses_missing_traffic(row.traffic.nominal,
+                        row.traffic.problem if row.traffic.problem is not None else row.branch.lifted.problem,
+                        profiles['car'],row.traffic.observations))
                 if nominal_row is not None:
                     branch=nominal_row.branch;traffic=nominal_row.traffic
                     outcome=branch.lifted

@@ -78,7 +78,9 @@ class IterativeGPSTests(unittest.TestCase):
         roots,competing=strict_gps_choices(car,a,100.)
         self.assertTrue(competing)
         h.projections=tuple(roots);h.competing_components=frozenset(competing)
-        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(True,(key,),1))
+        self.assertEqual(joint_gps_frontier(car,(good,),open_nodes,candidates),(False,(),0))
+        p=car.graph.nodes[3];key=point_tile(p)
+        self.assertEqual(joint_gps_frontier(car,(good,),((3,p),),(NS(key=key),)),(True,(key,),1))
 
     def test_pure_car_reference_recovers_missing_root_in_wider_domain(self):
         a,points,ways=self.fixture()

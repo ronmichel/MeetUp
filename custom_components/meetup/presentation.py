@@ -193,10 +193,11 @@ def mark_incomplete_traffic(out):
     states=out.get('traffic_path_states') or {}
     missing=any(states.get(k,0) for k in ('unknown','unmonitored','partial_vector',
         'vector_fallback','raster_unknown','raster_needs_vector','raster_estimate','ambiguous'))
-    incomplete=bool(out.get('traffic_data_incomplete') or missing
+    incomplete=bool(out.get('traffic_data_incomplete',missing or
+        (out.get('traffic_path_osm_gap_fallback_m') or 0.)>1e-8)
+        or out.get('traffic_estimate_selected')
         or out.get('traffic_snapshot_expired')
         or out.get('traffic_path_model_complete') is False
-        or out.get('traffic_path_osm_gap_fallback_m',0.)>1e-8
         or out.get('traffic_status') in ('pending','unavailable','paused_or_cache_only'))
     if out.get('multimodal_no_car_traffic') and out.get('traffic_path_model_complete'):
         incomplete=False

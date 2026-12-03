@@ -120,6 +120,7 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
             found,competing=strict_gps_choices(profiles['car'],points[i],radius,
                                                comparison_radius=search_radius)
             strict_cache[key]=StrictGPSHypothesis(i,points[i],radius,tuple(found),frozenset(competing))
+            while len(strict_cache)>128:strict_cache.pop(next(iter(strict_cache)))
         return strict_cache[key]
     strict={};normal_strict={}
     for i,m in enumerate(modes):

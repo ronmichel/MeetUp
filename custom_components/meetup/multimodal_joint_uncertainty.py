@@ -10,7 +10,7 @@ from time import monotonic
 
 from .cancellation import check_cancelled
 from .driving import CAR_CAP_KMH
-from .multimodal_joint_recovery import iter_joint_recoveries,reference_configurations
+from .multimodal_joint_recovery import iter_joint_recoveries,reference_configurations,RecoveryGeometryCache
 from .multimodal_recovery import joint_gps_frontier
 from .multimodal_uncertainty import (SensitivityBudgetExceeded,at_exact_point,exact_targets)
 from .routing import distance
@@ -26,7 +26,7 @@ TRAFFIC_SCOPE='loaded_joint_finite_verified_traffic_model'
 def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
                    normal_radii,expanded_radii,*,car_expanded_radii,target_point=None,
                    clean=True,open_nodes=(),traffic_sources=(),traffic_model=None,traffic_evidence=None,
-                   time_budget=.5,clock=monotonic,cancel=None,_iter=None):
+                   time_budget=.5,clock=monotonic,cancel=None,_iter=None,optimal_seconds=None):
     """All reference configurations for each unique sampled GPS position.
 
     Work-limited scenarios return no numeric uncertainty. Both normal
@@ -61,6 +61,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     if traffic_sources and (evidence is None or evidence.profile is not profiles['car']):
         return unavailable('incomplete_scenarios')
     if not isfinite(selected_seconds) or selected_seconds<0:raise ValueError('Invalid selected time')
+    if optimal_seconds is None:optimal_seconds=selected_seconds
+    if not isfinite(optimal_seconds) or not 0<=optimal_seconds<=selected_seconds+1e-6:
+        raise ValueError('Invalid optimal time')
     if any(not isfinite(n) or not isfinite(e) or n<0 or e<n for n,e in zip(normal,expanded)) or any(
             not isfinite(r) or r<normal[i] for i,r in enumerate(car_expanded)):
         raise ValueError('Invalid joint sensitivity radii')
@@ -81,6 +84,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if clock()>=deadline:raise SensitivityBudgetExceeded()
         return False
     call=iter_joint_recoveries if _iter is None else _iter
+    geometry={} if _iter is not None else {'_geometry_cache':RecoveryGeometryCache()}
     caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6)
                for m,v in zip(modes,walking_mps))+((0.,) if fixed else ())
     open_nodes=tuple(open_nodes)
@@ -106,7 +110,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             candidates=coverage.candidates(q,caps)
             branches=tuple(call(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
                 car_expanded_radii=car_expanded,target_point=target,clean=True,
-                candidates=candidates,open_nodes=open_nodes,traffic_sources=traffic_sources,cancel=budget_cancel))
+                candidates=candidates,open_nodes=open_nodes,traffic_sources=traffic_sources,cancel=budget_cancel,**geometry))
             if (len(branches)!=len(configurations) or
                     {b.reference_modes for b in branches}!=set(configurations)
                     or any(b.reference.pending for b in branches)):
@@ -149,7 +153,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         # budget-limited incumbent may not be reproduced by this finite
         # sampling model. Do not mask that mismatch with a delta shift.
         numeric_margin=max(1e-6,1e-10*selected_seconds)
-        if any(not isfinite(v) or abs(v-selected_seconds)>numeric_margin for v in center[:2]):
+        if any(not isfinite(v) or abs(v-expected)>numeric_margin
+               for v,expected in zip(center[:2],(selected_seconds,optimal_seconds))):
             return unavailable('incomplete_scenarios',1)
         seen={all_points:center}
         for q in unique[1:]:
@@ -160,17 +165,17 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         values=tuple(seen[q] for q in cases)
         # Numerical noise alone must not round up to one second of
         # GPS uncertainty, especially for the exact zero-accuracy case.
-        def deviation(t):
-            delta=abs(t-selected_seconds)
+        def deviation(t,reference=selected_seconds):
+            delta=abs(t-reference)
             return 0. if delta<=numeric_margin else delta
         costs=(selected_seconds,center[0],*(v[0] for v in values))
-        opts=(selected_seconds,center[1],*(v[1] for v in values))
+        opts=(optimal_seconds,center[1],*(v[1] for v in values))
         # Count original deterministic scenarios, but solve each unique
         # coordinate tuple once. Include the center in every range.
         return dict(base,uncertainty_status='estimated',
             meeting_accuracy_m=ceil(accuracy[-1] if fixed else max(distance(selected_point,v[2]) for v in seen.values())),
             time_uncertainty_seconds=ceil(max(map(deviation,costs))),
-            optimal_time_uncertainty_seconds=ceil(max(map(deviation,opts))),
+            optimal_time_uncertainty_seconds=ceil(max(deviation(v,optimal_seconds) for v in opts)),
             sampled_earliest_seconds=round(min(costs),2),sampled_latest_seconds=round(max(costs),2),
             uncertainty_scenarios=len(cases),uncertainty_recovered_scenarios=sum(int(v[3]) for v in values),
             uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations))

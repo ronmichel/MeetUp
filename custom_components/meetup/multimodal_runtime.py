@@ -14,6 +14,7 @@ from .cancellation import check_cancelled,SearchSuperseded
 from .const import DEFAULT_SPEED
 from .driving import CostOverlay
 from .multimodal_recovery import joint_gps_frontier
+from .multimodal_joint_recovery import RecoveryGeometryCache
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
 from .multimodal_global import (plan_joint_domains,refine_joint_domains,compact_static_boundaries,
@@ -527,6 +528,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     memo=getattr(c,'_layered_static_memo',None)
     same=memo is not None and memo[0] is profiles and memo[1]==key
     previous=memo[2] if same else None
+    geometry_cache=getattr(c,'_layered_recovery_geometry',None)
+    if geometry_cache is None:c._layered_recovery_geometry=geometry_cache=RecoveryGeometryCache()
     # One extra batch per map refresh, never one per tile-loop evaluation.
     resume=bool(same and resume_allowed and getattr(c,'_layered_resume_budget',0)
                 and recovery_can_continue(previous,tolerance,traffic=traffic_resume))
@@ -551,7 +554,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     target_point=inp.target,traffic_sources=inp.traffic,candidates=ordered_candidates,
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
                     tolerance=tolerance,physical_geometry=True,cancel=cancel,
-                    previous=previous if resume else None,resume_token=token,
+                    previous=previous if resume else None,resume_token=token,_geometry_cache=geometry_cache,
                     max_branches=static_resume_batch(profiles) if resume else 5)
             if not inp.traffic:p=compact_static_boundaries(p)
             if p.best is None:return compact_static_ledger(p) if resume_allowed or not inp.traffic else p
@@ -1013,7 +1016,8 @@ async def estimate_layered(c,points,result,accuracy):
             or not result.get('multimodal_route_verified') or result.get('gps_snap_network_pending')
             or c.map_conflicting()):
         base['uncertainty_status']='incomplete_scenarios';return base
-    key=('joint_layered',inp,tuple(accuracy),selected,seconds,keys,token if model is not None else None)
+    optimal_seconds=result.get('optimal_travel_seconds',seconds)
+    key=('joint_layered',inp,tuple(accuracy),selected,seconds,optimal_seconds,keys,token if model is not None else None)
     if c.uncertainty_key is not None and c.uncertainty_key[0] is c.graph and c.uncertainty_key[1]==key:
         return c.uncertainty_result
     if getattr(c,'_recheck_cache_only',False):
@@ -1026,6 +1030,7 @@ async def estimate_layered(c,points,result,accuracy):
             inp.ordered(inp.normal),inp.ordered(inp.expanded),
             car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
             clean=True,open_nodes=open_nodes,traffic_sources=inp.traffic,traffic_evidence=model,
+            optimal_seconds=optimal_seconds,
             cancel=c.search_cancel_probe()))
         if model is not None and not model.matches(getattr(c,'_traffic_run',None)):
             data=base;data['uncertainty_status']='incomplete_scenarios'

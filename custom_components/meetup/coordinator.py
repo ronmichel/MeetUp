@@ -389,6 +389,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def _clear_car_graph_memos(self):
         self._layered_static_memo=None
+        self._layered_recovery_geometry=None
         self._layered_traffic_rotation=None
         self._layered_traffic_sample=None
         self._layered_traffic_round=None

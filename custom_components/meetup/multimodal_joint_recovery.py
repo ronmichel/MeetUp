@@ -69,11 +69,26 @@ def lift_reference_problem(problem,modes,traffic_sources):
                    target_attachments=None if targets is None else tuple(targets))
 
 
+class RecoveryGeometryCache:
+    """Bounded immutable-profile geometry, not recovery decisions or ETAs."""
+    def __init__(self):
+        self.profiles=None
+        self.strict={}
+        self.zones={}
+
+    def for_profiles(self,profiles):
+        if self.profiles is not profiles:
+            self.profiles=profiles
+            self.strict.clear()
+            self.zones.clear()
+        return self.strict,self.zones
+
+
 def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radii,
                           expanded_radii,*,car_expanded_radii,target_point=None,
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
-                          cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=()):
+                          cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -102,7 +117,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
     # contains every variable input of LocalProblem.solve; egress geometry
     # is attached to each problem, not reused from the cached witness.
     memo=OrderedDict()
-    strict_cache={};zone_cache={}
+    strict_cache,zone_cache=({}, {}) if _geometry_cache is None else _geometry_cache.for_profiles(profiles)
     # A resumed planner has already validated the frozen generation.
     # Seed only the expensive pedestrian approach geometry, not the
     # source-specific attachment sets derived using its GPS fractions.

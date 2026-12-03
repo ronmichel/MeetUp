@@ -106,3 +106,18 @@ vehicle assumptions, stale traffic or nominal raster ETA. Recompute
 path metadata when holding a verified traffic witness. This deliberately
 does not claim exhaustive hysteresis over every archived branch; a
 failed recheck leaves the current best route unchanged.
+
+## K7: reuse exact source-local geometry across movement
+
+Reuse strict GPS projection geometry and mapped zone approach geometry
+only on the identical immutable profile dictionary. Key by source,
+coordinate, normal and comparison radii; bounded to 128 hypotheses and
+four zone approaches. Every new input still reruns conditional recovery
+and route optimization, so no old GPS-dependent route or proof is
+carried into a new generation. The uncertainty worker uses its own
+geometry cache across scenarios, not the live coordinator's cache.
+Hysteresis sensitivity now checks the selected-point and optimized
+center times independently and measures deviations against the
+corresponding reference time. The existing cooperative time and graph
+work limits remain intact; large-graph numeric uncertainty and fast
+convergence for moving four-Taxi scenarios are not yet established.

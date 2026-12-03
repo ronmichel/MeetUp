@@ -65,3 +65,17 @@ coordinate is moved, and no new free connector is introduced. The
 155 m access regression checks both the paid native and conditional
 Car hypothesis. A further product decision about which ETA is displayed
 as primary under ambiguous actual vehicle occupancy remains open.
+
+## K4: admissible-bound driven network authorization
+
+Within a window, suppress additional network requests only if its
+independent physical floor cannot beat a verified incumbent on the
+current pinned generation. Keep the row in the comparison and recheck
+stale snapshot results. Do not treat finite optimistic costs as
+continuous floors. An unresolved comparison reason (including
+optimality_unproven) remains retryable unless the independent floor
+excludes improvement. Respect the completed-round retry deadline
+rather than the legacy refresh_limit shortcut. This is safe
+network-work elimination, not exhaustive continuous branch-and-bound;
+a stronger bound-driven candidate search remains necessary where
+the physical floor is loose.

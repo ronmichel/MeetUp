@@ -395,11 +395,16 @@ def advance_traffic_round(previous,key,plan,comparison,now):
     previous=active_traffic_round(previous,key,now)
     seen=set() if previous is None else set(previous.seen)
     retry=set() if previous is None else set(previous.retry)
+    floors=dict(getattr(plan,'floors',()))
+    incumbent=(comparison.chosen.result.travel_seconds
+               if comparison.chosen is not None and comparison.chosen.verified
+               and getattr(comparison.chosen,'result',None) is not None else inf)
     for row in comparison.evaluated:
         mode=row.branch.reference_modes
         seen.add(mode)
-        if not row.verified or row.traffic.reason not in (
-                'local_within_tolerance','no_relevant_car_evidence','optimality_unproven'):
+        excluded=isfinite(incumbent) and floors.get(mode,0.)>=incumbent
+        if not excluded and (not row.verified or row.traffic.reason not in (
+                'local_within_tolerance','no_relevant_car_evidence')):
             retry.add(mode)
         else:retry.discard(mode)
     feasible={b.reference_modes for b in plan.branches if b.feasible}

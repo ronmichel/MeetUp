@@ -376,6 +376,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     omitted=tuple(b.reference_modes for b in plan.branches
                   if b.feasible and b.reference_modes not in selected_set)
     max_requests=run.max_requests;max_iterations=run.max_iterations
+    floors=dict(plan.floors)
     async def evaluate(branch,*,cached,hint=()):
         check_cancelled(cancel)
         async def gate(candidate):return await before_fetch(branch,candidate)
@@ -398,7 +399,16 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
             # Round up so an existing budget of one can make progress.
             run.max_requests=run.requests+(max(0,max_requests-run.requests)+remaining-1)//remaining
             run.max_iterations=run.iterations+(max(0,max_iterations-run.iterations)+remaining-1)//remaining
-            rows.append(await evaluate(branch,cached=cache_only,hint=previous_witness if i==0 else ()))
+            # Only a physical/continuous floor can suppress network work
+            # for a branch. Its finite optimistic solve is NOT such a floor.
+            # A previously verified upper counts only on the current
+            # immutable snapshot. The final pass still rechecks stale rows.
+            generation=versions.read(run)
+            incumbent=min((r.result.travel_seconds for r in rows
+                           if r.verified and r.snapshot==generation),default=inf)
+            dominated=(isfinite(incumbent) and floors[branch.reference_modes]>=incumbent)
+            rows.append(await evaluate(branch,cached=cache_only or dominated,
+                                       hint=previous_witness if i==0 else ()))
     finally:
         run.max_requests=max_requests;run.max_iterations=max_iterations
     final=versions.read(run)

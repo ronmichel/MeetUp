@@ -4011,9 +4011,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 round_refresh=completed_traffic_round_needs_refresh(round_state,memo[2],
                     getattr(self,'_traffic_run',None),getattr(self,'traffic_client',None),
                     self.settings,time.monotonic())
+            # A completed comparison round owns its retry deadline.
+            # Legacy traffic remains governed by its original reasons.
+            round_wait=bool(round_state is not None and round_state.complete and not round_refresh)
             if (due or round_refresh) and not self._traffic_pause:
                 unchanged=False
-            elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
+            elif not self._traffic_pause and not round_wait and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False
         if groups.mode == 'co_located':
             self._traffic_expiry=None

@@ -500,3 +500,15 @@ no wall-clock pass threshold beyond the CI job timeout. Cold timing
 includes a deliberate initial map activation; report that separately
 from the coordinator's internal search activation counter. This is a
 large synthetic region, not a reconstruction of private live logs.
+
+## S11g: bounded regional graph floors and shared reverse target traversal
+
+The loaded union-distance relaxation only uses already-built graph and
+spatial indices. Its settled/root budgets apply even on regional graphs;
+the separate full-edge scan limit still governs the outside-incidence
+proof. For fixed targets, run one undirected multi-root reverse search
+from all relaxed target endpoints to every participant root set. For
+moving meetings, distribute the settled budget over source searches
+rather than allowing the first to consume all work. Truncated distances
+remain conservative frontier floors. The physical global lower bound
+and global certification rules are unchanged.

@@ -132,15 +132,20 @@ def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_ro
     if target is not None:
         end=roots(target,target_radius)
         if not end:return 0.,0,'target_domain_unavailable'
+        # The relaxation is undirected. One reverse search from the
+        # complete target endpoint set simultaneously bounds every source,
+        # including a slower source that may be the actual bottleneck.
+        ds,used,complete=_distances(indices,end,tuple(g.__contains__ for g in groups),budget,cancel)
+        lower=max(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,caps))
+        return lower,used,'complete' if complete else 'work_limit'
     used=0;lower=0.;complete=True
-    for i,group in enumerate(groups):
-        if target is None:
-            targets=tuple(g.__contains__ for g in groups[i+1:])
-            speeds=tuple(caps[i]+v for v in caps[i+1:])
-        else:
-            targets=(end.__contains__,);speeds=(caps[i],)
-        if not targets:continue
-        ds,n,done=_distances(indices,group,targets,budget-used,cancel)
+    for i,group in enumerate(groups[:-1]):
+        targets=tuple(g.__contains__ for g in groups[i+1:])
+        speeds=tuple(caps[i]+v for v in caps[i+1:])
+        # Reserve a fair share for later source pairs. Unused work is
+        # automatically available to them; truncated distances are floors.
+        allocation=(budget-used+len(groups)-i-2)//(len(groups)-i-1)
+        ds,n,done=_distances(indices,group,targets,allocation,cancel)
         used+=n;complete&=done
         lower=max(lower,*(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,speeds)))
     return lower,used,'complete' if complete else 'work_limit'
@@ -219,11 +224,11 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     actual_air,caps=_loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
     radii=tuple(max(expanded[i],car_expanded[i]) for i in range(n))
     free=tuple(r if m in ('car','taxi') else 0. for m,r in zip(modes,radii))
-    if sum(len(profiles[k].graph.edges) for k in ('walking','car'))>max_edges:
-        graph,settled,reason=0.,0,'edge_budget'
-    else:
-        graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
-                                       caps,budget=max_settled,max_roots=max_roots,cancel=cancel)
+    # This search consumes existing spatial/adjacency indices only and
+    # has its own settled/root limits. The full-edge-scan limit below is
+    # for the outside-incidence proof, not for bounded graph traversal.
+    graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
+                                   caps,budget=max_settled,max_roots=max_roots,cancel=cancel)
     best=plan.best
     if best is not None:
         upper=best.lifted.result.travel_seconds

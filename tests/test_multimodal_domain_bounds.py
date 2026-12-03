@@ -45,6 +45,33 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         self.assertEqual(b.conditional_seconds,b.global_seconds)
         self.assertGreaterEqual(b.road_cap_mps,CAR_CAP_KMH/3.6)
 
+    def test_large_graph_scan_limit_does_not_disable_bounded_index_search(self):
+        p,q,pp,plan=self.fixture()
+        with patch('tile_test.multimodal_domain_bounds._union_graph',return_value=(10.,7,'work_limit')) as graph:
+            b=continuous_domain_bounds(pp,plan,(p,q),('taxi','car'),(1.,1.),(5.,5.),(5.,505.),(505.,505.),
+                         physical_geometry=True,clean=True,open_nodes=(),max_edges=0,max_settled=7)
+        graph.assert_called_once()
+        self.assertEqual(graph.call_args.kwargs['budget'],7)
+        self.assertEqual((b.graph_seconds,b.settled,b.graph_reason),(10.,7,'work_limit'))
+        self.assertEqual(b.outside_reason,'open_edge_budget')
+        self.assertEqual(b.conditional_seconds,b.global_seconds)
+
+    def test_fixed_target_one_reverse_search_bounds_all_sources(self):
+        from tile_test.multimodal_domain_bounds import _union_graph
+        p,q,pp,plan=self.fixture()
+        # Real index prerequisites may depend on the caller's prior
+        # snapping; explicitly initialize them for this regression.
+        for profile in pp.values():
+            _=profile.graph.spatial_index,profile.graph.incidence
+        with patch('tile_test.multimodal_domain_bounds._distances',return_value=((300.,600.),5,False)) as solve:
+            lower,used,reason=_union_graph(pp,(p,p),(5.,5.),q,5.,(10.,5.),
+                                           budget=8,max_roots=100,cancel=None)
+        solve.assert_called_once()
+        self.assertEqual(len(solve.call_args.args[2]),2)
+        self.assertEqual(used,5)
+        self.assertEqual(reason,'work_limit')
+        self.assertAlmostEqual(lower,120.)
+
     def test_inconsistent_graph_bound_cannot_override_real_witness(self):
         p,q,pp,plan=self.fixture()
         with patch('tile_test.multimodal_domain_bounds._union_graph',return_value=(inf,1,'complete')):

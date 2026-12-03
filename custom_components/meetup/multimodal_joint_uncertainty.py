@@ -5,6 +5,7 @@ optimality proof. Cover every conditional reference, either by a fresh
 solve or a proven containing normal domain. Never translate deviations
 from an unrelated center model onto the published route.
 """
+from dataclasses import replace
 from math import ceil,isfinite
 from time import monotonic
 
@@ -26,6 +27,47 @@ TRAFFIC_SCOPE='loaded_joint_finite_verified_traffic_model'
 
 class ScenarioWorkExceeded(Exception):
     """The actual scenario solve budget is exhausted."""
+
+
+def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,cancel=None):
+    """Conditional individual ETAs at one fixed target on the native domain.
+
+    Keep the joint transfer topology unchanged while restricting only
+    the initial roots. A pedestrian can still board and a vehicle can
+    still alight. None means no witness in this particular finite model,
+    not that the physical occupancy hypothesis is impossible.
+    """
+    from .multimodal_split import SplitTopology,candidate_transfers
+    if problem.target_point is None or problem.target_attachments is None:
+        raise ValueError('Hypothesis sensitivity requires an exact target')
+    if traffic_model is None:
+        overlays=(None,);overlay=allowed=stops=None
+    else:
+        overlays=(traffic_model.nominal,traffic_model.lower,traffic_model.upper)
+        overlay,allowed,stops=traffic_model.upper,traffic_model.allowed,traffic_model.stops
+        problem=problem.with_traffic_targets(overlays,stops,cancel=cancel)
+    cuts=candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
+                             overlays=overlays,stop_ranges=(stops,),cancel=cancel)
+    topology=SplitTopology(profiles,cuts,cancel=cancel)
+    result=[]
+    for i,source in enumerate(problem.sources):
+        check_cancelled(cancel)
+        if source.mode!='taxi':
+            result.append(None);continue
+        row={}
+        for name,restricted in (('pedestrian',replace(source,car_starts=())),
+                                ('vehicle',replace(source,starts=()))):
+            if not (restricted.starts or restricted.car_starts):
+                row[name]=None;continue
+            if charge is not None:charge()
+            route=topology.solve((restricted,),target_point=problem.target_point,
+                target_attachments=(problem.target_attachments[i],),geometric=problem.geometric,
+                overlay=overlay,allowed_arcs=allowed,stop_ranges=stops,cancel=cancel)
+            row[name]=round(route.travel_seconds,3) if route.routes and isfinite(route.travel_seconds) else None
+        a,b=row['pedestrian'],row['vehicle']
+        row['difference_seconds']=round(abs(a-b),3) if a is not None and b is not None else None
+        result.append(row)
+    return result
 
 
 def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
@@ -85,17 +127,22 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     work_per_solve=max(1,edges*len(points))
     if work_per_solve*len(unique)*(1 if fixed else 2)>SCENARIO_WORK_BUDGET:
         return unavailable('graph_too_large')
-    work=solves=subsumed=0
+    work=solves=subsumed=hypothesis_solves=0
+    native_center=None
     deadline=clock()+max(0.,time_budget)
     def budget_cancel():
         check_cancelled(cancel)
         if clock()>=deadline:raise SensitivityBudgetExceeded()
         return False
-    def charge():
-        nonlocal work,solves
+    def charge(*,hypothesis=False):
+        nonlocal work,solves,hypothesis_solves
         budget_cancel()
         if work+work_per_solve>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
-        work+=work_per_solve;solves+=1
+        work+=work_per_solve
+        if hypothesis:
+            hypothesis_solves+=1
+            base['uncertainty_hypothesis_solves']=hypothesis_solves
+        else:solves+=1
         base.update(uncertainty_reference_solves=solves,uncertainty_work_units=work)
     geometry=RecoveryGeometryCache()
     caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6)
@@ -115,7 +162,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         targets=None if fixed else exact_targets(profiles,modes,selected_point,require_unique=True)
         if not fixed and not all(targets):return unavailable('incomplete_scenarios',1)
         def sample(q):
-            nonlocal subsumed
+            nonlocal subsumed,native_center
             budget_cancel()
             target=q[-1] if fixed else None
             mobile=q[:-1] if fixed else q
@@ -146,6 +193,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             if pending:return None
             feasible=tuple(b for b in branches if b.feasible)
             if not feasible:return None
+            if _iter is None and q==all_points:
+                native=next((b for b in feasible if b.reference_modes==modes),None)
+                if native is not None and native.reference.stage==1 and not native.reference.recovered:
+                    native_center=native.lifted.problem
             def verified(problem):
                 charge()
                 return traffic_model.solve(profiles,problem,open_nodes=open_nodes,cancel=budget_cancel)
@@ -200,6 +251,32 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             return 0. if delta<=numeric_margin else delta
         costs=(selected_seconds,center[0],*(v[0] for v in values))
         opts=(optimal_seconds,center[1],*(v[1] for v in values))
+        # Occupancy sensitivity is separate from GPS variation. It is
+        # optional, at the nominal coordinates and the published target,
+        # not a probability or a bound on all conditional recovery roots.
+        # If the shared budget is exhausted, preserve the complete GPS
+        # result and report no partial hypothesis table.
+        if _iter is None and 'taxi' in modes:
+            base['uncertainty_hypothesis_status']='native_normal_unavailable'
+            base['uncertainty_hypothesis_scope']=(
+                'native_normal_verified_traffic_at_selected_target' if traffic_sources
+                else 'native_normal_static_at_selected_target')
+            if native_center is not None:
+                try:
+                    budget_cancel()
+                    local=native_center if fixed else at_exact_point(native_center,selected_point,targets)
+                    times=native_hypothesis_times(profiles,local,
+                        traffic_model=traffic_model if traffic_sources else None,
+                        charge=lambda:charge(hypothesis=True),cancel=budget_cancel)
+                    budget_cancel()
+                    base.update(uncertainty_hypothesis_seconds=times,
+                                uncertainty_hypothesis_status='estimated' if all(
+                                    r is None or r['difference_seconds'] is not None for r in times)
+                                else 'incomplete_hypotheses')
+                except SensitivityBudgetExceeded:
+                    base['uncertainty_hypothesis_status']='time_limit'
+                except ScenarioWorkExceeded:
+                    base['uncertainty_hypothesis_status']='graph_too_large'
         # Count original deterministic scenarios, but solve each unique
         # coordinate tuple once. Include the center in every range.
         return dict(base,uncertainty_status='estimated',

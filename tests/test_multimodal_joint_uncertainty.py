@@ -37,6 +37,25 @@ class JointSensitivityTests(unittest.TestCase):
         self.assertEqual(r['uncertainty_scenarios'],32)
         self.assertEqual(r['time_uncertainty_seconds'],0)
         self.assertEqual(r['optimal_time_uncertainty_seconds'],0)
+        self.assertEqual(r['uncertainty_hypothesis_status'],'estimated')
+        self.assertAlmostEqual(r['uncertainty_hypothesis_seconds'][0]['difference_seconds'],0.,places=2)
+
+    def test_nominal_hypotheses_keep_walking_boarding_and_vehicle_egress(self):
+        from dataclasses import replace
+        from tile_test.multimodal_joint_uncertainty import native_hypothesis_times
+        branch=next(iter_joint_recoveries(self.pp,self.cov,(self.a,),('taxi',),(1.,),
+                    (5.,5.),(5.,5.),car_expanded_radii=(5.,),target_point=self.b))
+        problem=branch.lifted.problem
+        source=problem.sources[0]
+        self.assertTrue(source.starts and source.car_starts)
+        modified=replace(source,starts=tuple(replace(a,seconds=a.seconds+8.) for a in source.starts))
+        result=native_hypothesis_times(self.pp,replace(problem,sources=(modified,)))
+        self.assertAlmostEqual(result[0]['vehicle'],20.,places=2)
+        self.assertAlmostEqual(result[0]['pedestrian'],28.,places=2)
+        self.assertAlmostEqual(result[0]['difference_seconds'],8.,places=2)
+        missing=native_hypothesis_times(self.pp,replace(problem,sources=(replace(source,car_starts=()),)))
+        self.assertIsNone(missing[0]['vehicle'])
+        self.assertIsNone(missing[0]['difference_seconds'])
 
     def test_real_moving_zero_accuracy(self):
         args=dict(self.args,points=(self.a,self.b),modes=('taxi','car'),

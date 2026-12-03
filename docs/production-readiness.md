@@ -318,3 +318,16 @@ No endpoint is accepted without a feasible route from every participant.
 At most two attempts per pure reference, under a shared 0.25 s optional
 proof budget. Charge every extra solve to the scenario budget when invoked
 by S10. Failure or timeout retains the original exhaustive fallback.
+
+## S10b: nominal occupancy-hypothesis sensitivity
+
+Report separate per-mobile-source conditional ETA estimates at the selected
+exact target, using the native normal Taxi domain. Restrict only the initial
+pedestrian or vehicle roots; retain all legal transfers and the original
+joint split topology, including fixed-zone mapped approaches and pinned
+verified traffic rules. Preserve the existing GPS uncertainty statistic;
+occupancy is not a GPS perturbation, and its difference is not a confidence
+interval. A missing route is null, not zero or proof of impossibility.
+Do not publish partial tables on work/time exhaustion. This first diagnostic
+is deliberately limited to the native normal domain; wider recovered roots
+and unverified traffic estimates are not certified by it.

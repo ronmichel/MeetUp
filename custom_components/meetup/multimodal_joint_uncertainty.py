@@ -172,13 +172,14 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     edges=2*len(profiles['walking'].graph.edges)+len(profiles['car'].graph.edges)
     work_per_solve=max(1,edges*len(points))
     over_preflight=work_per_solve*len(unique)*(1 if fixed else 2)>SCENARIO_WORK_BUDGET
-    # For resumable static fixed-target A* searches the graph-size proxy
-    # can overestimate actual work by orders of magnitude. Permit a
-    # measured-state accounting path, without changing the model or the
-    # cumulative budget. Charge an irreducible setup allowance on EVERY
-    # attempt (including cancelled solves), and settled states on return.
-    # This is still a work proxy, not a memory or CPU-time guarantee.
-    regional=bool(over_preflight and fixed and allow_checkpoint and not traffic_sources
+    # For resumable static layered searches the graph-size proxy can
+    # overestimate actual work by orders of magnitude. Permit measured
+    # accounting also for moving meetings, including all additional
+    # endpoint proof and exact selected-point solves. These latter
+    # searches are never reused as independent participant optima.
+    # Charge setup on EVERY attempt (including cancelled solves) and
+    # settled states on return; this remains a work proxy.
+    regional=bool(over_preflight and allow_checkpoint and not traffic_sources
                   and _iter is None)
     if over_preflight and not regional:return unavailable('graph_too_large')
     attempt_work=max(1,work_per_solve//32) if regional else work_per_solve
@@ -227,7 +228,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if center_reused:base['uncertainty_center_reused']=True
         seen=dict(checkpoint.seen)
         if (tuple(seen)!=unique[:len(seen)] or (not seen and not
-                (regional and len(points)>1 and checkpoint.fixed_source_rows and checkpoint.fixed_source_stalled_slices))):
+                (regional and fixed and len(points)>1 and checkpoint.fixed_source_rows and checkpoint.fixed_source_stalled_slices))):
             raise ValueError('Invalid completed scenario ledger')
         base.update(uncertainty_reference_solves=solves,uncertainty_reference_subsumed=subsumed,
                     uncertainty_work_units=work)
@@ -236,7 +237,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     fixed_cache=None
     initial_cache_keys=set()
     stalled_slices=checkpoint.fixed_source_stalled_slices if checkpoint is not None else 0
-    if regional and len(points)>1:
+    if regional and fixed and len(points)>1:
         from .multimodal_fixed_cache import FixedSourceCache
         fixed_cache=FixedSourceCache(profiles,checkpoint.fixed_source_rows if checkpoint is not None else ())
         fixed_cache.hits=checkpoint.fixed_source_hits if checkpoint is not None else 0
@@ -346,6 +347,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 else:
                     charge()
                     route=local.solve(profiles,cancel=budget_cancel)
+                    if regional:charge_result(route)
                 if route.routes and isfinite(route.travel_seconds):
                     at.append(route.travel_seconds)
                     if b is native:native_has_witness=True

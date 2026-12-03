@@ -68,6 +68,49 @@ class JointSensitivityTests(unittest.TestCase):
         self.assertEqual(r['time_uncertainty_seconds'],0)
         self.assertEqual(r['optimal_time_uncertainty_seconds'],0)
 
+    def test_regional_moving_work_accounts_for_all_reference_and_terminal_solves(self):
+        from tile_test.multimodal_global import plan_joint_domains
+        from tile_test.multimodal_adapters import LocalProblem
+        coords=[self.a,self.b]
+        ways=[((1,2),{'maxspeed':'36'})]
+        for j in range(120):
+            coords.extend((xy(-500+5*j,700),xy(-498+5*j,700)))
+            ways.append(((len(coords)-1,len(coords)),{'maxspeed':'30'}))
+        pp=profiles(raw(coords,ways));cov=self.cov
+        points=(self.a,self.b);modes=('taxi','taxi');foot=(1.,1.)
+        radii=(5.,5.);cases=(points,(xy(-98),self.b))
+        plan=plan_joint_domains(pp,cov,points,modes,foot,radii,radii,
+              car_expanded_radii=radii,max_branches=9,factor_normal=True,
+              _disable_floor_pruning=True)
+        best=plan.best.lifted.result
+        args=dict(profiles=pp,coverage=cov,points=points,modes=modes,walking_mps=foot,
+                  accuracy=(2.,0.),selected_point=best.point,selected_seconds=best.travel_seconds,
+                  normal_radii=radii,expanded_radii=radii,car_expanded_radii=radii,
+                  clock=lambda:0.)
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        results=[];original=LocalProblem.solve
+        def count(p,*args,**kw):
+            r=original(p,*args,**kw);results.append(r.settled);return r
+        with patch('tile_test.multimodal_joint_uncertainty.scenarios',return_value=cases), \
+                patch('tile_test.multimodal_joint_uncertainty.native_hypothesis_times',return_value=[]):
+            reference=estimate_joint(**args)
+            self.assertEqual(reference['uncertainty_status'],'estimated')
+            with patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*2*len(cases)*2-1):
+                old=estimate_joint(**args)
+                self.assertEqual(old['uncertainty_status'],'graph_too_large')
+                with patch.object(LocalProblem,'solve',count):
+                    regional=estimate_joint(**dict(args,allow_checkpoint=True))
+        self.assertEqual(regional['uncertainty_status'],'estimated')
+        self.assertEqual(regional['uncertainty_work_accounting'],'settled_plus_attempt_setup')
+        self.assertEqual(regional['uncertainty_reference_solves'],len(results))
+        self.assertEqual(regional['uncertainty_work_units'],sum(results)+len(results)*max(1,edges*2//32))
+        self.assertGreater(regional['uncertainty_reference_solves'],2)
+        self.assertNotIn('uncertainty_fixed_source_cache_hits',regional)
+        for key in ('sampled_earliest_seconds','sampled_latest_seconds',
+                    'time_uncertainty_seconds','optimal_time_uncertainty_seconds',
+                    'uncertainty_scenarios','uncertainty_reference_subsumed'):
+            self.assertEqual(regional[key],reference[key],key)
+
     def test_static_terminal_containment_matches_exhaustive_moving_reference(self):
         from tile_test.multimodal_global import plan_joint_domains
         # The grid fixture can select a terminal with several coincident

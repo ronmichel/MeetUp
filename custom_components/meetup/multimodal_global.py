@@ -212,11 +212,11 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
             upper=min(upper,value)
         if try_factor and len(branches)==len(first):
             if normal_domain_dominance(profiles,branches,modes,normal,cancel=cancel,stats=stats,
-                                       before_solve=kwargs.get('_charge_solve')):
+                                       before_solve=kwargs.get('_charge_solve'),after_solve=kwargs.get('_charge_result')):
                 normal_subsumed.extend(row for row in configurations if row not in first)
             else:
                 normal_subsumed.extend(partial_normal_subsumed(profiles,branches,modes,normal,cancel=cancel,stats=stats,
-                                                                   before_solve=kwargs.get('_charge_solve')))
+                                                                   before_solve=kwargs.get('_charge_solve'),after_solve=kwargs.get('_charge_result')))
             try_factor=False
     return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'],
                      resume_token=resume_token,resume_profiles=profiles if resume_token is not None else None,

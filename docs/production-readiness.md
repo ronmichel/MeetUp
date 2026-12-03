@@ -592,3 +592,16 @@ arms, assert identical individual travel times, and report actual new
 solves, settled states, potential hits and first/subsequent latency. The
 optional internal constructor switch is for this controlled comparison;
 no HA setting or change to the routing model is introduced.
+
+## S10g1: measured regional work for free meetings
+
+Extend S10e's opt-in measured-state accounting to resumable static free
+meetings. Charge the setup and settled work of every evaluated reference
+and lifted route, optional original-node feasibility proof, selected-point
+solve and occupancy solve. No independent per-source fixed cache is used
+for a freely optimized meeting point. Continue only completed scenarios
+under the existing immutable signature and cooperative time slice. If a
+whole moving sample does not fit, report time_limit rather than publishing
+a partial GPS range or repeatedly attempting an unchanged sample. Compare
+both selected-point and reoptimized sensitivity against the original
+full-graph-accounted estimator on a real single-road meeting fixture.

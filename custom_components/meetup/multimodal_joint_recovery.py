@@ -118,7 +118,7 @@ def _node_terminal_problem(profiles,problem,node,point):
 
 
 def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
-                            time_budget=.75,clock=None,stats=None,before_solve=None):
+                            time_budget=.75,clock=None,stats=None,before_solve=None,after_solve=None):
     """Prove that every joint reference stays in its normal domain.
 
     For a fixed destination, feasibility of both pure replacements proves
@@ -180,6 +180,7 @@ def normal_domain_dominance(profiles,branches,modes,normal,*,cancel=None,
             if before_solve is not None:before_solve()
             if stats is not None:stats['solves']+=1
             r=local.solve(profiles,cancel=bounded)
+            if after_solve is not None:after_solve(r)
             if not r.routes:return False
         bounded()
     except NormalDominanceBudgetExceeded:
@@ -211,7 +212,7 @@ def _original_meeting_node(profiles,outcome):
     return next(iter(nodes)) if len(nodes)==1 else None
 
 
-def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=None,stats=None):
+def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=None,after_solve=None,stats=None):
     """Prove common normal feasibility at a real endpoint of a route."""
     if _original_meeting_node(profiles,outcome) is not None:return True
     problem=outcome.problem
@@ -233,12 +234,14 @@ def _reachable_original_terminal(profiles,outcome,*,cancel=None,before_solve=Non
         if local is None:continue
         if before_solve is not None:before_solve()
         if stats is not None:stats['solves']+=1
-        if local.solve(profiles,cancel=cancel).routes:return True
+        result=local.solve(profiles,cancel=cancel)
+        if after_solve is not None:after_solve(result)
+        if result.routes:return True
     return False
 
 
 def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None,
-                            time_budget=.25,clock=None,stats=None,before_solve=None):
+                            time_budget=.25,clock=None,stats=None,before_solve=None,after_solve=None):
     """Factor a normal subcube even if another pure reference needs recovery.
 
     Suppose native Taxi and the all-Walking reference are feasible in
@@ -284,7 +287,7 @@ def partial_normal_subsumed(profiles,branches,modes,normal,*,cancel=None,
             try:
                 bounded()
                 reachable=_reachable_original_terminal(profiles,b.reference,cancel=bounded,
-                                                       before_solve=before_solve,stats=stats)
+                                                       before_solve=before_solve,after_solve=after_solve,stats=stats)
                 bounded()
             except NormalDominanceBudgetExceeded:
                 continue

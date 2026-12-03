@@ -228,7 +228,7 @@ class SplitTopology:
                 for child,lo,hi in parts:
                     e=edges[child]
                     u,v=(e.u,e.v) if a.forward else (e.v,e.u)
-                    added.append(Arc(child,a.forward,u,v,e.length,a.base_time_s*(hi-lo),a.way,a.road))
+                    added.append(Arc(child,a.forward,u,v,e.length,a.base_time_s*(hi-lo),a.way,a.road,a.traffic_cap_kmh))
         view=SplitProfile(p,Graph(nodes,edges),_Arcs(p.arcs,old_arcs,added),stops,
                          None if targets is None else _Union(p.target_edges,targets),rows,virtual,name=='car',children)
         for attr,key in (('adjacency',lambda a:a.u),('incoming',lambda a:a.v),('by_edge',lambda a:a.edge)):

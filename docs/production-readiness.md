@@ -235,3 +235,16 @@ selection policy; this step specifically fixes the missing-data veto.
 S7b keeps legacy alternative-snap provenance separate from zone/GPS
 recovery and uses copy-on-write interval costs. On an all-vector snapshot,
 constructing the mixed estimate does not copy the existing cost mappings.
+
+
+## S8a: explicit modeled speed ceilings
+
+Retain the existing static OSM reference speed, but distinguish it from
+an explicitly known directional speed limit and the physical model cap.
+OSM driving arcs now carry a traffic speed ceiling; an untagged road's
+assumed free-flow value is not a legal limit. An unresolved explicit or
+conditional speed tag conservatively prevents increases. Living streets
+retain their conservative baseline. No country-specific index or PBF
+information enters this policy. Split arcs retain the same ceiling.
+The ceiling is a model constraint, not a guarantee of actual local law.
+This metadata change does not yet enable faster matching.

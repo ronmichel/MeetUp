@@ -73,6 +73,25 @@ def speed_kmh(tags, direction):
     return default
 
 
+def traffic_speed_cap_kmh(tags,direction):
+    """Separate modeled speed ceiling from the static reference speed.
+
+    Explicit numeric/directional limits and recognized symbolic limits
+    already determine the reference speed. For absent limits, a road
+    class's assumed free-flow speed is NOT a legal maximum. Permit
+    absolute observations up to the physical model cap. Do not invent
+    a higher limit for an unresolved explicit/conditional limit or a
+    living street. The model cap is not a statement of local traffic law.
+    """
+    base=speed_kmh(tags,direction)
+    value=tags.get('maxspeed:'+direction,tags.get('maxspeed','')).strip().lower()
+    if any(k.startswith('maxspeed') and k.endswith(':conditional') for k in tags):
+        return base
+    if tags['highway']=='living_street':return base
+    if value=='none' and tags['highway']=='motorway':return CAR_CAP_KMH
+    return base if value else CAR_CAP_KMH
+
+
 def directions(tags):
     direction=tags.get('oneway:motorcar',tags.get('oneway:motor_vehicle',tags.get('oneway:vehicle',tags.get('oneway',
                   'yes' if tags.get('junction')=='roundabout' or tags.get('highway') in ('motorway','motorway_link') else 'no'))))
@@ -103,6 +122,14 @@ class Arc:
     base_time_s: float  # seconds at the profile reference speed
     way: int = 0
     road: str = ""
+    # None preserves the supplied static ceiling for abstract/synthetic
+    # profiles. OSM driving arcs always carry an explicit modeled cap.
+    traffic_cap_kmh: float | None = None
+
+    @property
+    def traffic_floor_s(self):
+        if self.traffic_cap_kmh is None:return self.base_time_s
+        return min(self.base_time_s,self.length*3.6/self.traffic_cap_kmh)
 
 
 @dataclass
@@ -114,6 +141,13 @@ class Profile:
     unsupported: int = 0
     target_edges: frozenset | None = None
     gps_edges: frozenset | None = None
+
+    @cached_property
+    def speedup_floor_times(self):
+        # Only arcs on which actual absolute observations could improve
+        # the reference speed. Immutable for this profile generation.
+        return MappingProxyType({(a.edge,a.forward):a.traffic_floor_s for a in self.arcs
+                                 if a.traffic_floor_s<a.base_time_s*(1.-1e-12)})
 
     @cached_property
     def gps_component_state(self):
@@ -313,6 +347,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
         if not (f or b): continue
         forward_cost=3.6/speed_kmh(t,'forward') if f else 0.
         backward_cost=3.6/speed_kmh(t,'backward') if b else 0.
+        forward_cap=traffic_speed_cap_kmh(t,'forward') if f else None
+        backward_cap=traffic_speed_cap_kmh(t,'backward') if b else None
         can_stop=stop_allowed(t)
         can_gps=gps_road_allowed(t)
         for i,(u,v) in enumerate(zip(el['nodes'],el['nodes'][1:])):
@@ -323,8 +359,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
             length=distance(nodes[u],nodes[v])
             if length<=1e-5: continue
             j=len(edges); edges.append(Edge(u,v,length,f,b)); used.update((u,v))
-            if f: arcs.append(Arc(j,True,u,v,length,length*forward_cost,el['id'],t['highway']))
-            if b: arcs.append(Arc(j,False,v,u,length,length*backward_cost,el['id'],t['highway']))
+            if f: arcs.append(Arc(j,True,u,v,length,length*forward_cost,el['id'],t['highway'],forward_cap))
+            if b: arcs.append(Arc(j,False,v,u,length,length*backward_cost,el['id'],t['highway'],backward_cap))
             if can_stop: stops.update((u,v)); eligible.add(j)
             if can_gps: gps_eligible.add(j)
     profile=Profile(Graph({n:nodes[n] for n in used},edges),tuple(arcs),frozenset(stops),dict(rules),unsupported)

@@ -69,20 +69,24 @@ def main(side,spacing,slices):
                     reference_solves=result.get('uncertainty_reference_solves',0),
                     cache_hits=result.get('uncertainty_moving_cache_hits',0),
                     retained_joint_solves=len(cp.moving_rows) if cp is not None else 0,
-                    pending=cp is not None)
+                    pending=cp is not None,
+                    time_uncertainty_seconds=result.get('time_uncertainty_seconds'),
+                    optimal_time_uncertainty_seconds=result.get('optimal_time_uncertainty_seconds'))
         print('MOVING_GPS_SLICE',json.dumps(record,sort_keys=True),flush=True)
         rows.append(record);previous=complete
         if cp is None:break
     print('MOVING_GPS_SUMMARY',json.dumps(dict(roads=len(pp['walking'].graph.edges),
         tiles=len(records),nominal_seconds=best.travel_seconds,
         slices=len(rows),completed=previous,planned_unique=unique,
-        cache_hits=rows[-1]['cache_hits'],status=rows[-1]['status']),sort_keys=True),flush=True)
+        cache_hits=rows[-1]['cache_hits'],status=rows[-1]['status'],
+        time_uncertainty_seconds=rows[-1]['time_uncertainty_seconds'],
+        optimal_time_uncertainty_seconds=rows[-1]['optimal_time_uncertainty_seconds']),sort_keys=True),flush=True)
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--side',type=int,default=225)
     p.add_argument('--spacing',type=float,default=36.)
-    p.add_argument('--slices',type=int,default=6)
+    p.add_argument('--slices',type=int,default=12)
     a=p.parse_args()
     main(a.side,a.spacing,a.slices)

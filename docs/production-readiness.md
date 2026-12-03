@@ -668,3 +668,10 @@ candidate lower costs remain unchanged. Missing/uncompetitive values
 fall back to the existing geometric ordering. In unverified traffic,
 the displayed ETA guides ordering only; no new exploratory exclusions.
 No extra graph walk, tile provider dependency, or persistent index.
+
+S12d follow-up: allow up to twelve slices instead of six to measure
+full completion on the 33-scenario regional free-meeting fixture. Log
+both numeric uncertainty measures on each slice and in the summary;
+partial results must still be null. Stop early at completion or when
+no further exact checkpoint exists. The CI remains free of a hard
+machine-dependent throughput assertion.

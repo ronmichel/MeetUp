@@ -45,6 +45,34 @@ class JointPlan:
         return self.deferred+tuple(b.reference_modes for b in self.branches if not b.feasible or b.reference.pending)
 
 
+def compact_static_boundaries(plan):
+    """Drop redundant prefix-label arrays on a static runtime ledger.
+
+    Keep the finite winner's full labels. Other results retain their
+    route witnesses, cutoffs, recovery domains and problems. A missing
+    boundary array is NOT proof that there are no open nodes: consumers
+    must use geographic_proof with the full open index and its geometric
+    fallback, never first_attachment_lower directly on compacted rows.
+    Traffic refinement is deliberately outside this policy.
+    """
+    winner=plan.best
+    keep=winner.lifted.result if winner is not None else None
+    def compact(outcome):
+        if outcome is None:return None
+        result=outcome.result
+        if result is None or result is keep or not result.boundary:return outcome
+        return replace(outcome,result=replace(result,boundary=()))
+    rows=[]
+    for b in plan.branches:
+        reference=compact(b.reference)
+        lifted=reference if b.lifted is b.reference else compact(b.lifted)
+        rows.append(b if reference is b.reference and lifted is b.lifted else
+                    replace(b,reference=reference,lifted=lifted))
+    # Call before constructing sampled refinement candidates so that they
+    # cannot retain all the original branch objects through their payload.
+    return replace(plan,branches=tuple(rows))
+
+
 def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
                        *,car_expanded_radii,target_point=None,traffic_sources=(),
                        tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,

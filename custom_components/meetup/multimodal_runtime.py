@@ -16,7 +16,7 @@ from .driving import CostOverlay
 from .multimodal_recovery import joint_gps_frontier
 from .multimodal import Layer,Segment,Transfer,_Costs
 from .multimodal_adapters import route_features,geographic_proof,_projection
-from .multimodal_global import plan_joint_domains,refine_joint_domains
+from .multimodal_global import plan_joint_domains,refine_joint_domains,compact_static_boundaries
 from .multimodal_joint_recovery import reference_configurations
 from .multimodal_domain_bounds import continuous_domain_bounds
 from .multimodal_proof import proof_metadata
@@ -312,6 +312,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     clean=clean,defer_wide=key[-2],open_nodes=index.nodes,
                     tolerance=tolerance,physical_geometry=True,cancel=cancel,
                     previous=previous if resume else None,resume_token=token)
+            if not inp.traffic:p=compact_static_boundaries(p)
             if p.best is None:return p
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,

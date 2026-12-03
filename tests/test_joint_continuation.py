@@ -4,7 +4,7 @@ import unittest
 from test_car_profile import raw,profiles
 from test_local_snap_recovery import KEY,xy
 from tile_test.search import TileCoverage
-from tile_test.multimodal_global import plan_joint_domains
+from tile_test.multimodal_global import plan_joint_domains,compact_static_boundaries
 
 
 class JointContinuationTests(unittest.TestCase):
@@ -55,3 +55,70 @@ class JointContinuationTests(unittest.TestCase):
             plan_joint_domains(*self.args,**{**self.kw,'tolerance':1.},previous=p,resume_token=token)
         with self.assertRaises(ValueError):
             plan_joint_domains(dict(self.args[0]),*self.args[1:],**self.kw,previous=p,resume_token=token)
+
+    def test_static_compaction_preserves_routes_domains_and_bounds(self):
+        from dataclasses import replace
+        from tile_test.multimodal_domain_bounds import continuous_domain_bounds
+        from tile_test.multimodal_adapters import geographic_proof
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        # Explicit open nodes exercise the label storage independently
+        # of a fixture's particular tile boundaries.
+        opens=tuple(sorted(pp['walking'].graph.nodes.items()))
+        kw=dict(self.kw,open_nodes=opens,physical_geometry=True)
+        p=plan_joint_domains(*self.args,**kw,max_branches=27)
+        self.assertIsNotNone(p.best)
+        self.assertTrue(p.best.lifted.result.boundary)
+        self.assertTrue(any(b is not p.best and b.feasible and b.lifted.result.boundary
+                            for b in p.branches))
+        q=compact_static_boundaries(p)
+        self.assertIs(q.best.lifted.result,p.best.lifted.result)
+        self.assertEqual(q.floors,p.floors)
+        self.assertEqual(q.unresolved,p.unresolved)
+        self.assertEqual(q.deferred,p.deferred)
+        self.assertEqual(q.pruned,p.pruned)
+        self.assertEqual(q.solves,p.solves)
+        for old,new in zip(p.branches,q.branches):
+            self.assertEqual(new.reference_modes,old.reference_modes)
+            for a,b in ((old.reference,new.reference),(old.lifted,new.lifted)):
+                if a is None:
+                    self.assertIsNone(b);continue
+                self.assertIs(a.domain,b.domain)
+                self.assertIs(a.problem,b.problem)
+                self.assertEqual(a.frontier,b.frontier)
+                self.assertEqual(a.pending,b.pending)
+                if a.result is not None:
+                    self.assertEqual(replace(a.result,boundary=()),replace(b.result,boundary=()))
+                    if a.result is not p.best.lifted.result:
+                        self.assertFalse(b.result.boundary)
+            if old.reference is old.lifted:self.assertIs(new.reference,new.lifted)
+        def bounds(plan):
+            return continuous_domain_bounds(pp,plan,points,modes,foot,normal,expanded,
+                kw['car_expanded_radii'],physical_geometry=True,clean=True,open_nodes=opens)
+        self.assertEqual(bounds(p),bounds(q))
+        # The conditional proof of a compacted losing branch may weaken,
+        # but must not strengthen from falsely assuming there are no opens.
+        old=next(b for b in p.branches if b is not p.best and b.feasible and
+                 b.lifted.result is not p.best.lifted.result and b.lifted.result.boundary)
+        new=next(b for b in q.branches if b.reference_modes==old.reference_modes)
+        candidates=coverage.candidates(points,(160/3.6,)*3)
+        def proof(b):
+            o=b.lifted
+            return geographic_proof(pp,o.problem,o.result,coverage,candidates,(160/3.6,)*3,
+                o.radii,clean=True,open_nodes=opens)
+        self.assertLessEqual(proof(new).lower_seconds,proof(old).lower_seconds+1e-7)
+
+    def test_compacted_batches_keep_exact_finite_incumbent(self):
+        pp=self.args[0]
+        kw=dict(self.kw,open_nodes=tuple(pp['walking'].graph.nodes.items()))
+        token=object()
+        p=compact_static_boundaries(plan_joint_domains(*self.args,**kw,resume_token=token))
+        for _ in range(6):
+            if not p.deferred:break
+            p=compact_static_boundaries(plan_joint_domains(*self.args,**kw,
+                previous=p,resume_token=token))
+        self.assertFalse(p.deferred)
+        full=plan_joint_domains(*self.args,**kw,max_branches=27)
+        self.assertEqual(p.best.reference_modes,full.best.reference_modes)
+        self.assertEqual(p.best.lifted.result,full.best.lifted.result)
+        self.assertEqual(p.floors,full.floors)
+        self.assertEqual(p.unresolved,full.unresolved)

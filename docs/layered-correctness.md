@@ -807,3 +807,20 @@ and during HTTP cooldown, preservation of the best upper witness,
 complete ledger accounting, and invalidation on GPS accuracy or movement.
 The area-exhausted case must not fetch tiles. These are offline tests,
 not a live Home Assistant latency or traffic validation.
+
+### AP14b3a: static boundary-label retention
+
+Compact the static runtime ledger before optional continuous refinement.
+Only the best finite witness's result keeps its full boundary-label
+array (shared aliases of that result are retained). Losing and failed
+reference/lifted outcomes keep their routes, cutoffs, problems, domains
+and frontier information. A compacted result does not imply absence
+of open nodes. Its conditional geographic diagnostic must use the
+full open index and the existing geometric fallback. Continuous and
+global lower bounds do not depend on these arrays. Traffic plans and
+the default standalone planner retain their original full results.
+The previous sampled incumbent can still retain its own witness.
+This reduces retained labels, not all per-branch memory; zone approach
+state, attachments and route geometry still require investigation.
+The existing edge-work gate remains until retention is bounded more
+comprehensively. No new PBF/index dependency.

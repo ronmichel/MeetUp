@@ -123,7 +123,8 @@ def speedup_lower_costs(profile,obs,pieces,*,retain_closures=True):
             rows=((0.,1.,floor),)
         total=sum((b-a)*v for a,b,v in rows)
         if total!=base or any(v!=base for _,_,v in rows):
-            times[key]=total;rates[key]=rows
+            times[key]=total
+            if len(rows)>1:rates[key]=rows
         else:
             times[key]=base
     return times,rates
@@ -345,7 +346,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
             if costs.get(k)==inf:
                 # If ambiguity lowered all finite costs to base, keep that
                 # lower estimate while retaining the confirmed closed range.
-                lower_pieces[k]=v if k in lower_pieces else tuple((lo,hi,inf if rate==inf else base_times[k]) for lo,hi,rate in v)
+                lower_pieces[k]=tuple((lo,hi,inf if rate==inf else min(rate,base_times[k])) for lo,hi,rate in v)
     if optimized and upper is None:
         relaxed=True
     if not can_speedup and not optimized and not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):

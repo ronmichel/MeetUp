@@ -263,3 +263,9 @@ bounds use the modeled speed cap, and static geographic prefix bounds
 are not promoted to traffic certificates when speedup is possible.
 The existing global physical cap remains unchanged. Geographic map-first
 logic remains a work-ordering policy; it is not a live-world guarantee.
+
+S8c invalidates only the disposable compiled graph format (MUPR version 5)
+and round-trips the per-arc speed ceiling. Raw OSM tiles and user settings
+remain untouched. Tests cover a faster untagged road, directional explicit
+limits, equal-average but unequal piece rates, cold missing evidence and
+real Car/Taxi cost dominance on the same frozen absolute observations.

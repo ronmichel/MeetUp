@@ -324,6 +324,55 @@ class FactoredSensitivityTests(unittest.TestCase):
                     'uncertainty_recovered_scenarios'):
             self.assertEqual(measured[key],reference[key],key)
 
+    def test_regional_checkpoint_can_retain_complete_source_before_center_finishes(self):
+        from tile_test.multimodal_global import plan_joint_domains
+        from tile_test.multimodal_split import SplitTopology
+        from tile_test.multimodal_uncertainty import SensitivityBudgetExceeded
+        a,goal,b=xy(-100),xy(0),xy(100)
+        coords=[a,goal,b]
+        ways=[((1,2,3),{'maxspeed':'36'})]
+        for j in range(120):
+            coords.extend((xy(-500+5*j,700),xy(-498+5*j,700)))
+            ways.append(((len(coords)-1,len(coords)),{'maxspeed':'30'}))
+        pp=profiles(raw(coords,ways));cov=TileCoverage(frozenset({KEY}))
+        points=(a,b);modes=('taxi','taxi');foot=(1.,1.)
+        radii=(5.,5.,5.);car_radii=(5.,5.)
+        plan=plan_joint_domains(pp,cov,points,modes,foot,radii,radii,
+              car_expanded_radii=car_radii,target_point=goal,max_branches=9,
+              factor_normal=True,_disable_floor_pruning=True)
+        args=dict(profiles=pp,coverage=cov,points=points,modes=modes,walking_mps=foot,
+                  accuracy=(2.,2.,0.),selected_point=goal,selected_seconds=plan.best.lifted.result.travel_seconds,
+                  normal_radii=radii,expanded_radii=radii,car_expanded_radii=car_radii,
+                  target_point=goal,clock=lambda:0.,allow_checkpoint=True)
+        cases=((a,b,goal),(xy(-98),b,goal),(a,xy(98),goal))
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        original=SplitTopology.solve;calls=[]
+        def interrupt(topo,sources,**kw):
+            calls.append(tuple(sources))
+            if len(calls)==2:raise SensitivityBudgetExceeded()
+            return original(topo,sources,**kw)
+        with patch('tile_test.multimodal_joint_uncertainty.scenarios',return_value=cases), \
+                patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges*2*len(cases)-1):
+            with patch.object(SplitTopology,'solve',interrupt):
+                first=estimate_joint(**args)
+            self.assertEqual(first['uncertainty_status'],'time_limit')
+            self.assertTrue(first['uncertainty_local_pending'])
+            self.assertEqual(first['uncertainty_completed_unique_scenarios'],0)
+            self.assertIsNone(first['time_uncertainty_seconds'])
+            cp=first['_scenario_checkpoint']
+            self.assertEqual(cp.fixed_source_stalled_slices,1)
+            self.assertEqual(len(cp.fixed_source_rows),1)
+            with patch.object(SplitTopology,'solve',side_effect=SensitivityBudgetExceeded()):
+                stalled=estimate_joint(**dict(args,checkpoint=cp))
+            self.assertFalse(stalled.get('uncertainty_local_pending',False))
+            self.assertIsNone(stalled['time_uncertainty_seconds'])
+            final=estimate_joint(**dict(args,checkpoint=cp))
+            reference=estimate_joint(**args)
+        self.assertEqual(final['uncertainty_status'],'estimated')
+        self.assertGreater(final['uncertainty_fixed_source_cache_hits'],0)
+        self.assertEqual(final['time_uncertainty_seconds'],reference['time_uncertainty_seconds'])
+        self.assertEqual(final['sampled_latest_seconds'],reference['sampled_latest_seconds'])
+
     def test_fixed_four_participants_fit_actual_solve_budget(self):
         from test_normal_factoring import NormalFactoringTests
         from tile_test.multimodal_global import plan_joint_domains

@@ -46,6 +46,7 @@ class ScenarioCheckpoint:
     center_reused: bool = False
     fixed_source_rows: tuple = ()
     fixed_source_hits: int = 0
+    fixed_source_stalled_slices: int = 0
 
 
 def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,normal,expanded,car_expanded,target):
@@ -224,17 +225,21 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         center_reused=checkpoint.center_reused
         if center_reused:base['uncertainty_center_reused']=True
         seen=dict(checkpoint.seen)
-        if tuple(seen)!=unique[:len(seen)] or not seen:
+        if (tuple(seen)!=unique[:len(seen)] or (not seen and not
+                (regional and len(points)>1 and checkpoint.fixed_source_rows and checkpoint.fixed_source_stalled_slices))):
             raise ValueError('Invalid completed scenario ledger')
         base.update(uncertainty_reference_solves=solves,uncertainty_reference_subsumed=subsumed,
                     uncertainty_work_units=work)
     else:seen={}
     initial_completed=len(seen)
     fixed_cache=None
+    initial_cache_keys=set()
+    stalled_slices=checkpoint.fixed_source_stalled_slices if checkpoint is not None else 0
     if regional and len(points)>1:
         from .multimodal_fixed_cache import FixedSourceCache
         fixed_cache=FixedSourceCache(profiles,checkpoint.fixed_source_rows if checkpoint is not None else ())
         fixed_cache.hits=checkpoint.fixed_source_hits if checkpoint is not None else 0
+        initial_cache_keys=set(fixed_cache.rows)
         base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
     try:
         # Check each distinct coordinate once, including the nominal
@@ -407,14 +412,20 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if fixed_cache is not None:base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
         result=unavailable('time_limit')
         if seen:result['uncertainty_completed_unique_scenarios']=len(seen)
-        # Retry only when a whole new sample completed. If even one sample
-        # cannot fit the time slice, do not spin forever on unchanged data.
-        if allow_checkpoint and not traffic_sources and len(seen)>initial_completed:
+        # Regional fixed-goal work can finish a participant before the
+        # entire scenario fits. Persist that exact witness, not a partial
+        # search or a partial range. Bound cache-only progress to two
+        # consecutive slices to avoid cycling on LRU eviction.
+        completed=len(seen)>initial_completed
+        new_source=bool(fixed_cache is not None and set(fixed_cache.rows)-initial_cache_keys)
+        source_progress=new_source and stalled_slices<2
+        if allow_checkpoint and not traffic_sources and (completed or source_progress):
             result.update(uncertainty_local_pending=True,uncertainty_completed_unique_scenarios=len(seen),
                           _scenario_checkpoint=ScenarioCheckpoint(profiles,signature,tuple(seen.items()),
                                                                   work,solves,subsumed,native_center,center_reused,
                                                                   fixed_cache.snapshot() if fixed_cache is not None else (),
-                                                                  fixed_cache.hits if fixed_cache is not None else 0))
+                                                                  fixed_cache.hits if fixed_cache is not None else 0,
+                                                                  0 if completed else stalled_slices+1))
         return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

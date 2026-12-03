@@ -555,3 +555,14 @@ against the unmodified joint estimator, including both sampled ranges,
 nominal reproduction, recovery counts and reference domain count. Log
 actual participant solve counts, cache hits and work-accounting scope in
 the regional benchmark; no performance claim without those measurements.
+
+## S10f2: retain completed participant work before a whole scenario finishes
+
+If a regional fixed-goal GPS slice times out after inserting a new
+complete source witness, retain the bounded exact-key cache even if no
+whole scenario completed. Permit this for at most two consecutive
+cache-only slices; a completed full scenario resets that limit. No
+partial scenario, partial Dijkstra labels or numeric GPS range is
+published. If the cache makes no new retained-key progress, stop
+scheduling the retry. Center validation remains mandatory even when
+the checkpoint starts with no completed scenario.

@@ -265,6 +265,22 @@ def recovery_can_continue(plan,tolerance,*,traffic=False):
     return bounds is None or bounds.loaded_seconds>upper+1e-6 or upper-bounds.loaded_seconds>tolerance
 
 
+def static_refinement_can_continue(plan,tolerance):
+    """Unvisited retained branches, not a continuous completeness claim."""
+    if plan.best is None or plan.continuous_bounds is None:return False
+    extra=plan.static_refinement
+    if extra is not None and extra.reason in ('edge_budget','bound_unavailable','loaded_within_tolerance'):
+        return False
+    upper=plan.best.lifted.result.travel_seconds
+    if extra is not None and extra.chosen is not None:
+        upper=min(upper,extra.chosen.result.travel_seconds)
+    if plan.continuous_bounds.loaded_seconds>upper+1e-6 or upper-plan.continuous_bounds.loaded_seconds<=tolerance:
+        return False
+    visited=set(extra.visited_modes) if extra is not None else set()
+    return any(b.feasible and b.lifted is not None and b.reference_modes not in visited
+               for b in plan.branches)
+
+
 def best_independent(plan):
     return min(((b,w) for b in plan.branches if b.feasible and b.lifted is not None
                 if (w:=traffic_independent_witness(b)) is not None),
@@ -528,12 +544,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     key=(inp,coverage.keys,ordered_candidates,index.nodes,clean,bool(getattr(c,'_defer_wide_snap',False)),tolerance)
     traffic_resume=bool(inp.traffic and clean and not key[-2])
     resume_allowed=traffic_resume or static_resume_allowed(profiles,inp,clean,key[-2])
-    def refine_static(p):
+    def refine_static(p,prior=None):
         return refine_candidates(profiles,
             (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible and b.lifted is not None),
             p.continuous_bounds,p.floors,tolerance=tolerance,open_nodes=index.nodes,
             enabled=refinement_enabled and not any(b.reference.pending for b in p.branches),
-            cancel=cancel,**remaining())
+            cancel=cancel,previous=prior,**remaining())
     memo=getattr(c,'_layered_static_memo',None)
     same=memo is not None and memo[0] is profiles and memo[1]==key
     previous=memo[2] if same else None
@@ -545,9 +561,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if same and not resume:
         plan=previous
         extra=plan.static_refinement
-        if not inp.traffic and refinement_enabled and all(remaining().values()) and (
-                extra is None or (extra.attempted==0 and extra.reason in ('deferred_map_or_cache','work_limit'))):
-            extra=await execute(partial(refine_static,plan))
+        if not inp.traffic and refinement_enabled and all(remaining().values()) and static_refinement_can_continue(plan,tolerance):
+            extra=await execute(partial(refine_static,plan,extra))
             check_cancelled(cancel);charge(extra)
             extra=retain_static_witness(plan.static_refinement,extra)
             plan=replace(plan,static_refinement=extra)
@@ -573,7 +588,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     physical_geometry=True,cancel=cancel,traffic=bool(inp.traffic))
             p=replace(p,continuous_bounds=bounds)
             if inp.traffic:return compact_traffic_baseline(p,inp.mobile_values(inp.modes),winner=retained_winner) if traffic_resume else p
-            extra=refine_static(p)
+            extra=refine_static(p,previous.static_refinement if resume else None)
             if resume:extra=retain_static_witness(previous.static_refinement,extra)
             return compact_static_ledger(replace(p,static_refinement=extra))
         plan=await execute(build_plan)
@@ -897,6 +912,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         assumed_position=data['multimodal_position_assumption_uncertain'],
         lower=lower,upper=selected.travel_seconds,tolerance=tolerance)
     progress()
+    refinement_pending=bool(not inp.traffic and refinement_enabled and not search_satisfied
+                            and not pending and static_refinement_can_continue(plan,tolerance))
+    c._fixed_progress['multimodal_refinement_local_pending']=refinement_pending
     # A conditional minimum across GPS hypotheses is not the measured
     # physical access time. Also expose a verified charged-access upper
     # whenever one is available on THIS model; do not copy old estimates.
@@ -915,6 +933,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_physical_access_upper_seconds=physical_upper)
     data.update(multimodal_joint_domain=True,multimodal_proof_scope='joint_recovery_continuous_geometric',
                 multimodal_search_satisfied=search_satisfied,
+                multimodal_refinement_local_pending=refinement_pending,
                 multimodal_reference_modes=inp.expand(branch.reference_modes,'stationary'),
                 multimodal_recovery_branches=len(plan.configurations),
                 multimodal_recovery_evaluated=len(plan.branches),

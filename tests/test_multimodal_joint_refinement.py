@@ -70,6 +70,29 @@ class JointRefinementTests(unittest.TestCase):
         self.assertIs(r.chosen,rows[0])
         self.assertFalse(r.improved)
 
+    def test_static_visit_continuation_retains_incumbent_and_visits_remaining_rows(self):
+        calls=[]
+        def solve(pp,p,**kw):
+            calls.append(p.name)
+            t=8. if p.name=='taxi' else 7. if p.name=='walking' else 12.
+            return NS(problem=p,result=NS(routes=(p.name,),travel_seconds=t),
+                      solves=1,samples=1,scanned=1,pruned=0)
+        first=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                max_solves=1,_refine=solve)
+        second=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                 max_solves=1,_refine=solve,previous=first)
+        third=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                max_solves=1,_refine=solve,previous=second)
+        self.assertEqual(calls,['taxi','car','walking'])
+        self.assertEqual(second.chosen.result.travel_seconds,8.)
+        self.assertEqual(third.chosen.result.travel_seconds,7.)
+        self.assertEqual(len(third.visited_modes),3)
+        fourth=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                 max_solves=1,_refine=solve,previous=third)
+        self.assertEqual(calls,['taxi','car','walking'])
+        self.assertEqual(fourth.chosen.result.travel_seconds,7.)
+        self.assertEqual(fourth.reason,'continuous_unresolved')
+
     def test_excess_work_is_detected(self):
         def solve(pp,p,**kw):
             return NS(problem=p,result=kw['initial_result'],solves=100,samples=0,scanned=0,pruned=0)

@@ -334,3 +334,16 @@ and unverified traffic estimates are not certified by it.
 
 S10b follow-up: expand conditional individual ETA rows to effective source
 order, inserting null for stationary or co-located non-routed sources.
+
+## S11a: continue static continuous-refinement branch visits
+
+A bounded sample pass must not permanently starve other retained branches
+on an unchanged loaded graph. Remember visited branch identities and the
+best real sampled witness for the same immutable planner generation only.
+On subsequent local refreshes, visit still-unvisited full branches within
+the existing shared solve/sample/segment budgets. The local pending flag
+is independent of tile exhaustion and HTTP backoff. A visited branch is
+NOT certified continuously exhausted: the independent lower bound and
+continuous_unresolved status remain. No traffic continuation is inferred
+from static samples; graph, position or policy changes discard visit state.
+This is a finite fairness pass, not adaptive cell subdivision across refreshes.

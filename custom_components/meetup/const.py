@@ -32,7 +32,7 @@ PROOF_FIELDS=(
     'multimodal_reference_modes','multimodal_recovery_branches',
     'multimodal_recovery_evaluated','multimodal_recovery_unresolved',
     'multimodal_recovery_normal_subsumed',
-    'multimodal_refinement_reason','multimodal_refinement_solves',
+    'multimodal_refinement_reason','multimodal_refinement_solves','multimodal_refinement_local_pending',
     'multimodal_refinement_improved','multimodal_refinement_gain_seconds',
 )
 

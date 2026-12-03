@@ -2195,9 +2195,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # Local ledger work is independent of the tile/HTTP budget.
         # Preserve geographic exhaustion separately from recovery progress.
         local_recovery=bool(self._fixed_progress.get('multimodal_recovery_local_pending'))
-        if local_recovery:self.tile_progress['search_pending']=True
+        local_refinement=bool(self._fixed_progress.get('multimodal_refinement_local_pending'))
+        if local_recovery or local_refinement:self.tile_progress['search_pending']=True
         self.tile_progress.update(
             multimodal_recovery_local_pending=local_recovery,
+            multimodal_refinement_local_pending=local_refinement,
             walking_snap_network_pending=bool(self._fixed_progress.get('walking_snap_network_pending')),
             gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
             walking_snap_recovered=bool(result and (result.get('walking_snap_recovered') or result.get('snap_strategy')=='alternative_local')))
@@ -4096,7 +4098,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # not an additional 30 s retry delay. Local step-limit work can
             # proceed even while HTTP is throttled.
             local_work = (str(self.last_result.get('reason', '')).startswith('Local search step limit')
-                          or bool(self.last_result.get('multimodal_recovery_local_pending')))
+                          or bool(self.last_result.get('multimodal_recovery_local_pending'))
+                          or bool(self.last_result.get('multimodal_refinement_local_pending')))
             provider=getattr(self,'pbf_provider',None)
             local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
             http_blocked=self.http_blocked(now)

@@ -438,3 +438,17 @@ HTTP. Compacted or stale branch queues are dropped; their continuous
 alternatives still remain represented by the independent loaded floor.
 No equivalent reuse is enabled for traffic. This covers the initially
 scanned intervals; pagination of unscanned segments remains separate.
+
+## S11d3: paginate previously unscanned loaded intervals
+
+Freeze the first witness's route-prioritized segment order, then resume
+parking and shared-road descriptors by cursor. A partial segment retains
+its actual unprocessed interval suffix even as new cuts are sampled.
+A scan-only slice can checkpoint progress without completing a route solve.
+No repeat geometry scans; a lightweight iterator skip reconstructs the
+position in immutable profile order. Per branch/generation cap: 8192
+segment descriptors, 16384 initial intervals, 32 extra samples. Limits
+are optional work limits, not a proof of exhaustive continuous coverage.
+The scheduler rotates by completed slices rather than by sample count so
+scan-only work cannot monopolize other retained branches. Traffic remains
+single-pass; an improved static witness is retained on zero work budget.

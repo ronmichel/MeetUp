@@ -96,7 +96,7 @@ def refine_candidates(profiles,candidates,bounds,floors,*,tolerance,open_nodes=(
         cp=checkpoints.get(row)
         # First visit every retained branch. Then fairly rotate sampled
         # queues by cumulative work, rather than restart the cheapest row.
-        return (row in visited,cp.total_samples if cp is not None else 0,
+        return (row in visited,getattr(cp,'passes',cp.total_samples) if cp is not None else 0,
                 lower(c),c.result.travel_seconds)
     ordered=sorted((c for c in rows if c.branch.reference_modes not in visited
                     or c.branch.reference_modes in checkpoints),key=order)

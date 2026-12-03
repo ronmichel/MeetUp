@@ -373,3 +373,18 @@ slow. This applies to cached and provider-backed tiles alike. This is a soft
 scheduling target, not a hard runtime limit: a single graph activation,
 route solve, traffic pass or mandatory acquisition can exceed it. No change
 to Walking/Car-only routing or allowed recovery domains.
+
+## S10c: resume completed static GPS scenarios
+
+Retain only complete finite-model sample values and the nominal native
+problem across a cooperative deadline on the identical immutable static
+profile, input coordinates, accuracy, selected target/time, open-node set
+and recovery policy. Reuse no partial Dijkstra/recovery computation. Check
+nominal consistency before checkpointing, charge all actual attempts to the
+same cumulative graph work budget, and publish no numeric GPS range until
+all unique scenarios have completed. A pending flag bypasses HTTP-wait
+reuse for this optional work. Stop retrying when an entire refresh fails
+to complete even one new sample. Invalidate on graph/input changes, and
+never resume across traffic snapshots. Internal checkpoint objects never
+enter HA sensor attributes. Expand conditional occupancy rows from
+effective groups back to physical source order in final publication.

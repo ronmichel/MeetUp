@@ -1057,6 +1057,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
 async def estimate_layered(c,points,result,accuracy):
     from .multimodal_joint_uncertainty import estimate_joint,METHOD,TRAFFIC_METHOD,TRAFFIC_SCOPE
     ctx=getattr(c,'_layered_uncertainty_context',None)
+    saved=getattr(c,'_layered_uncertainty_checkpoint',None)
+    c._layered_uncertainty_checkpoint=None
     base=empty_estimate(accuracy,fixed=0 in c.routing_speeds(points))
     base.update(uncertainty_method=METHOD,uncertainty_scope='loaded_joint_finite_sampled_model')
     if c.active_traffic():
@@ -1074,11 +1076,12 @@ async def estimate_layered(c,points,result,accuracy):
             or c.map_conflicting()):
         base['uncertainty_status']='incomplete_scenarios';return base
     optimal_seconds=result.get('optimal_travel_seconds',seconds)
-    key=('joint_layered',inp,tuple(accuracy),selected,seconds,optimal_seconds,keys,token if model is not None else None)
+    key=('joint_layered',inp,tuple(accuracy),selected,seconds,optimal_seconds,keys,open_nodes,token if model is not None else None)
     if c.uncertainty_key is not None and c.uncertainty_key[0] is c.graph and c.uncertainty_key[1]==key:
         return c.uncertainty_result
     if getattr(c,'_recheck_cache_only',False):
         base['uncertainty_status']='deferred_gps_change';return base
+    checkpoint=saved[2] if not inp.traffic and saved is not None and saved[0] is c.graph and saved[1]==key else None
     started=time.monotonic()
     try:
         data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(estimate_joint,
@@ -1087,7 +1090,7 @@ async def estimate_layered(c,points,result,accuracy):
             inp.ordered(inp.normal),inp.ordered(inp.expanded),
             car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
             clean=True,open_nodes=open_nodes,traffic_sources=inp.traffic,traffic_evidence=model,
-            optimal_seconds=optimal_seconds,
+            optimal_seconds=optimal_seconds,checkpoint=checkpoint,allow_checkpoint=not inp.traffic,
             cancel=c.search_cancel_probe()))
         if model is not None and not model.matches(getattr(c,'_traffic_run',None)):
             data=base;data['uncertainty_status']='incomplete_scenarios'
@@ -1096,6 +1099,8 @@ async def estimate_layered(c,points,result,accuracy):
         import logging
         logging.getLogger(__name__).exception('Joint layered GPS sensitivity failed')
         data=base;data['uncertainty_status']='error'
+    checkpoint=data.pop('_scenario_checkpoint',None)
+    if checkpoint is not None:c._layered_uncertainty_checkpoint=(c.graph,key,checkpoint)
     if 'uncertainty_hypothesis_seconds' in data:
         data['uncertainty_hypothesis_seconds']=inp.expand(data['uncertainty_hypothesis_seconds'],None)
     data['input_gps_accuracy_m']=list(accuracy)

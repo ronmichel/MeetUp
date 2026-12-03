@@ -53,6 +53,7 @@ DETAILS = (
     'uncertainty_scope','uncertainty_unique_scenarios','uncertainty_reference_configurations',
     'uncertainty_reference_solves','uncertainty_reference_subsumed','uncertainty_work_units',
     'uncertainty_hypothesis_status','uncertainty_hypothesis_scope','uncertainty_hypothesis_seconds','uncertainty_hypothesis_solves',
+    'uncertainty_local_pending','uncertainty_completed_unique_scenarios',
     'uncertainty_scenarios', 'uncertainty_failed_scenarios', 'uncertainty_recovered_scenarios',
     'sampled_earliest_seconds', 'sampled_latest_seconds',
     'tiles_required', 'tiles_cached', 'tiles_missing', 'tiles_missing_start', 'tiles_expired',

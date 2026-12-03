@@ -122,6 +122,43 @@ class JointSensitivityTests(unittest.TestCase):
         self.assertEqual(r['sampled_earliest_seconds'],18.)
         self.assertEqual(calls,[0,1])
 
+    def test_static_checkpoint_resumes_only_completed_samples(self):
+        other=xy(-95)
+        iterate,calls=self.synthetic(((self.a,),(other,)))
+        now=[0.];expire=[True]
+        def bounded(*args,**kw):
+            if tuple(args[2])==(other,) and expire[0]:
+                now[0]=1.
+                kw['cancel']()
+            yield from iterate(*args,**kw)
+        args=dict(self.args,accuracy=(5.,0.),clock=lambda:now[0],_iter=bounded,allow_checkpoint=True)
+        with patch('tile_test.multimodal_joint_uncertainty.scenarios',return_value=((self.a,self.b),(other,self.b),(other,self.b))):
+            first=estimate_joint(**args)
+            self.assertEqual(first['uncertainty_status'],'time_limit')
+            self.assertIsNone(first['time_uncertainty_seconds'])
+            self.assertEqual(first['uncertainty_scenarios'],0)
+            self.assertTrue(first['uncertainty_local_pending'])
+            self.assertEqual(first['uncertainty_completed_unique_scenarios'],1)
+            checkpoint=first['_scenario_checkpoint']
+            self.assertEqual(calls,[(self.a,)])
+            now[0]=0.;expire[0]=False
+            with self.assertRaises(ValueError):
+                estimate_joint(**dict(args,selected_seconds=21.,checkpoint=checkpoint))
+            second=estimate_joint(**dict(args,checkpoint=checkpoint))
+            self.assertEqual(calls,[(self.a,),(other,)])
+            self.assertEqual(second['uncertainty_status'],'estimated')
+            self.assertFalse(second['uncertainty_local_pending'])
+            self.assertEqual(second['time_uncertainty_seconds'],10)
+            self.assertEqual(second['uncertainty_scenarios'],3)
+            self.assertNotIn('_scenario_checkpoint',second)
+            # If no additional whole scenario fits, stop scheduling retries.
+            expire[0]=True;now[0]=0.
+            stalled=estimate_joint(**dict(args,checkpoint=checkpoint))
+            self.assertEqual(stalled['uncertainty_status'],'time_limit')
+            self.assertNotIn('_scenario_checkpoint',stalled)
+            self.assertFalse(stalled.get('uncertainty_local_pending',False))
+            self.assertIsNone(stalled['time_uncertainty_seconds'])
+
     def test_roundoff_does_not_invent_one_second_of_uncertainty(self):
         iterate,_=self.synthetic(((self.a,),))
         r=estimate_joint(**dict(self.args,selected_seconds=20.+1e-9,_iter=iterate))

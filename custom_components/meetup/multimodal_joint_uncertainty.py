@@ -5,7 +5,7 @@ optimality proof. Cover every conditional reference, either by a fresh
 solve or a proven containing normal domain. Never translate deviations
 from an unrelated center model onto the published route.
 """
-from dataclasses import replace
+from dataclasses import dataclass,replace
 from math import ceil,isfinite
 from time import monotonic
 
@@ -27,6 +27,22 @@ TRAFFIC_SCOPE='loaded_joint_finite_verified_traffic_model'
 
 class ScenarioWorkExceeded(Exception):
     """The actual scenario solve budget is exhausted."""
+
+
+@dataclass(frozen=True,slots=True,eq=False)
+class ScenarioCheckpoint:
+    """Completed static scenario values, never a partial uncertainty range.
+
+    Retain the exact profile identity and immutable input signature. No
+    search labels, incomplete solves, live traffic or cancel callbacks.
+    """
+    profiles: object
+    signature: tuple
+    seen: tuple
+    work: int
+    solves: int
+    subsumed: int
+    native_center: object
 
 
 def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,cancel=None):
@@ -73,7 +89,8 @@ def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,ca
 def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_point,selected_seconds,
                    normal_radii,expanded_radii,*,car_expanded_radii,target_point=None,
                    clean=True,open_nodes=(),traffic_sources=(),traffic_model=None,traffic_evidence=None,
-                   time_budget=.5,clock=monotonic,cancel=None,_iter=None,optimal_seconds=None):
+                   time_budget=.5,clock=monotonic,cancel=None,_iter=None,optimal_seconds=None,
+                   checkpoint=None,allow_checkpoint=False):
     """All reference configurations for each unique sampled GPS position.
 
     Work-limited scenarios return no numeric uncertainty. Both normal
@@ -148,10 +165,26 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6)
                for m,v in zip(modes,walking_mps))+((0.,) if fixed else ())
     open_nodes=tuple(open_nodes)
+    signature=(coverage.keys,points,modes,tuple(walking_mps),accuracy,selected_point,
+               selected_seconds,optimal_seconds,normal,expanded,car_expanded,
+               all_points,open_nodes,unique,_iter)
+    if checkpoint is not None:
+        if (not allow_checkpoint or traffic_sources or checkpoint.profiles is not profiles
+                or checkpoint.signature!=signature):
+            raise ValueError('Scenario checkpoint generation changed')
+        work,solves,subsumed=checkpoint.work,checkpoint.solves,checkpoint.subsumed
+        native_center=checkpoint.native_center
+        seen=dict(checkpoint.seen)
+        if tuple(seen)!=unique[:len(seen)] or not seen:
+            raise ValueError('Invalid completed scenario ledger')
+        base.update(uncertainty_reference_solves=solves,uncertainty_reference_subsumed=subsumed,
+                    uncertainty_work_units=work)
+    else:seen={}
+    initial_completed=len(seen)
     try:
         # Check each distinct coordinate once, including the nominal
         # center even when all requested ring points happen to be valid.
-        for i,p in dict.fromkeys((i,p) for q in unique for i,p in enumerate(q)):
+        for i,p in (() if seen else dict.fromkeys((i,p) for q in unique for i,p in enumerate(q))):
             budget_cancel()
             if not coverage.contains(p) or coverage.clearance(p)<=envelope[i]+SAFETY_M:
                 return unavailable('incomplete_scenarios',1)
@@ -228,7 +261,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 if route.routes and isfinite(route.travel_seconds):at.append(route.travel_seconds)
             if not at:return None
             return min(at),best.travel_seconds,best.point,winner.reference.stage>1
-        center=sample(all_points)
+        center=seen.get(all_points)
+        if center is None:center=sample(all_points)
         if center is None:return unavailable('incomplete_scenarios',1)
         # Exact nominal reproduction is a prerequisite. A refined or
         # budget-limited incumbent may not be reproduced by this finite
@@ -237,8 +271,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if any(not isfinite(v) or abs(v-expected)>numeric_margin
                for v,expected in zip(center[:2],(selected_seconds,optimal_seconds))):
             return unavailable('incomplete_scenarios',1)
-        seen={all_points:center}
+        seen[all_points]=center
         for q in unique[1:]:
+            if q in seen:continue
             value=sample(q)
             if value is None:return unavailable('incomplete_scenarios',1)
             seen[q]=value
@@ -285,8 +320,16 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             optimal_time_uncertainty_seconds=ceil(max(deviation(v,optimal_seconds) for v in opts)),
             sampled_earliest_seconds=round(min(costs),2),sampled_latest_seconds=round(max(costs),2),
             uncertainty_scenarios=len(cases),uncertainty_recovered_scenarios=sum(int(v[3]) for v in values),
-            uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations))
+            uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations),
+            uncertainty_completed_unique_scenarios=len(unique),uncertainty_local_pending=False)
     except SensitivityBudgetExceeded:
-        return unavailable('time_limit')
+        result=unavailable('time_limit')
+        # Retry only when a whole new sample completed. If even one sample
+        # cannot fit the time slice, do not spin forever on unchanged data.
+        if allow_checkpoint and not traffic_sources and len(seen)>initial_completed:
+            result.update(uncertainty_local_pending=True,uncertainty_completed_unique_scenarios=len(seen),
+                          _scenario_checkpoint=ScenarioCheckpoint(profiles,signature,tuple(seen.items()),
+                                                                  work,solves,subsumed,native_center))
+        return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

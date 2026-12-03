@@ -397,6 +397,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._layered_traffic_sample=None
         self._layered_traffic_round=None
         self._layered_uncertainty_context=None
+        self._layered_uncertainty_checkpoint=None
         self._zone_walk_graph_memo=None
         self._static_recovery_memo=None
         self._static_outside_memo=None
@@ -2594,6 +2595,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self.last_points = self.last_accuracy = None
                 self._schedule_snapshot = None
                 self.uncertainty_key = self.uncertainty_result = None
+                self._layered_uncertainty_checkpoint=None
             try:
                 result=await self._refresh_locked()
                 return pending_slot_data(self) or result
@@ -2714,6 +2716,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Discard a superseded plan, retaining durable maps and HTTP budget."""
         self.last_points = self.last_accuracy = self.last_result = None
         self.uncertainty_key = self.uncertainty_result = None
+        self._layered_uncertainty_checkpoint=None
         self.reset_search_progress()
         return {**self.format_result(None, None, status, reason),
                 'osm_data_status': 'not_required'}
@@ -4121,7 +4124,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             local_work = (str(self.last_result.get('reason', '')).startswith('Local search step limit')
                           or bool(self.last_result.get('multimodal_recovery_local_pending'))
                           or bool(self.last_result.get('multimodal_refinement_local_pending'))
-                          or bool(self.last_result.get('joint_map_budget_deferred')))
+                          or bool(self.last_result.get('joint_map_budget_deferred'))
+                          or bool(self.last_result.get('uncertainty_local_pending')))
             provider=getattr(self,'pbf_provider',None)
             local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
             http_blocked=self.http_blocked(now)
@@ -4259,6 +4263,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     data['bound_scope']+='_selected_walking_snaps'
                     data['reason']=data.get('reason') or 'Nearest walking snap disconnected; alternative selected'
                 data.update(await self.uncertainty(points,result,groups.accuracy))
+                if 'uncertainty_hypothesis_seconds' in data:
+                    data['uncertainty_hypothesis_seconds']=groups.expand(data['uncertainty_hypothesis_seconds'])
                 # The solver works with effective sources; HA exposes all physical
                 # individuals. Members of a group share the route length.
                 for key in ('individual_m', 'snap_m', 'snap_clearance_m', 'route_geometry'):

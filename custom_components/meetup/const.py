@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -20,7 +20,7 @@ PROOF_FIELDS=(
     'multimodal_route_verified','multimodal_upper_scope',
     'multimodal_physical_access_upper_seconds','multimodal_eta_scope',
     'multimodal_position_hypothesis','multimodal_assumed_gps_correction_m',
-    'multimodal_position_assumption_uncertain','multimodal_search_satisfied',
+    'multimodal_position_assumption_uncertain','multimodal_search_satisfied','multimodal_map_deferred','multimodal_map_defer_reason',
     'multimodal_global_witness_stable','multimodal_global_lower_seconds','multimodal_global_upper_seconds',
     'multimodal_global_gap_seconds','multimodal_global_within_tolerance',
     'multimodal_global_proof_reason',

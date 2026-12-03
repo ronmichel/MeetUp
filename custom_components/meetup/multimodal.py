@@ -451,9 +451,11 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
                 potentials[i]=fixed_potential(profiles,source,target_attachments[i],cancel=cancel)
     def f(i,layer,node,p,t):
         if not geometric:return t
-        v=caps[i]
+        # Egress cannot board another vehicle. Its remaining reach is
+        # bounded by walking speed, including in free-meeting minimax.
+        v=sources[i].walking_mps if layer==Layer.WALK_EGRESS else caps[i]
         if fixed:
-            speed=sources[i].walking_mps if layer==Layer.WALK_EGRESS or sources[i].mode=='walking' else v
+            speed=v
             h=remaining(p)/speed
             if potentials[i] is not None:h=max(h,potentials[i](node,p))
             return t+h
@@ -465,9 +467,13 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         # weakest possible priority constraint over all source layers.
         if not geometric or not isfinite(priority):return priority
         v=caps[i]
+        # At a shared walking node the cutoff must cover ALL possible
+        # layers, including the stronger EGRESS heuristic. At a
+        # car-exclusive node no walking state can exist at these coords.
+        if sources[i].mode=='taxi' and profiles['walking'].graph.nodes.get(node)==p:
+            v=min(v,sources[i].walking_mps)
         if fixed:
-            speed=min(v,sources[i].walking_mps) if sources[i].mode=='taxi' else v
-            h=remaining(p)/speed
+            h=remaining(p)/v
             if potentials[i] is not None:h=max(h,potentials[i](node,p))
             return max(0.,priority-h)
         ds=remaining(p)

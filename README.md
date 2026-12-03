@@ -26,7 +26,7 @@ No credentials or local map data are bundled. Updates through HACS preserve the 
 
 ### Manual installation
 
-The integration domain is `meetup`. Version 0.6.0 supports 2, 3 or 4 coordinate sources.
+The integration domain is `meetup`. Version 0.6.1 supports 2, 3 or 4 coordinate sources.
 Version 0.4.0 is intended for a fresh configuration. No migration of older
 entries is provided. Follow the clean-install steps below.
 
@@ -51,6 +51,10 @@ and need no extra frontend code, web server, or separate brands repository.
 Entity icons remain native Material Design icons. On earlier HA versions the
 brand icon may not appear. See
 https://contributors.home-assistant.io/blog/2026/02/24/brands-proxy-api/.
+
+## v0.6.1 — Routing regression hotfix
+
+Restores modeled traffic speed ceilings (except explicitly unrestricted motorways), distinguishes evaluated OSM fallback from missing traffic evidence, and preserves actionable traffic errors. Restores strict Car selection of the longest local public network within the configured comparison radius. Strengthens the Taxi walking-egress heuristic and limits speculative map expansion without claiming global optimality. See [release notes](RELEASE_NOTES_0.6.1.md).
 
 ## v0.6.0 — Routing semantics and production readiness
 

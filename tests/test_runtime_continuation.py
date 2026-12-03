@@ -166,6 +166,23 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertEqual(select_traffic_window(plan,modes,safe,new,cursor,a,False),(new,cursor))
 
 
+    def test_optional_map_probe_is_bounded_and_resets_on_changed_input_or_gain(self):
+        from tile_test.search import optional_map_probe
+        a=optional_map_probe(None,'input',{1},100.,10.)
+        self.assertEqual(a[-1],0)
+        b=optional_map_probe(a,'input',{1,2},99.,10.)
+        self.assertEqual(b[-1],1)
+        self.assertEqual(optional_map_probe(b,'input',{1,2},99.,10.),b)
+        c=optional_map_probe(b,'input',{1,2,3},98.,10.)
+        self.assertEqual(c[-1],2)
+        self.assertEqual(optional_map_probe(c,'input',{1,2,3,4},80.,10.)[-1],0)
+        self.assertEqual(optional_map_probe(c,'moved',{1,2,3},98.,10.)[-1],0)
+        self.assertEqual(optional_map_probe(c,'input',{1},98.,10.)[-1],0)
+        # Re-evaluating a worse expanded graph must not renew its budget.
+        worse=optional_map_probe(b,'input',{1,2,3},150.,10.)
+        self.assertEqual(worse[-1],2)
+        self.assertEqual(optional_map_probe(worse,'input',{1,2,3},150.,10.),worse)
+
     def test_scoped_geographic_stop_requires_current_physical_witness(self):
         from tile_test.multimodal_runtime import geographic_work_satisfied
         kw=dict(sealed=True,pending=False,recovery_pending=False,verified=True,
@@ -216,7 +233,9 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertEqual(traversal_coverage({(0,True):green},[segment]),(False,False,True))
         vector=Observation(10.,10.,10.,'vector',covered=((0.,.6),),fallback=((.6,1.),))
         self.assertFalse(traversal_coverage({(0,True):vector},[(0,True,0.,.5)])[0])
-        self.assertTrue(traversal_coverage({(0,True):vector},[segment])[0])
+        self.assertEqual(traversal_coverage({(0,True):vector},[segment]),(False,False,False))
+        unmonitored=Observation(10.,10.,10.,'unmonitored')
+        self.assertEqual(traversal_coverage({(0,True):unmonitored},[segment]),(False,False,False))
         partial=Observation(10.,10.,float('inf'),'partial_vector',covered=((0.,.6),))
         self.assertTrue(missing_cost_advantage({(0,True):partial},[segment]))
         self.assertFalse(missing_cost_advantage({(0,True):partial},[(0,True,0.,.5)]))
@@ -276,9 +295,18 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
             for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
                 k=(KEY[0]+dy,KEY[1]+dx)
                 c.tile_disk.write(k,record(k,[],when=time.time()))
+            # Isolate the time-slice mechanism from the new independent
+            # optional-map pause policy. The real solver still supplies
+            # every route, frontier and recovery diagnostic.
+            solve=c.run_solver
+            async def force_optional_expansion(*args,**kwargs):
+                r,checked=await solve(*args,**kwargs)
+                if r is not None:r['multimodal_optional_map_ready']=False
+                return r,checked
             # get_coordinator() uses a temporary sys.modules scope; patch
             # the globals of the actual bound method, not a second import.
-            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+            with patch.object(c,'run_solver',force_optional_expansion), \
+                    patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
                     patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
                 first=await c._calculate()
                 self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
@@ -294,6 +322,33 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(second['individual_seconds'])
                 self.assertAlmostEqual(second['travel_seconds'],first['travel_seconds'],places=6)
                 self.assertEqual(c.calls,[])
+
+    async def test_covered_local_recovery_pauses_optional_map_without_certifying(self):
+        import tempfile,time
+        from unittest.mock import patch
+        from test_tiles import record
+        from test_local_snap_recovery import KEY
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,1000)
+            for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+                k=(KEY[0]+dy,KEY[1]+dx)
+                c.tile_disk.write(k,record(k,[],when=time.time()))
+            with patch('tile_test.multimodal_runtime.continuous_domain_bounds',
+                       side_effect=self.conservative_bounds):
+                first=await c._calculate()
+                self.assertTrue(first['multimodal_recovery_local_pending'])
+                self.assertTrue(first['multimodal_map_deferred'])
+                self.assertEqual(first['multimodal_map_defer_reason'],'local_work')
+                self.assertTrue(first['search_pending'])
+                self.assertFalse(first['within_tolerance'])
+                self.assertFalse(first['multimodal_global_within_tolerance'])
+                self.assertEqual(set(c.active_records),{KEY})
+                p=c._layered_static_memo[2]
+                second=await c._calculate()
+                q=c._layered_static_memo[2]
+                self.assertIs(p.resume_token,q.resume_token)
+                self.assertLess(len(q.deferred),len(p.deferred))
+                self.assertEqual(set(c.active_records),{KEY})
 
     async def test_joint_map_slice_without_route_resumes_and_connects_real_roads(self):
         import tempfile
@@ -312,8 +367,11 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
             lat=(s+n)/2
             # Two separate roads overhang the eastern boundary.
             # Only the eastern tile contains the connecting way.
-            coords=[(lat-.001,e-.003),(lat-.001,e-.002),(lat-.001,e+.002),
-                    (lat+.001,e-.002),(lat+.001,e+.002)]
+            # Keep the second road outside even the wider GPS comparison
+            # radius of the other sources; only the neighboring connector
+            # can resolve the disconnected graph, not a GPS remap.
+            coords=[(lat-.004,e-.003),(lat-.004,e-.002),(lat-.004,e+.002),
+                    (lat+.004,e-.002),(lat+.004,e+.002)]
             points[:]=[coords[0],coords[1],coords[3]]
             self.assertEqual({point_tile(p) for p in points},{KEY})
             neighbor=point_tile(coords[2])

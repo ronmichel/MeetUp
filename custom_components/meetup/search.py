@@ -270,6 +270,26 @@ class JointFrontier:
         return [c for c in candidates if self.tier(c)==tier]
 
 
+def optional_map_probe(previous,signature,keys,eta,tolerance):
+    """Practical optional exploration budget, NOT an optimality bound.
+
+    Count two evaluated expansions without material ETA improvement on
+    the same routing inputs. Repeated evaluation of the same footprint
+    consumes no budget. A changed input, shrink or meaningful new ETA
+    on the same graph starts a fresh comparison.
+    """
+    keys=frozenset(keys)
+    delta=max(1.,tolerance)
+    if previous is None or previous[0]!=signature or not previous[1]<=keys:
+        return (signature,keys,eta,eta,0)
+    _,old_keys,best,last_eta,stalled=previous
+    if old_keys==keys:
+        if abs(eta-last_eta)>delta:return (signature,keys,eta,eta,0)
+        return (signature,keys,min(best,eta),eta,stalled)
+    if eta<best-delta:return (signature,keys,eta,eta,0)
+    return (signature,keys,min(best,eta),eta,stalled+1)
+
+
 def joint_frontier_plan(candidates,result,speeds,tolerance,*,attachment_scores=None):
     """Rank the full joint-domain frontier without discarding any cell.
 

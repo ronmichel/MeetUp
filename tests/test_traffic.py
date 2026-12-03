@@ -350,7 +350,7 @@ class LazyTests(unittest.IsolatedAsyncioTestCase):
         rr,_,meta,_=await route(client,{},Run.start(),m,self.execute,args,r,bounds,{0},cache_only=True)
         self.assertEqual(client.calls,[]);self.assertEqual(rr['travel_seconds'],r['travel_seconds']);self.assertFalse(meta['traffic_model_complete'])
         rr,_,meta,_=await route(client,{},Run.start(),m,self.execute,args,r,bounds,{0})
-        self.assertEqual(len(client.calls),1);self.assertEqual(meta['traffic_status'],'vector_model');self.assertEqual(meta['traffic_path_states']['unmonitored'],2)
+        self.assertEqual(len(client.calls),1);self.assertEqual(meta['traffic_status'],'vector_model');self.assertEqual(meta['traffic_path_states']['unmonitored'],2);self.assertFalse(meta['traffic_data_incomplete'])
         await route(client,{},Run.start(),m,self.execute,args,r,bounds,{0});self.assertEqual(len(client.calls),1)
     async def test_budget_fallback_raster(self):
         a,b=BASE,east(BASE,200);p=profiles(raw([a,b],[((1,2),{'oneway':'yes'})]));args=dict(profiles=p,points=[a,b],modes=['car','stationary'],speeds=[CAP,0],max_snap=10)

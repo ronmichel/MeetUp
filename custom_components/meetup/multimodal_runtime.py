@@ -657,6 +657,11 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                         for k,row in getattr(static_proof,'frontier_scores',{}).items()
                         if any(isfinite(v) for v in row)}
     static_ready=not gps_pending and static_proof.snap_covered and static.travel_seconds-static_proof.lower_seconds<=tolerance+1e-8
+    # A usable static route with fully covered snap domains is enough
+    # to START local traffic evidence. Do not require a global geometric
+    # proof before even requesting traffic on an available route.
+    static_usable=bool(full_snap_coverage and not pending and not static_proof.frontier_pending
+                       and not key[-2] and not c._fixed_progress.get('wide_snap_deferred') and static.routes)
     selected=static;overlay=None;allowed=None;stops=None
     finite_outcome=None
     traffic=None;verified=not inp.traffic
@@ -686,7 +691,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         else:
             run=getattr(c,'_traffic_run',None)
             if run is None:c._traffic_run=run=Run.for_refresh(client,c.settings)
-            if getattr(c,'_traffic_map_first',False) and not static_ready and not run.snapshot and not no_car_traffic and not (outcome.recovered and full_snap_coverage):
+            if getattr(c,'_traffic_map_first',False) and not (static_ready or static_usable) and not run.snapshot and not no_car_traffic and not (outcome.recovered and full_snap_coverage):
                 verified=not _uses_traffic(problem,selected)
                 no_car_traffic=verified
                 if safe is not None:verified_upper_seconds=safe[1].travel_seconds
@@ -703,7 +708,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 async def before_fetch(candidate_branch,candidate):
                     # An actual incomplete static map gets priority.
                     # Covered recovery hypotheses can finish their evidence.
-                    if not getattr(c,'_traffic_map_first',False) or (full_snap_coverage and (static_ready or outcome.recovered or all_no_car)):
+                    if not getattr(c,'_traffic_map_first',False) or (full_snap_coverage and (static_ready or static_usable or outcome.recovered or all_no_car)):
                         return True
                     priority=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(pack,profiles,inp,outcome,static_with_labels,cancel=cancel))
                     priority.update(optimal_travel_seconds=static_with_labels.travel_seconds,
@@ -716,7 +721,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 old=getattr(c,'_layered_traffic_witness',None)
                 witness_key=(inp.modes,inp.foot,inp.traffic,inp.target,client)
                 previous_items=old[2] if old is not None and old[0]==witness_key and len(old[1])==len(inp.points) and all(distance(a,b)<=3000. for a,b in zip(old[1],inp.points)) else ()
-                if not (full_snap_coverage and (static_ready or outcome.recovered)):previous_items=()
+                if not (full_snap_coverage and (static_ready or static_usable or outcome.recovered)):previous_items=()
                 traffic_plan=plan;selected_modes=None;rotation=None
                 cache_only=bool(getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False))
                 old_round=None
@@ -1029,12 +1034,27 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_outside_lower_seconds=0.)
         if within:data['traffic_reason']='local_within_tolerance'
         elif traffic is not None and traffic.reason=='local_within_tolerance':data['traffic_reason']='optimality_unproven'
-        # A local finite branch must not terminate geographic expansion.
-        if not within and full_snap_coverage and not pending and client is None:
-            data['traffic_map_deferred']=True
+        # Schedule optional geographic work separately from certificates.
+        # Missing API evidence is not repaired by downloading more OSM.
         c._traffic_meta.update({k:data[k] for k in ('traffic_reason','traffic_map_deferred') if k in data})
         c.detail('TAXI PROOF static_lower_s=%.3f local_lower_s=%s outside_s=%.3f joint_s=%.3f upper_s=%s gap_s=%s deferred=%s',
                  lower,data.get('traffic_local_lower_seconds'),0.,lower,data.get('traffic_incumbent_seconds'),gap,data.get('traffic_map_deferred',False))
+    optional_ready=bool(full_snap_coverage and not pending and not bound.frontier_pending
+                        and not key[-2] and not c._fixed_progress.get('wide_snap_deferred'))
+    pause=None
+    if optional_ready and not search_satisfied:
+        if recovery_pending or refinement_pending:pause='local_work'
+        elif not inp.traffic and static_ready:pause='finite_static_model'
+        elif (verified and continuous is not None and continuous.outside_reason=='complete'
+              and continuous.outside_seconds>=selected.travel_seconds-tolerance):
+            pause='conditional_outside_bound'
+        elif inp.traffic and defer_layered_map(static_ready=static_usable,full_snap_coverage=full_snap_coverage,
+                    recovery_pending=False,recovered=bool(outcome.recovered),reason=meta.get('traffic_reason'),
+                    outside=continuous.outside_seconds if continuous is not None else 0.,
+                    local_lower=meta.get('traffic_local_lower_seconds'),incumbent=verified_upper_seconds,
+                    tolerance=tolerance):
+            pause='local_traffic_evidence'
+    data.update(multimodal_optional_map_ready=optional_ready,multimodal_optional_map_pause=pause)
     # Retain static attachment scores solely for frontier ordering. They
     # never enter the joint geographic/continuous proof metadata.
     c.boundary_details=dict(checked=checked,snap_covered=sealed,

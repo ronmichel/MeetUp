@@ -191,10 +191,9 @@ def mark_incomplete_traffic(out):
             or out.get('mode_change_pending')):
         return
     states=out.get('traffic_path_states') or {}
-    missing=any(states.get(k,0) for k in ('unknown','unmonitored','partial_vector',
-        'vector_fallback','raster_unknown','raster_needs_vector','raster_estimate','ambiguous'))
-    incomplete=bool(out.get('traffic_data_incomplete',missing or
-        (out.get('traffic_path_osm_gap_fallback_m') or 0.)>1e-8)
+    missing=any(states.get(k,0) for k in ('unknown','partial_vector',
+        'raster_unknown','raster_needs_vector','raster_estimate','ambiguous'))
+    incomplete=bool(out.get('traffic_data_incomplete',missing)
         or out.get('traffic_estimate_selected')
         or out.get('traffic_snapshot_expired')
         or out.get('traffic_path_model_complete') is False
@@ -322,7 +321,16 @@ def publication_data(data):
     mark_incomplete_traffic(out)
     if not out['route_available'] or out.get('mode_change_pending'):
         out.pop('route_geometry',None)
-    displayed = 'traffic_data_incomplete' if out.get('traffic_data_incomplete') and out.get('route_available') else presentation_status(out)
+    displayed = presentation_status(out)
+    # An available fallback ETA must not hide an actionable blocker.
+    # Generic estimates may use the incomplete-data state; keep all
+    # specific OSM, authentication, quota, retry and download statuses.
+    if (out.get('traffic_data_incomplete') and out.get('route_available')
+            and displayed in ('provisional','not_available','no_common_path',
+                              'optimization_not_certified','traffic_model_estimate',
+                              'traffic_matching_incomplete','traffic_optimality_unproven',
+                              'traffic_model_within_tolerance','available','optimal')):
+        displayed='traffic_data_incomplete'
     if displayed != out.get('status'):
         out['model_status'] = out.get('status')
         out['status'] = displayed
@@ -339,6 +347,8 @@ def publication_data(data):
             out['upper_bound_seconds']=None;out['optimality_gap_seconds']=None
             out['within_tolerance']=False;out['boundary_checked']=False
             out['multimodal_search_satisfied']=False
+            out['multimodal_map_deferred']=False
+            out.pop('multimodal_map_defer_reason',None)
             for key in ('traffic_incumbent_seconds','traffic_model_gap_seconds','traffic_local_gap_seconds'):
                 if key in out:out[key]=None
             for key in ('traffic_verified','traffic_model_local_within_tolerance','traffic_path_model_complete'):

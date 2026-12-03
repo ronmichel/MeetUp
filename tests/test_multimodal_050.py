@@ -780,7 +780,7 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['multimodal_refinement_improved'])
 
 
-    async def test_exploratory_cached_tiles_are_bounded_per_map_refresh(self):
+    async def test_covered_short_route_does_not_expand_exploratory_cached_tiles(self):
         import tempfile
         import time
         from test_tiles import CoordinatorTests,record
@@ -804,19 +804,18 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             result,checked,_=await c.search_tiles([p,q])
             self.assertIsNotNone(result)
             self.assertFalse(checked);self.assertFalse(result['within_tolerance'])
-            self.assertEqual(len(c.coverage().keys),2)
-            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
-            self.assertTrue(c.tile_progress['joint_frontier_exploration_deferred'])
-            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertEqual(set(c.coverage().keys),{KEY})
+            self.assertTrue(result['multimodal_map_deferred'])
+            self.assertFalse(result['multimodal_global_within_tolerance'])
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],0)
             self.assertFalse(c.tile_progress['search_exhausted'])
             self.assertEqual(c.calls,[])
-            old=set(c.coverage().keys)
             result2,_,_=await c.search_tiles([p,q])
             self.assertIsNotNone(result2)
             self.assertAlmostEqual(result2['travel_seconds'],result['travel_seconds'])
-            self.assertEqual(len(set(c.coverage().keys)-old),1)
-            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
-            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertEqual(set(c.coverage().keys),{KEY})
+            self.assertTrue(result2['multimodal_map_deferred'])
+            self.assertFalse(result2['within_tolerance'])
 
     async def test_static_joint_uncertainty_is_wired_to_verified_graph(self):
         import tempfile
@@ -1045,6 +1044,34 @@ class LayeredAStarTests(unittest.TestCase):
                 kw=dict(target_point=w.graph.nodes[7],target_attachments=tuple((at(w,7),) for _ in sources)) if fixed_target else {}
                 a=solve_local(pp,sources,**kw);b=solve_local(pp,sources,geometric=True,**kw)
                 self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=6)
+
+    def test_egress_minimax_matches_full_search_with_long_foot_only_suffix(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        # Two short drive corridors, then foot-only connections and a
+        # long pedestrian branch. A valid meeting needs car egress.
+        points=(xy(-600),xy(-200),xy(0),xy(200),xy(600),
+                xy(-200,200),xy(-200,400),xy(-200,600))
+        pp=profiles(raw(points,[((1,2),{'maxspeed':'36'}),
+                                ((2,3,4),{'highway':'footway'}),
+                                ((4,5),{'maxspeed':'36'}),
+                                ((2,6,7,8),{'highway':'footway'})]))
+        p=prepare_local_problem(pp,(points[0],points[4]),('taxi','taxi'),
+                                (1.2,1.5),(1.,1.))
+        opens=tuple((n,q) for n,q in pp['walking'].graph.nodes.items())
+        kw=dict(open_nodes=opens,early_interior=False)
+        baseline=solve_local(pp,p.sources,geometric=False,**kw)
+        result=solve_local(pp,p.sources,geometric=True,**kw)
+        self.assertTrue(baseline.routes)
+        self.assertAlmostEqual(result.travel_seconds,baseline.travel_seconds,places=6)
+        self.assertLessEqual(result.settled,baseline.settled)
+        # Compare prefix floors to unrestricted earliest layer arrivals
+        # at every reachable boundary; the no-geometry cutoff supplies
+        # a conservative comparator rather than treating F as time.
+        for (_,_,new),(_,_,old) in zip(result.boundary,baseline.boundary):
+            for a,b in zip(new,old):
+                self.assertLessEqual(a,b+1e-6)
 
     def test_astar_boundary_is_prefix_not_priority(self):
         from tile_test.routing import distance

@@ -47,6 +47,7 @@ class ScenarioCheckpoint:
     fixed_source_rows: tuple = ()
     fixed_source_hits: int = 0
     fixed_source_stalled_slices: int = 0
+    fixed_potential_hits: int = 0
 
 
 def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,normal,expanded,car_expanded,target):
@@ -239,8 +240,10 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         from .multimodal_fixed_cache import FixedSourceCache
         fixed_cache=FixedSourceCache(profiles,checkpoint.fixed_source_rows if checkpoint is not None else ())
         fixed_cache.hits=checkpoint.fixed_source_hits if checkpoint is not None else 0
+        fixed_cache.potential_hits=checkpoint.fixed_potential_hits if checkpoint is not None else 0
         initial_cache_keys=set(fixed_cache.rows)
         base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
+        base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
     try:
         # Check each distinct coordinate once, including the nominal
         # center even when all requested ring points happen to be valid.
@@ -283,7 +286,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                         _geometry_cache=geometry,_charge_solve=charge,
                         _charge_result=charge_result if regional else None,
                         _fixed_source_cache=fixed_cache)
-                if fixed_cache is not None:base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
+                if fixed_cache is not None:
+                    base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
+                    base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
                 branches=plan.branches;represented=set(plan.normal_subsumed)
                 if plan.deferred or set(plan.pruned)!=represented:return None
                 subsumed+=len(represented)
@@ -409,7 +414,9 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             uncertainty_unique_scenarios=len(unique),uncertainty_reference_configurations=len(configurations),
             uncertainty_completed_unique_scenarios=len(unique),uncertainty_local_pending=False)
     except SensitivityBudgetExceeded:
-        if fixed_cache is not None:base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
+        if fixed_cache is not None:
+            base['uncertainty_fixed_source_cache_hits']=fixed_cache.hits
+            base['uncertainty_fixed_potential_hits']=fixed_cache.potential_hits
         result=unavailable('time_limit')
         if seen:result['uncertainty_completed_unique_scenarios']=len(seen)
         # Regional fixed-goal work can finish a participant before the
@@ -425,7 +432,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                                                                   work,solves,subsumed,native_center,center_reused,
                                                                   fixed_cache.snapshot() if fixed_cache is not None else (),
                                                                   fixed_cache.hits if fixed_cache is not None else 0,
-                                                                  0 if completed else stalled_slices+1))
+                                                                  0 if completed else stalled_slices+1,
+                                                                  fixed_cache.potential_hits if fixed_cache is not None else 0))
         return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

@@ -159,6 +159,7 @@ class SplitTopology:
         self.children={'walking':{},'car':{}}
         self.rows={'walking':{},'car':{}}
         self.virtual={}
+        self.virtual_locations={}
         if not candidates:return
         walk,car=profiles['walking'],profiles['car']
         # A local, positive synthetic ID keeps it eligible as a shared
@@ -184,6 +185,7 @@ class SplitTopology:
                 p=interpolate(walk.graph.nodes[u],walk.graph.nodes[v],f)
                 shared.append((f,next_id))
                 self.virtual[next_id]=p
+                self.virtual_locations[next_id]=(u,v,f)
                 next_id+=1
             if not shared:continue
             for name,p in (('walking',walk),('car',car)):

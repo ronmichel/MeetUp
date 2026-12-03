@@ -98,6 +98,7 @@ def row(c,result,elapsed,case,mode,phase,fixed):
            uncertainty_pending=result.get('uncertainty_local_pending',False),
            uncertainty_reference_solves=result.get('uncertainty_reference_solves'),
            uncertainty_fixed_source_cache_hits=result.get('uncertainty_fixed_source_cache_hits',0),
+           uncertainty_fixed_potential_hits=result.get('uncertainty_fixed_potential_hits',0),
            uncertainty_work_units=result.get('uncertainty_work_units'),
            uncertainty_work_accounting=result.get('uncertainty_work_accounting'),
            global_certified=result.get('multimodal_global_within_tolerance',False),

@@ -566,3 +566,20 @@ partial scenario, partial Dijkstra labels or numeric GPS range is
 published. If the cache makes no new retained-key progress, stop
 scheduling the retry. Center validation remains mandatory even when
 the checkpoint starts with no completed scenario.
+
+## S10f3: split-independent reusable static GPS reverse potential
+
+Regional fixed-goal Taxi sensitivity may reuse a reverse distance field
+on the immutable original profiles. Relax direction, turns and mode
+switches; allow zero-cost termination anywhere on every original
+terminal edge. Propagate symmetric minimum arc costs with a bounded
+20000-node reverse Dijkstra. For each disposable split view interpolate
+new shared vertices via their original endpoints and minimum parallel
+edge rate, capped by the truncated frontier floor; terminal segments
+have zero potential. The field is a consistent lower heuristic, never
+a route or a geographic certificate. Keep two original-profile fields
+keyed by car profile identity, walking speed and terminal edge set.
+Target fractions and GPS cuts do not change this relaxed domain. Enable
+only inside the regional static participant cache, not traffic or free
+meetings. Tests compare against the original finite solver and check
+consistency on every split arc, including one-way roads and truncation.

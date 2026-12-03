@@ -89,6 +89,8 @@ def row(c,result,elapsed,case,mode,phase,fixed):
            graph_activations=result.get('graph_activations'),
            preactivation_count=int(case=='equal_footprint' and phase=='cold'),
            map_budget_deferred=result.get('joint_map_budget_deferred',False),
+           optional_map_deferred=result.get('multimodal_map_deferred',False),
+           optional_map_defer_reason=result.get('multimodal_map_defer_reason'),
            search_pending=result.get('search_pending',False),
            search_exhausted=result.get('search_exhausted',False),
            recovery_pending=result.get('multimodal_recovery_local_pending',False),
@@ -155,7 +157,7 @@ async def expand(data,records,near,fixed,refreshes):
                 assert result['search_pending'] and not result['search_exhausted']
             rows.append(row(c,result,elapsed,'sparse_expand','taxi',str(i),fixed))
             previous=active
-        assert len(previous)>1,'No cached regional expansion exercised'
+        assert len(previous)>1 or any(r['optional_map_deferred'] for r in rows), 'No expansion or explicit optional-map stop'
         return rows
 
 

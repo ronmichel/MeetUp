@@ -347,6 +347,8 @@ def publication_data(data):
             out['upper_bound_seconds']=None;out['optimality_gap_seconds']=None
             out['within_tolerance']=False;out['boundary_checked']=False
             out['multimodal_search_satisfied']=False
+            out['multimodal_map_deferred']=False
+            out.pop('multimodal_map_defer_reason',None)
             for key in ('traffic_incumbent_seconds','traffic_model_gap_seconds','traffic_local_gap_seconds'):
                 if key in out:out[key]=None
             for key in ('traffic_verified','traffic_model_local_within_tolerance','traffic_path_model_complete'):

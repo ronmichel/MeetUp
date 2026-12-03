@@ -38,7 +38,7 @@ from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk, record_fingerprint
-from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed, joint_frontier_plan, JOINT_EXPLORATORY
+from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed, joint_frontier_plan, optional_map_probe, JOINT_ROUTE, JOINT_EXPLORATORY
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
 from .tile_grid import OSM_ZOOM, MAX_TILE_AREA_KM2, CACHE_SCHEMA, segment_xyz_tiles
@@ -382,6 +382,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def _reset_position_caches(self):
         """Invalidate graph/position dependent hints and pinned traffic models."""
+        self._joint_optional_map_probe=None
         self._car_snap_history=None
         self._gps_traffic_sensitivity=None
         self._static_mixed_memo=None
@@ -509,7 +510,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             return
         previous = self.last_result or {}
         stable = previous.get('calculation_mode') == 'co_located' or (
-            (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('traffic_geographic_sealed') or previous.get('multimodal_search_satisfied') or previous.get('traffic_map_deferred') or previous.get('search_exhausted')) and not previous.get('search_pending'))
+            (previous.get('within_tolerance') or previous.get('traffic_map_model_within_tolerance') or previous.get('traffic_geographic_sealed') or previous.get('multimodal_search_satisfied') or previous.get('multimodal_map_deferred') or previous.get('traffic_map_deferred') or previous.get('search_exhausted')) and not previous.get('search_pending'))
         stable = (stable and not previous.get('gps_snapshot_superseded')
                   and previous.get('uncertainty_status') != 'deferred_gps_change')
         if (before and after and not before[0] and not after[0]
@@ -1821,6 +1822,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         joint_exploration_deferred=False
         joint_map_budget_deferred=False
         first_evaluated_keys=None
+        optional_signature=(tuple(map(tuple,points)),tuple(self.active_modes()),tuple(self.physical_traffic()),
+                            tuple(self.routing_speeds(points)),tuple(self.gps_accuracy),
+                            self.settings['max_snap'],self.settings.get('car_gps_recovery_m'),self.tolerance_seconds())
         resume_map_slice=bool((self.last_result or {}).get('joint_map_budget_deferred'))
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
@@ -1940,7 +1944,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         'No drivable route from current GPS projection due to modeled traffic closures' if getattr(self,'_traffic_meta',{}).get('traffic_start_blocked_confirmed') else
                         'No route in current traffic model; geographic alternatives not excluded')
                 break
-            if result and (result['within_tolerance'] or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied')):
+            if result and (result['within_tolerance'] or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied') or result.get('multimodal_map_deferred')):
                 # Refresh a usable old tile only after boundary search has
                 # finished. No speculative expansion to refresh source age.
                 expired = [k for k,r in records.items() if self.tile_expired(r,time.time())]
@@ -2029,6 +2033,35 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else
                     (reason if failed_index is not None and not ordered else 'Search area limit or unsupported geographic boundary reached')))
                 break
+            # Mandatory snap/component work is never deferred. On a usable
+            # clean route, pause optional map work for the local ledger,
+            # a conditional bound, or two non-improving optional probes.
+            if (joint_frontier is not None and result.get('multimodal_optional_map_ready')
+                    and joint_frontier.tier(eligible[0])>=JOINT_ROUTE):
+                pause=result.get('multimodal_optional_map_pause')
+                if pause!='local_work':
+                    probe=optional_map_probe(getattr(self,'_joint_optional_map_probe',None),
+                        optional_signature,records,result['travel_seconds'],self.tolerance_seconds())
+                    self._joint_optional_map_probe=probe
+                    if pause is None and probe[-1]>=2:pause='no_material_improvement'
+                if pause:
+                    result.update(multimodal_map_deferred=True,multimodal_map_defer_reason=pause)
+                    next_missing=None
+                    expired_keys=[k for k,r in records.items() if self.tile_expired(r,time.time())]
+                    if expired_keys and not attempted and step<MAX_SEARCH_STEPS:
+                        key=min(expired_keys,key=lambda k:records[k]['timestamp'])
+                        attempted=True
+                        try:
+                            records[key]=await self.persist_tile(key,await self.download_tile(tile_bbox(key)))
+                            attempted=records[key].get('source')!='pbf';map_downloaded=True
+                        except ValueError as exc:
+                            reason=str(exc);break
+                        continue
+                    reason=reason or ('Waiting for tile maintenance' if expired_keys else
+                        'Optional joint map search deferred: '+pause+'; global optimum unproved')
+                    self.log('MAP joint optional expansion paused reason=%s tiles=%d',pause,len(records))
+                    break
+            else:self._joint_optional_map_probe=None
             # With no route, obey the best-first order strictly. Legacy
             # feasible routing may batch all eligible cached cells;
             # joint routing only batches its highest eligible tier.
@@ -2188,12 +2221,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
         active = self.coverage()
         requested = set(records) | seeds
         traffic_deferred=bool((result or {}).get('traffic_map_deferred') or (result is None and getattr(self,'_traffic_meta',{}).get('traffic_map_deferred')))
-        if next_missing is not None and not traffic_deferred and not (result and (result.get('within_tolerance') or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied'))):
+        if next_missing is not None and not traffic_deferred and not (result and (result.get('within_tolerance') or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied') or result.get('multimodal_map_deferred'))):
             requested.add(next_missing)
         # Reuse the actual area-filtered, ranked candidates from the final
         # evaluated snapshot. Maintenance after certification is not expansion.
         next_candidate = (eligible[0] if eligible and not exhausted and not traffic_deferred
-                          and not (result and (result['within_tolerance'] or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied'))) else None)
+                          and not (result and (result['within_tolerance'] or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied') or result.get('multimodal_map_deferred'))) else None)
         self.tile_progress = {
             'tiles_required': len(requested), 'tiles_cached': len(records),
             'tiles_missing': len(requested - records.keys()),
@@ -2212,7 +2245,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'fixed_unreachable_sources': physical_unreachable(self._fixed_progress.get('unreachable', ()), members),
             'snap_failed_sources': physical_unreachable((failed_index,), members) if failed_index is not None else [],
             'snap_failure_reason': snap_failure_reason,
-            'search_pending': not exhausted and not traffic_deferred and bool(result is None or not (result.get('within_tolerance') or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied')) or any(self.tile_expired(r,time.time()) for r in records.values()) or self.repair_pending()),
+            'search_pending': not exhausted and not traffic_deferred and bool(result is None or not (result.get('within_tolerance') or result.get('traffic_geographic_sealed') or result.get('multimodal_search_satisfied') or result.get('multimodal_map_deferred')) or any(self.tile_expired(r,time.time()) for r in records.values()) or self.repair_pending()),
             'search_exhausted': exhausted,
             'search_strategy': 'local_batch_corridor' if local_batches else ('graph_ranked_frontier' if used_graph_priority else 'ellipse_frontier_best_first'),
             'local_search_batches':local_batches,'local_search_tiles_added':local_tiles_added,
@@ -4148,7 +4181,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             index_wait_ended=index_wait_reason and not pending_index
             stable = (not expired and not repair_pending and not local_work and not old_exhausted
                       and not self.last_result.get('search_pending')
-                      and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('traffic_geographic_sealed') or self.last_result.get('multimodal_search_satisfied') or self.last_result.get('traffic_map_deferred') or self.last_result.get('search_exhausted')))
+                      and (self.last_result.get('within_tolerance') or self.last_result.get('traffic_map_model_within_tolerance') or self.last_result.get('traffic_geographic_sealed') or self.last_result.get('multimodal_search_satisfied') or self.last_result.get('multimodal_map_deferred') or self.last_result.get('traffic_map_deferred') or self.last_result.get('search_exhausted')))
             if (stable or ((waiting_for_http or waiting_for_index) and not old_exhausted)) and not index_wait_ended and self.last_result.get('uncertainty_status') != 'deferred_gps_change':
                 self.detail('DECISION reusing previous result (movement/retry threshold)')
                 data={**self.last_result,**self.map_metadata(),**self.gps_metadata()}

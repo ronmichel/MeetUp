@@ -55,6 +55,11 @@ jobs:
           python scripts/benchmark_full_refresh.py --side 13 --spacing 12 --people 2
           python scripts/benchmark_full_refresh.py --side 41 --spacing 45 --people 4
           python scripts/benchmark_full_refresh.py --side 41 --spacing 45 --people 3 --fixed
+      - name: Measure regional multi-tile refreshes and equal-footprint dominance
+        if: matrix.python-version == '3.13'
+        run: |
+          python scripts/benchmark_regional_refresh.py --side 41 --spacing 200 --people 4
+          python scripts/benchmark_regional_refresh.py --side 41 --spacing 200 --people 3 --fixed
 
   performance:
     name: Compare synthetic walking-to-car switch

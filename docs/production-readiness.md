@@ -452,3 +452,16 @@ are optional work limits, not a proof of exhaustive continuous coverage.
 The scheduler rotates by completed slices rather than by sample count so
 scan-only work cannot monopolize other retained branches. Traffic remains
 single-pass; an improved static witness is retained on zero work budget.
+
+## S12b: actual regional multi-tile coordinator benchmark
+
+Use a synthetic 8 km by 8 km network crossing real XYZ tiles, with fast
+and slow public streets and pedestrian-only links. Cache actual separate
+full-way tile responses, including seam duplicates. Compare all modes
+on exactly the same complete footprint (cold activation, unchanged and
+moved input), asserting Taxi dominance only on that common graph. Also
+measure a separate multi-refresh sparse-map Taxi expansion from central
+start cells with normal geographic scheduling and no HTTP. Record graph
+size, activations, evaluations, pending state, uncertainty and elapsed
+full-refresh time; blocked download attempts are not network requests.
+No fixed runtime threshold or claim of live regional completeness.

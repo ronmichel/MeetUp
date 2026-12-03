@@ -11,3 +11,5 @@ Base: released v0.6.0. No CSR or cache namespace changes. Fix regressions in sma
 Architecture and dead-code cleanup stay in PR #37. No hotfix release/merge without separate approval and validation.
 
 H2: evaluated unmonitored roads and matcher-approved vector fallback are complete only in the conditional traffic model. Keep their diagnostic counts and fallback length; do not mark them as missing data or invalidate an otherwise valid conditional bound. Unknown, partial and ambiguous evidence still remains incomplete. Actionable status precedence is retained even with a usable estimate.
+
+H3 restores the exact pre-v0.6.0 longest-local-network selector. Compare only public components with projections in the configured bounded comparison radius, choose the nearest point of the longest discovered component, and retain deterministic nearest tie-breaking. No global-main relocation, target/traffic dependence or charged GPS walk. A winning wider root must enter through recovery, not an ordinary snap. Native Taxi keeps its own normal-radius occupancy hypothesis; pure Car references retain wider comparison.

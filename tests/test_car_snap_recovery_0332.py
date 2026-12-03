@@ -258,18 +258,26 @@ class OptionalMixedStartTests(unittest.TestCase):
         self.assertAlmostEqual(r['snap_m'][0],distance(a,c),places=4)
         self.assertGreater(r['car_drive_seconds'][0],0.)
 
-    def test_strict_gps_does_not_relocate_to_larger_network(self):
+    def test_strict_gps_selects_longer_local_network_without_physical_walk(self):
         from tile_test.driving import strict_gps_choices
         a=BASE;b=east(a,30);c=north(a,70);d=east(c,1000)
         e=north(a,10);f=north(c,10)
         pp=profiles(raw([a,b,c,d,e,f],[((1,2),{}),((3,4),{'maxspeed':'36'}),
                        ((5,6,3),{'highway':'service','service':'driveway','motorcar':'yes'})]))
         roots,_=strict_gps_choices(pp['car'],a,100.)
-        self.assertEqual(roots[0][0],0)
-        # The disconnected nearest public road is not evidence that the
-        # driver is actually on the farther connected road.
+        self.assertNotEqual(roots[0][0],0)
+        self.assertAlmostEqual(roots[0][2],70.,places=3)
+        normal,competing=strict_gps_choices(pp['car'],a,20.,comparison_radius=100.)
+        self.assertFalse(normal)
+        self.assertTrue(competing)
+        # The larger component must have a projection inside the bounded
+        # comparison domain; a remote globally larger component cannot win.
+        nearest,_=strict_gps_choices(pp['car'],a,20.)
+        self.assertEqual(nearest[0][0],0)
         result,_=solve(pp,a,d,car_start_walk=(False,False))
-        self.assertIsNone(result)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['car_start_walk_seconds'][0],0.)
+        self.assertEqual(result['car_start_snap_correction_seconds'][0],0.)
         # The physical access model may instead walk to that road.
         result,_=solve(pp,a,d,car_start_walk=(True,False),walk=6.)
         self.assertIsNotNone(result)

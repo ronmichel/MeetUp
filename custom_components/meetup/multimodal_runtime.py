@@ -1109,7 +1109,7 @@ async def estimate_layered(c,points,result,accuracy):
             car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
             clean=True,open_nodes=open_nodes,traffic_sources=inp.traffic,traffic_evidence=model,
             optimal_seconds=optimal_seconds,checkpoint=checkpoint,allow_checkpoint=not inp.traffic,
-            center_plan=center_plan,
+            center_plan=center_plan,regional_time_budget=1.5,
             cancel=c.search_cancel_probe()))
         if model is not None and not model.matches(getattr(c,'_traffic_run',None)):
             data=base;data['uncertainty_status']='incomplete_scenarios'

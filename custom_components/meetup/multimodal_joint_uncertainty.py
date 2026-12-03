@@ -69,7 +69,7 @@ def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,norma
     return plan
 
 
-def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,cancel=None):
+def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,charge_result=None,cancel=None):
     """Conditional individual ETAs at one fixed target on the native domain.
 
     Keep the joint transfer topology unchanged while restricting only
@@ -103,6 +103,7 @@ def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,ca
             route=topology.solve((restricted,),target_point=problem.target_point,
                 target_attachments=(problem.target_attachments[i],),geometric=problem.geometric,
                 overlay=overlay,allowed_arcs=allowed,stop_ranges=stops,cancel=cancel)
+            if charge_result is not None:charge_result(route)
             row[name]=round(route.travel_seconds,3) if route.routes and isfinite(route.travel_seconds) else None
         a,b=row['pedestrian'],row['vehicle']
         row['difference_seconds']=round(abs(a-b),3) if a is not None and b is not None else None
@@ -114,7 +115,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                    normal_radii,expanded_radii,*,car_expanded_radii,target_point=None,
                    clean=True,open_nodes=(),traffic_sources=(),traffic_model=None,traffic_evidence=None,
                    time_budget=.5,clock=monotonic,cancel=None,_iter=None,optimal_seconds=None,
-                   checkpoint=None,allow_checkpoint=False,center_plan=None):
+                   checkpoint=None,allow_checkpoint=False,center_plan=None,regional_time_budget=None):
     """All reference configurations for each unique sampled GPS position.
 
     Work-limited scenarios return no numeric uncertainty. Both normal
@@ -166,12 +167,24 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     # cooperative time budget still limits wall-clock work.
     edges=2*len(profiles['walking'].graph.edges)+len(profiles['car'].graph.edges)
     work_per_solve=max(1,edges*len(points))
-    if work_per_solve*len(unique)*(1 if fixed else 2)>SCENARIO_WORK_BUDGET:
-        return unavailable('graph_too_large')
+    over_preflight=work_per_solve*len(unique)*(1 if fixed else 2)>SCENARIO_WORK_BUDGET
+    # For resumable static fixed-target A* searches the graph-size proxy
+    # can overestimate actual work by orders of magnitude. Permit a
+    # measured-state accounting path, without changing the model or the
+    # cumulative budget. Charge an irreducible setup allowance on EVERY
+    # attempt (including cancelled solves), and settled states on return.
+    # This is still a work proxy, not a memory or CPU-time guarantee.
+    regional=bool(over_preflight and fixed and allow_checkpoint and not traffic_sources
+                  and _iter is None)
+    if over_preflight and not regional:return unavailable('graph_too_large')
+    attempt_work=max(1,work_per_solve//32) if regional else work_per_solve
+    if attempt_work>SCENARIO_WORK_BUDGET:return unavailable('graph_too_large')
+    base['uncertainty_work_accounting']='settled_plus_attempt_setup' if regional else 'profile_edge_proxy'
     work=solves=subsumed=hypothesis_solves=0
     native_center=None
     center_reused=False
-    deadline=clock()+max(0.,time_budget)
+    slice_seconds=max(time_budget,regional_time_budget) if regional and regional_time_budget is not None else time_budget
+    deadline=clock()+max(0.,slice_seconds)
     def budget_cancel():
         check_cancelled(cancel)
         if clock()>=deadline:raise SensitivityBudgetExceeded()
@@ -179,20 +192,26 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
     def charge(*,hypothesis=False):
         nonlocal work,solves,hypothesis_solves
         budget_cancel()
-        if work+work_per_solve>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
-        work+=work_per_solve
+        if work+attempt_work>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
+        work+=attempt_work
         if hypothesis:
             hypothesis_solves+=1
             base['uncertainty_hypothesis_solves']=hypothesis_solves
         else:solves+=1
         base.update(uncertainty_reference_solves=solves,uncertainty_work_units=work)
+    def charge_result(result):
+        nonlocal work
+        if regional:
+            work+=result.settled
+            base['uncertainty_work_units']=work
+            if work>SCENARIO_WORK_BUDGET:raise ScenarioWorkExceeded()
     geometry=RecoveryGeometryCache()
     caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6)
                for m,v in zip(modes,walking_mps))+((0.,) if fixed else ())
     open_nodes=tuple(open_nodes)
     signature=(coverage.keys,points,modes,tuple(walking_mps),accuracy,selected_point,
                selected_seconds,optimal_seconds,normal,expanded,car_expanded,
-               all_points,open_nodes,unique,_iter)
+               all_points,open_nodes,unique,_iter,regional)
     if checkpoint is not None:
         if (not allow_checkpoint or traffic_sources or checkpoint.profiles is not profiles
                 or checkpoint.signature!=signature):
@@ -247,7 +266,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                     plan=plan_joint_domains(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
                         **kw,max_branches=len(configurations),tolerance=0.,physical_geometry=False,
                         factor_normal=True,_disable_floor_pruning=True,
-                        _geometry_cache=geometry,_charge_solve=charge)
+                        _geometry_cache=geometry,_charge_solve=charge,
+                        _charge_result=charge_result if regional else None)
                 branches=plan.branches;represented=set(plan.normal_subsumed)
                 if plan.deferred or set(plan.pruned)!=represented:return None
                 subsumed+=len(represented)
@@ -351,7 +371,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                     local=native_center if fixed else at_exact_point(native_center,selected_point,targets)
                     times=native_hypothesis_times(profiles,local,
                         traffic_model=traffic_model if traffic_sources else None,
-                        charge=lambda:charge(hypothesis=True),cancel=budget_cancel)
+                        charge=lambda:charge(hypothesis=True),charge_result=charge_result if regional else None,
+                        cancel=budget_cancel)
                     budget_cancel()
                     base.update(uncertainty_hypothesis_seconds=times,
                                 uncertainty_hypothesis_status='estimated' if all(
@@ -373,6 +394,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             uncertainty_completed_unique_scenarios=len(unique),uncertainty_local_pending=False)
     except SensitivityBudgetExceeded:
         result=unavailable('time_limit')
+        if seen:result['uncertainty_completed_unique_scenarios']=len(seen)
         # Retry only when a whole new sample completed. If even one sample
         # cannot fit the time slice, do not spin forever on unchanged data.
         if allow_checkpoint and not traffic_sources and len(seen)>initial_completed:

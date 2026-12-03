@@ -315,7 +315,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
                           cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=(),_geometry_cache=None,
-                          _charge_solve=None):
+                          _charge_solve=None,_charge_result=None):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -370,6 +370,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
         if _charge_solve is not None:_charge_solve()
         result=problem.solve(profiles,overlay=overlay,allowed_arcs=allowed_arcs,
                              stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
+        if _charge_result is not None:_charge_result(result)
         if _stats is not None:_stats['solves']+=1
         # Boundary labels can be large on a regional graph. Avoid retaining
         # large results merely for a speculative future cache hit.

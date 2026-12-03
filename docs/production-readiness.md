@@ -512,3 +512,21 @@ moving meetings, distribute the settled budget over source searches
 rather than allowing the first to consume all work. Truncated distances
 remain conservative frontier floors. The physical global lower bound
 and global certification rules are unchanged.
+
+## S10e: measured-state work accounting for large static fixed-target GPS scenarios
+
+When the full-graph preflight would reject a resumable static fixed-target
+sensitivity calculation, allow an alternative bounded work proxy: charge
+one thirty-second of the old edge-work estimate (at least one unit) on
+every attempted reference or occupancy solve, plus its actual settled
+states on completion. The unchanged cumulative scenario budget and the
+cooperative deadline still apply. The coordinator allows up to 1.5 s
+of optional GPS work in these regional cases instead of 0.5 s; this is a
+soft time slice, not a latency guarantee. Preserve the existing exact
+scenario, recovery, center consistency and publication requirements.
+The measured path is not used for free meetings, traffic, injected
+references or non-resumable calls. A cancelled solve incurs setup charge
+but its partial settled count is not available; the metric is a work proxy,
+not a hard memory/CPU cap. Report the work accounting scope and retain
+completed scenario counts even when a later time slice stalls. No numeric
+GPS range is published before all required scenarios finish.

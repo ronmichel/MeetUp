@@ -245,6 +245,47 @@ class FactoredSensitivityTests(unittest.TestCase):
         self.assertFalse(reference.get('uncertainty_center_reused',False))
         self.assertEqual(reference['time_uncertainty_seconds'],result['time_uncertainty_seconds'])
 
+    def test_regional_static_fixed_work_uses_settled_states_not_whole_graph(self):
+        # A short local solution plus many irrelevant disconnected roads.
+        # Artificially lower the work budget to exercise the regional path
+        # without requiring a slow, large graph in every unit test.
+        coords=[self.a,self.b]
+        ways=[((1,2),{'maxspeed':'36'})]
+        for j in range(120):
+            coords.extend((xy(-500+5*j,700),xy(-498+5*j,700)))
+            ways.append(((len(coords)-1,len(coords)),{'maxspeed':'30'}))
+        pp=profiles(raw(coords,ways))
+        edges=2*len(pp['walking'].graph.edges)+len(pp['car'].graph.edges)
+        args=dict(self.args,profiles=pp,allow_checkpoint=True)
+        reference=estimate_joint(**args)
+        self.assertEqual(reference['uncertainty_status'],'estimated')
+        with patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',edges-1):
+            legacy=estimate_joint(**dict(args,allow_checkpoint=False))
+            self.assertEqual(legacy['uncertainty_status'],'graph_too_large')
+            measured=estimate_joint(**args)
+        self.assertEqual(measured['uncertainty_status'],'estimated')
+        self.assertEqual(measured['uncertainty_work_accounting'],'settled_plus_attempt_setup')
+        self.assertLess(measured['uncertainty_work_units'],edges)
+        for key in ('sampled_earliest_seconds','sampled_latest_seconds',
+                    'time_uncertainty_seconds','optimal_time_uncertainty_seconds'):
+            self.assertEqual(measured[key],reference[key])
+        self.assertEqual(measured['uncertainty_scenarios'],reference['uncertainty_scenarios'])
+
+    def test_regional_actual_work_exhaustion_publishes_no_partial_range(self):
+        from tile_test.multimodal_joint_recovery import iter_joint_recoveries
+        from tile_test.multimodal_adapters import LocalProblem
+        from dataclasses import replace
+        original=LocalProblem.solve
+        def costly(p,*args,**kwargs):
+            return replace(original(p,*args,**kwargs),settled=100000)
+        with patch.object(LocalProblem,'solve',costly), \
+                patch('tile_test.multimodal_joint_uncertainty.SCENARIO_WORK_BUDGET',2):
+            r=estimate_joint(**dict(self.args,allow_checkpoint=True))
+        self.assertEqual(r['uncertainty_status'],'graph_too_large')
+        self.assertEqual(r['uncertainty_scenarios'],0)
+        self.assertIsNone(r['time_uncertainty_seconds'])
+        self.assertNotIn('_scenario_checkpoint',r)
+
     def test_fixed_four_participants_fit_actual_solve_budget(self):
         from test_normal_factoring import NormalFactoringTests
         from tile_test.multimodal_global import plan_joint_domains

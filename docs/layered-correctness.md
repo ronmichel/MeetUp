@@ -824,3 +824,20 @@ This reduces retained labels, not all per-branch memory; zone approach
 state, attachments and route geometry still require investigation.
 The existing edge-work gate remains until retention is bounded more
 comprehensively. No new PBF/index dependency.
+
+### AP14b3b: shared recovery geometry
+
+Within one joint evaluation batch, memoize immutable strict GPS hypotheses
+by source, origin, permitted radius and actual comparison radius. In
+particular, native Taxi and a Car reference with a wider comparison
+radius must not share a hypothesis just because their initial permitted
+radii match. Share the existing ZoneApproach pedestrian reverse-search
+geometry across conditional references and recovery stages with the same
+graph, target and radius. On resume, seed that bounded cache from already
+retained branch approaches only after generation validation; do not
+retain a separate cache in the ledger. Source-specific target fractions,
+walking alternatives, traffic eligibility and conditional solve outcomes
+remain independent. Tests check approach identity across batches, fresh
+generation isolation, comparison-radius separation and equality of the
+best finite witness against a complete search. No change to graph limits,
+provider selection or traffic certification.

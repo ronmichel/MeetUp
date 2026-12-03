@@ -122,3 +122,46 @@ class JointContinuationTests(unittest.TestCase):
         self.assertEqual(p.best.lifted.result,full.best.lifted.result)
         self.assertEqual(p.floors,full.floors)
         self.assertEqual(p.unresolved,full.unresolved)
+
+    def test_fixed_target_shares_approach_across_resume_batches(self):
+        from unittest.mock import patch
+        from tile_test import multimodal_recovery as recovery
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        args=(pp,coverage,points,modes,foot,normal+(.1,),expanded+(.1,))
+        kw=dict(self.kw,target_point=xy(50,50))
+        token=object()
+        with patch.object(recovery,'strict_gps_choices',wraps=recovery.strict_gps_choices) as calls:
+            p=plan_joint_domains(*args,**kw,resume_token=token)
+            # Native Taxi already computes all three hypotheses. Equal
+            # normal/comparison radii share the immutable source data.
+            self.assertEqual(calls.call_count,3)
+        def approaches(plan):
+            return [approach for b in plan.branches for o in (b.reference,b.lifted)
+                    if o is not None and o.problem is not None
+                    for approach in o.problem.target_approaches if approach is not None]
+        first=approaches(p)
+        self.assertTrue(first)
+        self.assertTrue(all(a is first[0] for a in first))
+        for _ in range(6):
+            if not p.deferred:break
+            p=plan_joint_domains(*args,**kw,previous=p,resume_token=token)
+            self.assertTrue(all(a is first[0] for a in approaches(p)))
+        self.assertFalse(p.deferred)
+        full=plan_joint_domains(*args,**kw,max_branches=27)
+        self.assertEqual(p.best.reference_modes,full.best.reference_modes)
+        self.assertEqual(p.best.lifted.result,full.best.lifted.result)
+        self.assertEqual(p.floors,full.floors)
+        self.assertEqual(p.unresolved,full.unresolved)
+        # A fresh generation does not inherit even an equal target model.
+        self.assertIsNot(approaches(full)[0],first[0])
+
+    def test_strict_cache_distinguishes_comparison_radius(self):
+        from unittest.mock import patch
+        from tile_test import multimodal_recovery as recovery
+        with patch.object(recovery,'strict_gps_choices',wraps=recovery.strict_gps_choices) as calls:
+            p=plan_joint_domains(*self.args,**dict(self.kw,car_expanded_radii=(200.,)*3))
+        self.assertIsNotNone(p.best)
+        # The all-Car comparison searches farther than native Taxi even
+        # though the initial permitted GPS projection radius is identical.
+        self.assertEqual(calls.call_count,6)
+        self.assertEqual({c.kwargs['comparison_radius'] for c in calls.call_args_list},{.1,200.})

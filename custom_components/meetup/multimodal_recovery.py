@@ -95,7 +95,7 @@ def joint_gps_frontier(profile,branches,open_nodes,candidates,*,cancel=None):
 def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
             *,target_point=None,traffic_sources=(),candidates=(),clean=True,
             defer_wide=False,overlay=None,allowed_arcs=None,stop_ranges=None,
-            open_nodes=(),cancel=None,_solve_problem=None):
+            open_nodes=(),cancel=None,_solve_problem=None,_zone_cache=None,_strict_cache=None):
     """Normal -> local alternatives -> expanded GPS/target domain.
 
     Recovery is conditional on the loaded map. A normal strict Car snap
@@ -109,17 +109,27 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
     if len(normal)!=len(all_points) or len(expanded)!=len(normal) or any(
             not isfinite(a) or not isfinite(b) or a<0 or b<a for a,b in zip(normal,expanded)):
         raise ValueError('Invalid recovery radii')
+    # Reuse only source-local geometry. The complete conditional recovery
+    # decision (including which alternatives to admit) is never cached here.
+    strict_cache={} if _strict_cache is None else _strict_cache
+    def hypothesis(i,radius,comparison_radius=None):
+        check_cancelled(cancel)
+        search_radius=radius if comparison_radius is None else max(radius,comparison_radius)
+        key=(i,points[i],radius,search_radius)
+        if key not in strict_cache:
+            found,competing=strict_gps_choices(profiles['car'],points[i],radius,
+                                               comparison_radius=search_radius)
+            strict_cache[key]=StrictGPSHypothesis(i,points[i],radius,tuple(found),frozenset(competing))
+        return strict_cache[key]
     strict={};normal_strict={}
     for i,m in enumerate(modes):
         check_cancelled(cancel)
         if m in ('car','taxi'):
-            found,competing=strict_gps_choices(profiles['car'],points[i],normal[i],
-                comparison_radius=expanded[i] if m=='car' else normal[i])
             # Taxi may expand its *physical* access-walking radius.
             # That must never create a new uncharged GPS hypothesis.
-            h=StrictGPSHypothesis(i,points[i],normal[i],tuple(found),frozenset(competing))
+            h=hypothesis(i,normal[i],expanded[i] if m=='car' else normal[i])
             normal_strict[i]=h
-            if found or m=='taxi':strict[i]=h
+            if h.projections or m=='taxi':strict[i]=h
     expanded=tuple(normal[i] if i<len(modes) and modes[i]=='car' and i in strict else r
                    for i,r in enumerate(expanded))
     def attempt(radii,alternatives,stage):
@@ -131,8 +141,7 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
             if m!='car' or i in hypotheses:continue
             h=normal_strict[i]
             if radii[i]!=h.radius:
-                found,competing=strict_gps_choices(profiles['car'],points[i],radii[i])
-                h=StrictGPSHypothesis(i,points[i],radii[i],tuple(found),frozenset(competing))
+                h=hypothesis(i,radii[i])
             hypotheses[i]=h
         domain=RecoveryDomain(tuple(radii),stage,frozenset(alternatives),
                               tuple(hypotheses[i] for i in sorted(hypotheses)))
@@ -140,7 +149,8 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
             p=prepare_local_problem(profiles,points,modes,walking_mps,radii[:len(points)],
                                     traffic_sources=traffic_sources,target_point=target_point,
                                     target_radius=radii[-1] if target_point is not None else None,
-                                    alternative_walk=domain.alternative_walk,strict_starts=domain.strict_choices(),cancel=cancel)
+                                    alternative_walk=domain.alternative_walk,strict_starts=domain.strict_choices(),
+                                    zone_cache=_zone_cache,cancel=cancel)
         except SnapError as exc:
             return RecoveryOutcome(None,None,radii,stage,(),False,(),exc.index,str(exc),domain)
         p=p.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)

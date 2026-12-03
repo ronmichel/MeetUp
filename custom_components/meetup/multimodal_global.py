@@ -137,7 +137,7 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
         return True
     for branch in iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal,expanded,
               car_expanded_radii=car_expanded,target_point=target_point,traffic_sources=traffic_sources,
-              cancel=cancel,_order=order,_admit=admit,_stats=stats,**kwargs):
+              cancel=cancel,_order=order,_admit=admit,_stats=stats,_previous_branches=tuple(branches),**kwargs):
         branches.append(branch)
         if branch.feasible:
             value=branch.lifted.result.travel_seconds

@@ -270,6 +270,53 @@ def retain_static_witness(previous,current):
     return current
 
 
+def traffic_sample_key(plan,run,client,settings):
+    """Fingerprint a pinned cost generation without retaining tile payloads.
+
+    Tile.token identifies immutable observation data (also through TTL
+    limiting). Expiry is included conservatively: renewal, removal,
+    replacement or added evidence invalidates the sampled witness.
+    Run.pin is responsible for freshness at the start of each refresh.
+    A non-resumable graph or an unknown tile identity cannot authorize
+    reuse. Matching strategy and zoom are part of the cost model.
+    """
+    if plan.resume_token is None:return None
+    entries=[]
+    for key,tile in run.snapshot.items():
+        token=getattr(tile,'token',None)
+        if token is None:return None
+        entries.append((key,token,tile.expires))
+    return (plan.resume_token,client,settings.get('traffic_strategy','hybrid'),
+            settings.get('traffic_zoom',13),frozenset(entries))
+
+
+def remember_traffic_sample(key,refinement):
+    # Store only one verified improved problem/result, not the old traffic
+    # row, overlay, snapshot, Run, or branch's complete baseline result.
+    if key is None or refinement is None or not refinement.improved:return None
+    c=refinement.chosen
+    return (key,c.branch.reference_modes,c.problem,c.result)
+
+
+def retain_traffic_sample(old,key,current,candidates):
+    """Reuse a sampled witness only on the exact current pinned model.
+
+    Its branch must have been freshly evaluated and verified in this
+    window. Rebind the old problem/result to that CURRENT row, including
+    current observations, overlay, stop permissions and expiry metadata.
+    Preserve the current batch's work counters and baseline.
+    """
+    if (old is None or key is None or old[0]!=key or current is None
+            or current.initial is None or current.chosen is None):
+        return current
+    _,mode,problem,result=old
+    if not result.routes or result.travel_seconds>=current.chosen.result.travel_seconds:
+        return current
+    row=next((c for c in candidates if c.branch.reference_modes==mode),None)
+    if row is None:return current
+    return replace(current,chosen=replace(row,problem=problem,result=result))
+
+
 async def run_layered(c,profiles,index,coverage,points,candidates):
     start=time.monotonic();cancel=c.search_cancel_probe();check_cancelled(cancel)
     inp=inputs(c,points)
@@ -401,6 +448,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     traffic=None;verified=not inp.traffic
     no_car_traffic=bool(inp.traffic and not _uses_traffic(problem,static))
     joint_traffic=None
+    traffic_sample=None
     all_no_car=bool(inp.traffic) and all(b.lifted is not None and not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
@@ -503,6 +551,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                         cancel=cancel,**remaining()))
                     check_cancelled(cancel)
                     charge(refinement)
+                    sample_key=traffic_sample_key(plan,run,client,c.settings)
+                    refinement=retain_traffic_sample(getattr(c,'_layered_traffic_sample',None),
+                        sample_key,refinement,rows)
+                    traffic_sample=remember_traffic_sample(sample_key,refinement)
                     if refinement.improved:chosen=refinement.chosen.payload
                 if rotation is not None and chosen.verified:
                     c._layered_traffic_rotation=(rotation[0],rotation[1],chosen.branch.reference_modes,rotation[3])
@@ -678,6 +730,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
         if not inp.traffic or model is not None:
             c._layered_uncertainty_context=(profiles,inp,coverage.keys,index.nodes,
                 selected.point,selected.travel_seconds,model,object())
+    check_cancelled(cancel)
+    c._layered_traffic_sample=traffic_sample
     perf=getattr(c,'_search_perf',None)
     if perf is not None:perf['mixed_solver_seconds']+=time.monotonic()-start
     c.detail('TAXI INCUMBENT access_s=%s drive_s=%s egress_s=%s total_s=%s',data['car_start_walk_seconds'],data['car_drive_seconds'],data['car_target_walk_seconds'],data['travel_seconds'])

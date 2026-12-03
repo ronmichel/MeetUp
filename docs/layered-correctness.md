@@ -946,3 +946,20 @@ retention bounds, not noisy wall-clock or RSS thresholds. RSS includes
 the graph and transient working memory and is not an exact ledger-byte
 measurement. This does not benchmark external API latency or establish
 a full continuous or dynamic optimum.
+
+### AP14c2a: retain a verified sampled traffic incumbent
+
+A protected branch identity alone does not preserve the improved route
+from continuous sampling: a later bounded refinement might fail to
+recreate its cuts. Retain at most one improved problem/result, keyed
+by the immutable static generation, client, matching strategy/zoom,
+and the exact set of pinned tile tokens and expiries. Do not retain
+the prior dynamic comparison row, Run or tile payloads. The branch
+must have a freshly verified row in the current comparison; rebind
+the sampled result to that row's current overlay, permissions and
+metadata only when the cost generation is unchanged. Any added,
+removed, replaced or renewed evidence invalidates the saved sample.
+A stronger new sample wins. Current refinement counters are preserved.
+The saved witness is an upper bound only, not a simultaneous proof
+over all traffic branches. This does not resolve rotation completion
+or the cost of repeatedly evaluating identical branches.

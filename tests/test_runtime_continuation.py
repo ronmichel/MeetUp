@@ -52,6 +52,58 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertIs(retain_static_witness(old,faster),faster)
 
 
+    def test_sampled_traffic_incumbent_requires_current_snapshot_and_branch(self):
+        from dataclasses import replace
+        from test_traffic import Tile,Run
+        from tile_test.multimodal_joint_refinement import Candidate
+        from tile_test.multimodal_runtime import (traffic_sample_key,
+            remember_traffic_sample,retain_traffic_sample)
+        plan=NS(resume_token=object());client=object();settings={'traffic_strategy':'vector'}
+        tile=Tile((),300.)
+        run=Run.start();run.snapshot={('vector',(13,1,1)):tile}
+        key=traffic_sample_key(plan,run,client,settings)
+        branch=NS(reference_modes=('taxi','car'))
+        initial=Candidate(branch,'base',NS(routes=(1,),travel_seconds=10.),payload=object())
+        sampled=replace(initial,problem='sampled',result=NS(routes=(1,),travel_seconds=7.))
+        old=remember_traffic_sample(key,JointRefinement(sampled,initial))
+        # A fresh comparison with the same pinned data: reuse the old
+        # improved geometry but never the old traffic row/payload.
+        new_run=Run.start();new_run.snapshot=dict(run.snapshot)
+        fresh=replace(initial,payload=object())
+        current=JointRefinement(fresh,fresh,solves=1)
+        same=traffic_sample_key(plan,new_run,client,settings)
+        retained=retain_traffic_sample(old,same,current,(fresh,))
+        self.assertIs(retained.chosen.result,sampled.result)
+        self.assertEqual(retained.chosen.problem,'sampled')
+        self.assertIs(retained.chosen.payload,fresh.payload)
+        self.assertIs(retained.initial,fresh)
+        self.assertEqual(retained.solves,1)
+        self.assertTrue(retained.improved)
+        self.assertIs(retain_traffic_sample(old,same,current,()),current)
+        faster=JointRefinement(replace(fresh,result=NS(routes=(1,),travel_seconds=6.)),fresh)
+        self.assertIs(retain_traffic_sample(old,same,faster,(fresh,)),faster)
+        # Replacing a tile with identical contents still changes evidence
+        # identity. Adding, expiring/removing, or changing the TTL of a
+        # tile invalidates reuse too.
+        for snapshot in (
+                {('vector',(13,1,1)):Tile((),300.)},
+                {('vector',(13,1,1)):replace(tile,expires=299.)},
+                {},
+                {**run.snapshot,('vector',(13,1,2)):Tile((),300.)}):
+            new_run.snapshot=snapshot
+            changed=traffic_sample_key(plan,new_run,client,settings)
+            self.assertIs(retain_traffic_sample(old,changed,current,(fresh,)),current)
+        new_run.snapshot=dict(run.snapshot)
+        for changed in (
+                traffic_sample_key(NS(resume_token=object()),new_run,client,settings),
+                traffic_sample_key(plan,new_run,object(),settings),
+                traffic_sample_key(plan,new_run,client,{'traffic_strategy':'raster_first'}),
+                traffic_sample_key(plan,new_run,client,{'traffic_strategy':'vector','traffic_zoom':12}),
+                traffic_sample_key(NS(resume_token=None),new_run,client,settings)):
+            self.assertIs(retain_traffic_sample(old,changed,current,(fresh,)),current)
+        self.assertIsNone(remember_traffic_sample(key,current))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time

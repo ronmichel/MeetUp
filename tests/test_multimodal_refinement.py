@@ -218,3 +218,29 @@ class StaticRefinementCheckpointTests(unittest.TestCase):
         b=refine_loaded_problem(pp,p,**dict(opts,max_samples=0),checkpoint=a.checkpoint)
         self.assertEqual(a.upper_seconds,5.)
         self.assertEqual(b.upper_seconds,a.upper_seconds)
+
+    def test_real_shared_road_scan_advances_on_same_graph(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        points=(xy(-300),xy(-100),xy(100),xy(300))
+        pp=profiles(raw(points,[((1,2,3,4),{'maxspeed':'36'})]))
+        p=prepare_local_problem(pp,(points[0],points[-1]),('taxi','taxi'),
+                                (1.,1.),(5.,5.))
+        base=p.solve(pp)
+        opts=dict(initial_result=base,known_lower=0.,max_graph_settled=0,
+                  max_segments=1,max_intervals=2,max_samples=1,batch_size=1,
+                  max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        self.assertIsNotNone(a.checkpoint)
+        self.assertEqual(a.checkpoint.scan_cursor,1)
+        self.assertEqual(a.scanned,1)
+        b=refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint)
+        self.assertIsNotNone(b.checkpoint)
+        self.assertEqual(b.checkpoint.scan_cursor,2)
+        self.assertEqual(b.scanned,1)
+        self.assertEqual(a.checkpoint.preferred,b.checkpoint.preferred)
+        self.assertLessEqual(b.upper_seconds,a.upper_seconds+1e-8)
+        old={k:set(v) for k,v in a.checkpoint.cuts}
+        new={k:set(v) for k,v in b.checkpoint.cuts}
+        self.assertTrue(all(v<=new[k] for k,v in old.items()))

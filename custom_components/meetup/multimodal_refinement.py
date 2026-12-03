@@ -252,11 +252,18 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
             for key in chain(preferred,(k for k in walk_segments if k not in preferred_set)):
                 yield 'shared',key,None
 
+    known_parking={}
     def segment_intervals(kind,key,i):
         if kind=='parking':
             source=problem.sources[i];approach=problem.target_approaches[i]
-            existing=problem.target_attachments[i] if source.mode=='car' else source.car_targets
-            known={v.fraction for v in existing if v.edge==key}
+            if i not in known_parking:
+                existing=problem.target_attachments[i] if source.mode=='car' else source.car_targets
+                by_edge={}
+                for n,v in enumerate(existing):
+                    if n&255==0:check_cancelled(cancel)
+                    by_edge.setdefault(v.edge,set()).add(v.fraction)
+                known_parking[i]=by_edge
+            known=known_parking[i].get(key,())
             e=car.graph.edges[key]
             a,b=car.graph.nodes[e.u],car.graph.nodes[e.v]
             for lo,hi in approach.radius_domains[key]:

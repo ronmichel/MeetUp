@@ -9,7 +9,7 @@ global certificate based on tile clearance alone.
 from dataclasses import dataclass
 from math import inf, isfinite, nextafter
 
-from .bounds import geometric_lower_seconds
+from .bounds import joint_geometric_lower_seconds
 from .cancellation import check_cancelled
 from .driving import CAR_CAP_KMH
 from .multimodal_graph_relaxation import _distances, _index
@@ -31,7 +31,7 @@ class ContinuousBounds:
 
 
 def _air(points,caps,free):
-    return max(0.,geometric_lower_seconds(points,caps,{'gps_free_snap_m':free})-.01/min(v for v in caps if v))
+    return max(0.,joint_geometric_lower_seconds(points,caps,free)-.01/min(v for v in caps if v))
 
 
 def _road_cap(car,limit,cancel,*,traffic=False):

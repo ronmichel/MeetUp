@@ -90,3 +90,47 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         self.assertEqual(n,1)
         self.assertLessEqual(limited,normal)
         self.assertAlmostEqual(fixed,50.)
+
+
+class WeightedChordBoundsTests(unittest.TestCase):
+    def test_heterogeneous_triangle_tightens_without_overstating_arrival(self):
+        from tile_test.bounds import geometric_lower_seconds,joint_geometric_lower_seconds
+        from tile_test.routing import distance
+        from test_local_snap_recovery import xy
+        # An asymmetric triangle: pairwise bounds need not share one
+        # common feasible meeting point. Nonuniform free GPS radii.
+        points=(xy(-100,0),xy(100,0),xy(0,170))
+        speeds=(1.,1.,1.4);radii=(0.,0.,5.)
+        old=geometric_lower_seconds(points,speeds,{'gps_free_snap_m':radii})
+        new=joint_geometric_lower_seconds(points,speeds,radii)
+        self.assertGreater(new,old)
+        for x in range(-150,151,15):
+            for y in range(-50,201,15):
+                q=xy(x,y)
+                feasible=max(max(0.,distance(p,q)-r)/v for p,v,r in zip(points,speeds,radii))
+                self.assertLessEqual(new,feasible+1e-7)
+
+    def test_fixed_target_and_pair_preserve_existing_bound(self):
+        from tile_test.bounds import geometric_lower_seconds,joint_geometric_lower_seconds
+        from test_local_snap_recovery import xy
+        p=(xy(0),xy(100),xy(200))
+        for points,speeds,radii in ((p[:2],(1.,10.),(5.,10.)),(p,(1.,10.,0.),(5.,10.,0.))):
+            self.assertEqual(joint_geometric_lower_seconds(points,speeds,radii),
+                             geometric_lower_seconds(points,speeds,{'gps_free_snap_m':radii}))
+
+    def test_seeded_four_source_bound_against_feasible_geometric_witnesses(self):
+        import random
+        from tile_test.bounds import geometric_lower_seconds,joint_geometric_lower_seconds
+        from tile_test.routing import distance
+        from test_local_snap_recovery import xy
+        rng=random.Random(1104)
+        for _ in range(80):
+            points=tuple(xy(rng.uniform(-5000,5000),rng.uniform(-5000,5000)) for _ in range(4))
+            speeds=tuple(rng.uniform(.9,44.) for _ in points)
+            radii=tuple(rng.uniform(0.,500.) for _ in points)
+            lower=joint_geometric_lower_seconds(points,speeds,radii)
+            self.assertGreaterEqual(lower,geometric_lower_seconds(points,speeds,{'gps_free_snap_m':radii}))
+            for j in range(10):
+                q=xy(rng.uniform(-5000,5000),rng.uniform(-5000,5000))
+                upper=max(max(0.,distance(p,q)-r)/v for p,v,r in zip(points,speeds,radii))
+                self.assertLessEqual(lower,upper+1e-7)

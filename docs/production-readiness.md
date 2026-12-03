@@ -400,3 +400,17 @@ moving static scenario, solve the native exact selected terminal first and
 omit only lifted domains with exact attachment containment after obtaining a
 native witness. Uncovered alternatives and all dynamic traffic rows retain
 their ordinary solves. Perturbed positions never reuse the nominal ledger.
+
+## S11c: weighted global chord-ball relaxation
+
+For three or four moving participants, supplement the physical pairwise
+and enclosing-ball floors with weighted squared-chord variance. For any
+meeting point, the weighted sum of squared source distances is at least
+the pairwise weighted variance. Each source's chord distance is at most
+its speed cap times T plus its entire uncharged GPS radius. Solving this
+necessary quadratic inequality gives an admissible global time floor for
+each recovery configuration. Use all triples and the four-source subset,
+with uniform, inverse-speed and inverse-square-speed weights; retain the
+maximum of the old and new floors. No assumption about provider, loaded
+roads or persistence of the GPS root. Fixed-target and pair bounds are
+unchanged. This is a lower bound, never a global route certificate.

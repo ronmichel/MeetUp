@@ -12,7 +12,7 @@ from math import inf, isfinite
 
 from .cancellation import check_cancelled
 from .multimodal import Attachment, Layer
-from .bounds import geometric_lower_seconds
+from .bounds import joint_geometric_lower_seconds
 from .driving import CAR_CAP_KMH
 from .multimodal_recovery import RecoveryOutcome, recover
 
@@ -473,7 +473,7 @@ def reference_lower_bounds(points,modes,walking_mps,normal_radii,expanded_radii,
         if target_point is not None:free+=(0.,)
         # Existing geometric bounds use spherical distances. The small
         # numerical margin is conservative rather than an equality test.
-        result[row]=max(0.,geometric_lower_seconds(points,caps,{'gps_free_snap_m':free})-.01/min(v for v in caps if v>0))
+        result[row]=max(0.,joint_geometric_lower_seconds(points,caps,free)-.01/min(v for v in caps if v>0))
     return result
 
 

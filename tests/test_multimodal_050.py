@@ -1046,6 +1046,34 @@ class LayeredAStarTests(unittest.TestCase):
                 a=solve_local(pp,sources,**kw);b=solve_local(pp,sources,geometric=True,**kw)
                 self.assertAlmostEqual(a.travel_seconds,b.travel_seconds,places=6)
 
+    def test_egress_minimax_matches_full_search_with_long_foot_only_suffix(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        # Two short drive corridors, then foot-only connections and a
+        # long pedestrian branch. A valid meeting needs car egress.
+        points=(xy(-600),xy(-200),xy(0),xy(200),xy(600),
+                xy(-200,200),xy(-200,400),xy(-200,600))
+        pp=profiles(raw(points,[((1,2),{'maxspeed':'36'}),
+                                ((2,3,4),{'highway':'footway'}),
+                                ((4,5),{'maxspeed':'36'}),
+                                ((2,6,7,8),{'highway':'footway'})]))
+        p=prepare_local_problem(pp,(points[0],points[4]),('taxi','taxi'),
+                                (1.2,1.5),(1.,1.))
+        opens=tuple((n,q) for n,q in pp['walking'].graph.nodes.items())
+        kw=dict(open_nodes=opens,early_interior=False)
+        baseline=solve_local(pp,p.sources,geometric=False,**kw)
+        result=solve_local(pp,p.sources,geometric=True,**kw)
+        self.assertTrue(baseline.routes)
+        self.assertAlmostEqual(result.travel_seconds,baseline.travel_seconds,places=6)
+        self.assertLessEqual(result.settled,baseline.settled)
+        # Compare prefix floors to unrestricted earliest layer arrivals
+        # at every reachable boundary; the no-geometry cutoff supplies
+        # a conservative comparator rather than treating F as time.
+        for (_,_,new),(_,_,old) in zip(result.boundary,baseline.boundary):
+            for a,b in zip(new,old):
+                self.assertLessEqual(a,b+1e-6)
+
     def test_astar_boundary_is_prefix_not_priority(self):
         from tile_test.routing import distance
         length=distance((48.,11.001),(48.,11.002))

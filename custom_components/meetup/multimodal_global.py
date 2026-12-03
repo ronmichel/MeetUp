@@ -227,9 +227,35 @@ class _SnapshotVersion:
         return self.generation
 
 
+def traffic_window(plan,*,cursor=0,protected=(),max_branches=5):
+    """Select a bounded, rotating set of full static branch identities.
+
+    Protected identities (e.g. the previous traffic winner and the best
+    traffic-independent witness) consume the same budget as other rows.
+    Their prior dynamic results are NOT reused. Scan the stable ledger
+    order, skipping protected rows, so no unprotected row is starved by
+    a permanently protected winner. The cursor is generation-local.
+    This is work ordering, not a proof or a pruning decision.
+    """
+    if type(cursor) is not int or cursor<0 or type(max_branches) is not int or max_branches<1:
+        raise ValueError('Invalid traffic branch window')
+    eligible=tuple(b.reference_modes for b in plan.branches if b.feasible and b.lifted is not None)
+    if len(eligible)<=max_branches:return eligible,0
+    selected=list(dict.fromkeys(row for row in protected if row in eligible))
+    if len(selected)>=max_branches:
+        raise ValueError('No rotating traffic branch slot')
+    i=cursor%len(eligible)
+    for _ in eligible:
+        row=eligible[i];i=(i+1)%len(eligible)
+        if row not in selected:selected.append(row)
+        if len(selected)==max_branches:break
+    return tuple(selected),i
+
+
 async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles,*,
                                cache_only=False,allow_network=lambda:True,cancel=None,
-                               open_nodes=(),before_fetch=None,previous_witness=(),independent_upper=None,_refine=None):
+                               open_nodes=(),before_fetch=None,previous_witness=(),independent_upper=None,
+                               selected_modes=None,_refine=None):
     """Refine each evaluated recovery branch under one shared Run.
 
     Divide remaining request and iteration allowances between live branches
@@ -239,10 +265,24 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     access. Only then select the fastest verified upper witness. Nominal
     routes cannot beat a verified witness in this selection. No finite
     optimistic traffic time is promoted to the continuous global floor.
+    When a caller supplies a bounded branch window, all omitted feasible
+    rows remain unresolved in this traffic comparison. No prior traffic
+    result, including a protected winner, is carried into this call.
     """
     call=refine if _refine is None else _refine
     open_nodes=tuple(open_nodes);rows=[];versions=_SnapshotVersion()
-    branches=tuple(b for b in plan.branches if b.feasible)
+    eligible={b.reference_modes:b for b in plan.branches if b.feasible and b.lifted is not None}
+    if selected_modes is None:
+        branches=tuple(eligible.values())
+    else:
+        selected_modes=tuple(selected_modes)
+        if (len(set(selected_modes))!=len(selected_modes)
+                or any(row not in eligible for row in selected_modes)
+                or (eligible and not selected_modes)):
+            raise ValueError('Invalid selected traffic branch window')
+        branches=tuple(eligible[row] for row in selected_modes)
+    omitted=tuple(b.reference_modes for b in plan.branches
+                  if b.feasible and b.reference_modes not in {v.reference_modes for v in branches})
     max_requests=run.max_requests;max_iterations=run.max_iterations
     async def evaluate(branch,*,cached,hint=()):
         check_cancelled(cancel)
@@ -282,5 +322,5 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
         run.used_expiries=tuple(sorted({t for r in rows for t in r.used_expiries}))
         if chosen.result.travel_seconds+1e-7<plan.global_lower_seconds:
             raise ValueError('Joint geometry exceeds traffic witness')
-    unresolved=tuple(dict.fromkeys(plan.unresolved+tuple(r.branch.reference_modes for r in rows if not r.verified)))
+    unresolved=tuple(dict.fromkeys(plan.unresolved+omitted+tuple(r.branch.reference_modes for r in rows if not r.verified)))
     return JointTraffic(chosen,tuple(rows),plan.global_lower_seconds,unresolved)

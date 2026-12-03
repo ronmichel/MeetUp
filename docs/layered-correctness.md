@@ -860,3 +860,18 @@ batches use max(1,min(5,200000//profile_edges)) new configurations.
 This bounds the number of retained full rows and continuation work units,
 not actual bytes or worst-case per-solve latency. Traffic ledgers remain
 uncompacted by this policy. No PBF-dependent decisions are introduced.
+
+### AP14b4a: bounded traffic comparison windows
+
+Introduce a generation-local rotating selection of full static recovery
+branch identities. Protected identities (previous winner, independent
+witness) use the same branch budget as rotating candidates. Every
+selected row is evaluated again under the current Run, and re-evaluated
+cache-only if the pinned snapshot grows during the comparison. Omitted
+feasible rows are explicitly unresolved: no old traffic time or nominal
+result supplies their upper or lower bound. The global physical floor
+is unchanged. The default unwindowed interface retains its existing
+behavior. This is scheduler groundwork only; the coordinator does not
+yet enable traffic recovery continuation. Runtime integration must
+preserve independent witnesses, bound retained/reconstructed static
+models and ensure rotation is not blocked by map maintenance or expiry.

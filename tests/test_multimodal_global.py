@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import test_tiles
-from tile_test.multimodal_global import JointPlan,plan_joint_domains,refine_joint_domains
+from tile_test.multimodal_global import JointPlan,plan_joint_domains,refine_joint_domains,traffic_window
 from tile_test.multimodal_joint_recovery import reference_configurations
 
 
@@ -189,3 +189,42 @@ class JointTrafficTests(unittest.IsolatedAsyncioTestCase):
         await refine_joint_domains(None,{},run,None,None,p,{},_refine=fake)
         self.assertIn((('taxi',),True),calls)
         self.assertNotIn((('car',),True),calls)
+
+    async def test_window_rotates_and_keeps_protected_winner(self):
+        rows=reference_configurations(('taxi','taxi'))
+        p=JointPlan(rows,tuple(branch(row,i+10.) for i,row in enumerate(rows)),
+                    tuple((row,1.) for row in rows),(),(),9,0)
+        protected=(rows[0],rows[-1]);cursor=0;seen=set()
+        for _ in range(7):
+            window,cursor=traffic_window(p,cursor=cursor,protected=protected,max_branches=3)
+            self.assertEqual(len(window),3)
+            self.assertEqual(window[:2],protected)
+            seen.update(window)
+        self.assertEqual(seen,set(rows))
+        with self.assertRaises(ValueError):
+            traffic_window(p,protected=protected,max_branches=2)
+
+    async def test_window_omissions_are_unresolved_and_winner_is_rechecked(self):
+        p,run=self.fixture()
+        calls=[]
+        async def fake(client,settings,r,matcher,execute,problem,profiles,*,cache_only,**kw):
+            calls.append((problem,r.snapshot['epoch'],cache_only))
+            epoch=r.snapshot['epoch']
+            value=(5. if problem==('taxi',) else 12.) if epoch==1 else (30. if problem==('taxi',) else 9.)
+            return NS(upper=NS(routes=(1,),travel_seconds=value),nominal=None)
+        run.snapshot['epoch']=1
+        first=await refine_joint_domains(None,{},run,None,None,p,{},selected_modes=(('taxi',),('car',)),_refine=fake)
+        self.assertEqual(first.chosen.branch.reference_modes,('taxi',))
+        self.assertIn(('walking',),first.unresolved)
+        self.assertEqual(first.global_lower_seconds,p.global_lower_seconds)
+        _,fresh=self.fixture();fresh.snapshot['epoch']=2
+        second=await refine_joint_domains(None,{},fresh,None,None,p,{},selected_modes=(('taxi',),('walking',)),_refine=fake)
+        self.assertEqual(second.chosen.branch.reference_modes,('walking',))
+        self.assertEqual(second.chosen.result.travel_seconds,9.)
+        self.assertIn(('car',),second.unresolved)
+        self.assertIn((('taxi',),2,False),calls)
+        self.assertEqual(len(second.evaluated),2)
+        with self.assertRaises(ValueError):
+            await refine_joint_domains(None,{},fresh,None,None,p,{},selected_modes=(('taxi',),('taxi',)),_refine=fake)
+        with self.assertRaises(ValueError):
+            await refine_joint_domains(None,{},fresh,None,None,p,{},selected_modes=(('stationary',),),_refine=fake)

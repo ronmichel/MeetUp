@@ -127,6 +127,7 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
     if retain_checkpoint or checkpoint is not None:
         if overlay is not None or allowed_arcs is not None or stop_ranges is not None:
             raise ValueError('Continuous checkpoint is static-only')
+    if retain_checkpoint:max_samples=min(max_samples,STATIC_REFINEMENT_TOTAL_SAMPLES)
     if checkpoint is not None:
         if (not retain_checkpoint or checkpoint.profiles is not profiles
                 or checkpoint.original is not original or checkpoint.open_nodes!=open_nodes

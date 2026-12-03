@@ -425,3 +425,16 @@ road speed cap. The cumulative cap is 32 samples per branch. No checkpoint
 for traffic, no unfinished solve retained, no claim of continuous domain
 completeness. Unscanned segments retain the independent loaded lower bound.
 The next integration step schedules these checkpoints fairly across branches.
+
+## S11d2: integrate static interval queues with shared refresh scheduling
+
+Each retained full static branch receives its first bounded visit before
+any resumed interval queue is processed. Then rotate by cumulative sample
+count, retaining the best real witness and charging each refresh to the
+same shared solve/sample/scan budgets. At most 32 samples per branch in
+this generation, and only queues matching the original immutable problem
+can be reused. A pending queue can trigger another local refresh without
+HTTP. Compacted or stale branch queues are dropped; their continuous
+alternatives still remain represented by the independent loaded floor.
+No equivalent reuse is enabled for traffic. This covers the initially
+scanned intervals; pagination of unscanned segments remains separate.

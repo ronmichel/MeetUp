@@ -277,7 +277,9 @@ def static_refinement_can_continue(plan,tolerance):
     if plan.continuous_bounds.loaded_seconds>upper+1e-6 or upper-plan.continuous_bounds.loaded_seconds<=tolerance:
         return False
     visited=set(extra.visited_modes) if extra is not None else set()
-    return any(b.feasible and b.lifted is not None and b.reference_modes not in visited
+    checkpoints=dict(extra.checkpoints) if extra is not None else {}
+    return any(b.feasible and b.lifted is not None and (b.reference_modes not in visited
+               or (b.reference_modes in checkpoints and checkpoints[b.reference_modes].original is b.lifted.problem))
                for b in plan.branches)
 
 
@@ -549,7 +551,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             (RefinementCandidate(b,b.lifted.problem,b.lifted.result) for b in p.branches if b.feasible and b.lifted is not None),
             p.continuous_bounds,p.floors,tolerance=tolerance,open_nodes=index.nodes,
             enabled=refinement_enabled and not any(b.reference.pending for b in p.branches),
-            cancel=cancel,previous=prior,**remaining())
+            cancel=cancel,previous=prior,retain_checkpoints=True,**remaining())
     memo=getattr(c,'_layered_static_memo',None)
     same=memo is not None and memo[0] is profiles and memo[1]==key
     previous=memo[2] if same else None

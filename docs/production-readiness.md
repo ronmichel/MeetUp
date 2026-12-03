@@ -215,3 +215,19 @@ compares the old first five branches with the new first refresh, reporting
 optional proof-budget fallback honestly. No noisy wall-clock threshold is
 used as a correctness gate. Timings exclude graph construction and do not
 represent a full HA refresh or live API latency.
+
+
+## S7: combined interval/free-flow estimate
+
+The missing-data path policy must not reject a candidate merely because
+another portion of that path has bounded raster/ambiguous evidence. Use
+conservative finite rates on the observed intervals and ordinary OSM cost
+on missing portions in ONE feasible point-estimate search. Layered
+routing uses this mixed overlay as its nominal search role; Car keeps the
+raw nominal/lower proof unchanged and only re-solves the publication
+estimate when a bounded interval can change a potentially faster route.
+Retain all closures, directional pieces, source and destination domains.
+A selected mixed estimate is not a verified upper. Fully observed green
+routes retain their existing interval-model publication. A purely
+ambiguous-only alternative is still subject to the existing conservative
+selection policy; this step specifically fixes the missing-data veto.

@@ -217,7 +217,7 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         partial=Observation(10.,10.,float('inf'),'partial_vector',covered=((0.,.6),))
         self.assertTrue(missing_cost_advantage({(0,True):partial},[segment]))
         self.assertFalse(missing_cost_advantage({(0,True):partial},[(0,True,0.,.5)]))
-        self.assertFalse(missing_cost_advantage({(0,True):green},[segment,(1,True,0.,1.)]))
+        self.assertTrue(missing_cost_advantage({(0,True):green},[segment,(1,True,0.,1.)]))
 
 
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):

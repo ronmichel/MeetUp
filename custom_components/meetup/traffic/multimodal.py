@@ -16,7 +16,7 @@ from ..driving import CostOverlay
 from ..multimodal import Layer,Segment,Transfer,LocalResult
 from ..multimodal_split import SplitTopology,candidate_transfers
 from ..tile_grid import xyz_bbox
-from .optimization import known_arc,traversal_coverage,missing_cost_advantage
+from .optimization import known_arc,traversal_coverage,missing_cost_advantage,interval_estimate_costs
 
 _LOG=DetailLogger(__name__)
 
@@ -214,6 +214,10 @@ def build_traffic_costs(profile,matcher,vector,raster,*,memo=None,green=False,ca
     check_cancelled(cancel)
     obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
     costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
+    # "nominal" is the feasible point-estimate search role. Its unknown
+    # arcs retain OSM costs; observed finite intervals use their bounded
+    # rates. The independently optimistic model still uses raw pieces.
+    costs,nominal_pieces=interval_estimate_costs(profile,obs,costs,nominal_pieces)
     nominal=CostOverlay(profile,costs,nominal_pieces)
     upper,allowed,stops=upper_model(profile,obs,pieces)
     lower=lower_model(profile,obs,pieces)

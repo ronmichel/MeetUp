@@ -52,10 +52,53 @@ def traversal_coverage(obs, segments):
     return incomplete,missing,interval
 
 
+
+def interval_estimate_costs(profile,obs,costs,pieces):
+    """One mixed ETA model: free flow where absent, bounded rates where known.
+
+    Keep the raw nominal and optimistic models independent for proof.
+    A bounded ambiguous/green interval is evaluated at its conservative
+    endpoint, exactly as in the existing verified model. Unknown arcs
+    remain at OSM cost and are NOT removed from the estimate. Preserve
+    directional vector pieces and every known closure. This is not a
+    verified upper model: an unknown arc can have arbitrarily larger cost.
+    """
+    times=dict(costs);rates=dict(pieces)
+    for key,o in obs.items():
+        if o.state not in ('raster_green','ambiguous') or not isfinite(o.hi):continue
+        base=profile.base_times[key]
+        if o.closed:continue  # never override a confirmed closed range
+        if o.state=='raster_green' and o.raster_fill:
+            rows=pieces.get(key,((0.,1.,base),))
+            cuts=sorted({0.,1.,*(x for l,r,_ in rows for x in (l,r)),
+                         *(x for l,r in o.raster_fill for x in (l,r))})
+            v=tuple((l,r,base/.75 if any(a<=(l+r)/2<=b for a,b in o.raster_fill)
+                     else next(rate for a,b,rate in rows if a<=(l+r)/2<=b))
+                    for l,r in zip(cuts,cuts[1:]))
+        else:
+            v=((0.,1.,max(base,o.hi)),)
+        total=sum((r-l)*rate for l,r,rate in v)
+        if total!=base or any(rate!=base for _,_,rate in v):
+            times[key]=total;rates[key]=v
+        else:
+            times.pop(key,None);rates.pop(key,None)
+    return times,rates
+
+
+def uses_bounded_interval(obs,segments):
+    return any(a!=b and (o:=obs.get((j,f))) is not None
+               and o.state in ('raster_green','ambiguous') and isfinite(o.hi)
+               for j,f,a,b in segments)
+
+
 def missing_cost_advantage(obs, segments):
-    """Do not confuse a lower endpoint of observed uncertainty with free flow."""
-    _,missing,interval=traversal_coverage(obs,segments)
-    return missing and not interval
+    """Actual absent costs; callers must use the mixed interval estimate.
+
+    Observed bounded intervals no longer veto a route containing a
+    genuinely missing segment. They must already have been evaluated at
+    their conservative rate, rather than at an optimistic endpoint.
+    """
+    return traversal_coverage(obs,segments)[1]
 
 
 def known_open(obs, profile, edge, fraction=None):

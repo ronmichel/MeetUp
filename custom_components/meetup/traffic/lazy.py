@@ -10,7 +10,8 @@ from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
 from .optimization import (bounds_and_incumbent, stop_support, witness, known_arc, known_open,
-                           known_departure_open, traversal_coverage, missing_cost_advantage)
+                           known_departure_open, traversal_coverage, missing_cost_advantage,
+                           interval_estimate_costs, uses_bounded_interval)
 
 from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
@@ -324,7 +325,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         # Legacy nearest-snap model only. The optimized car
                         # model already compares its legal attachments; this
                         # retry would silently enable pedestrian multi-snaps.
-                        result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},overlay=overlay,traffic_sources=sources))
+                        active_kwargs={**solve_kwargs,'alternative':True}
+                        result,bounds=await execute(partial(solve_profiles,**active_kwargs,overlay=overlay,traffic_sources=sources))
                 except SnapError:
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}
             else:
@@ -549,12 +551,39 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     run.used_expiries=tuple(e.expires for e in entries)
     run.witness_items=()
     expired=sum(t<=client.clock() for t in run.used_expiries)
-    # Keep the verified incumbent separately. The displayed route uses
-    # actual matched costs and OSM free-flow on missing observations.
-    # Never select the relaxed lower search itself as a feasible route.
-    estimate_selected=bool(result is not None and incumbent is not None
-                           and result['travel_seconds']<incumbent['travel_seconds']-1e-7
-                           and missing_cost_advantage(obs,(step for i in sources for step in result['route_paths'][i])))
+    # The proof above used raw nominal observations and a separate
+    # verified incumbent. For publication, compare on a common estimate
+    # model: known bounded intervals at their conservative rate, missing
+    # segments at free-flow OSM cost. Never use a relaxed lower route.
+    estimate_selected=False
+    display_costs,display_pieces=costs,pieces
+    if result is not None and (incumbent is None or result['travel_seconds']<incumbent['travel_seconds']-1e-7):
+        mixed_costs,mixed_pieces=await execute(interval_estimate_costs,profile,obs,costs,pieces)
+        candidate,candidate_bounds=result,bounds
+        mixed_overlay=None
+        if mixed_costs!=costs or mixed_pieces!=pieces:
+            mixed_overlay=await execute(CostOverlay,profile,mixed_costs,mixed_pieces)
+            # If no traversed rate changes, the old nominal minimizer is
+            # still optimal: all changed rates only increased. Otherwise
+            # re-solve the identical attachment domain, not the relaxed
+            # proof domain. No further HTTP work or GPS recovery here.
+            if uses_bounded_interval(obs,(step for i in sources for step in result['route_paths'][i])):
+                args={**active_kwargs,'fixed_progress':None,'preferred':None,'preference_extra_seconds':0.}
+                try:
+                    candidate,candidate_bounds=await execute(partial(solve_profiles,**args,
+                        overlay=mixed_overlay,traffic_sources=sources))
+                except SnapError:
+                    candidate=None
+        if candidate is not None and (incumbent is None or (
+                candidate['travel_seconds']<incumbent['travel_seconds']-1e-7 and
+                missing_cost_advantage(obs,(step for i in sources for step in candidate['route_paths'][i])))):
+            result,bounds=candidate,candidate_bounds
+            estimate_selected=incumbent is not None
+            display_costs,display_pieces=mixed_costs,mixed_pieces
+            if mixed_overlay is not None:previous_overlay=mixed_overlay
+            # Hysteresis metadata from the raw nominal solve is not an
+            # evaluated route on the new mixed estimate model.
+            if 'preferred' in result:result={k:v for k,v in result.items() if k!='preferred'}
     if incumbent is not None and not estimate_selected:
         result=incumbent
         bounds=optimistic_bounds
@@ -693,7 +722,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 arc=next(a for a in profile.by_edge[j] if a.forward==forward)
                 key=(j,forward);state=obs[key].state if key in obs else 'unknown'
                 lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
-                rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
+                rates=display_pieces.get(key,((0.,1.,display_costs.get(key,arc.base_time_s)),))
                 if incumbent is not None and not estimate_selected and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
                     rates=((0.,1.,obs[key].hi),)
                 seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))

@@ -913,3 +913,19 @@ No traffic client still permits static recovery progress. This is a
 bounded comparison heuristic, not a simultaneous certificate over every
 traffic branch. End-to-end traffic snapshot/rotation and latency tests
 remain the next step.
+
+### AP14b4c2: runtime traffic continuation regression
+
+Exercise the actual coordinator calculation on a fixed three-taxi OSM
+graph with exhausted geographic area and blocked HTTP tile expansion.
+Pin a fresh Run for each refresh, as the HA wrapper does. The simulated
+traffic provider supplies ordinary vector Tile objects: first unmonitored
+roads, then expired old entries and newly fetched bidirectional closure
+features. Use the real matching, static recovery, replay, dynamic routing
+and final snapshot comparison. Assert that the preceding winner is
+re-evaluated, the old pinned Run is unchanged, closure evidence actually
+matches, the ETA changes, windows and persistent full rows remain
+bounded, and all feasible configurations eventually participate.
+GPS sensitivity is stubbed only for this scheduler regression.
+Also preserve the previous sampled static incumbent on a same-generation
+memo refinement retry, not only on a recovery continuation batch.

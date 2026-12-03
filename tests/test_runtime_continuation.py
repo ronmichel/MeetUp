@@ -173,3 +173,107 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 p=q
             self.assertFalse(p.deferred)
             self.assertEqual(len(p.branches),27)
+
+    async def test_real_traffic_rotation_and_fresh_snapshot_after_closure(self):
+        import math
+        import tempfile
+        import time
+        from unittest.mock import patch,AsyncMock
+        from test_traffic import FakeClient,Run,Feature,Tile
+        from tile_test.multimodal_global import refine_joint_domains,StaticBranchRecord
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,0)
+            for i in range(3):c.set_traffic(i,True)
+            c.settings.update(traffic_strategy='vector',traffic_refresh_stationary=True)
+            client=FakeClient({})
+            c.traffic_client=client
+            # Optional GPS sensitivity is independently tested; keep this
+            # regression focused on actual map/traffic refresh scheduling.
+            c.uncertainty=AsyncMock(return_value={})
+            comparisons=[]
+            async def compare(*args,**kwargs):
+                out=await refine_joint_domains(*args,**kwargs)
+                comparisons.append((args[2],args[5],kwargs.get('selected_modes'),out))
+                return out
+            async def refresh():
+                # _calculate is the real coordinator calculation; the HA
+                # update wrapper normally pins this Run before entering it.
+                c._traffic_run=Run.for_refresh(client,c.settings)
+                comparisons.clear()
+                result=await c._calculate()
+                self.assertTrue(comparisons)
+                self.assertTrue(result['search_exhausted'])
+                self.assertFalse(result['within_tolerance'])
+                self.assertTrue(result['traffic_verified'])
+                self.assertLessEqual(result['lower_bound_seconds'],result['travel_seconds']+1e-7)
+                p=c._layered_static_memo[2]
+                self.assertLessEqual(sum(b.lifted is not None for b in p.branches),5)
+                for run,temporary,window,out in comparisons:
+                    self.assertIs(run,c._traffic_run)
+                    self.assertIs(temporary.resume_token,p.resume_token)
+                    self.assertLessEqual(len(window),5)
+                    self.assertEqual(tuple(r.branch.reference_modes for r in out.evaluated),window)
+                    self.assertLessEqual(len({r.snapshot for r in out.evaluated}),1)
+                    self.assertTrue(all(b.reference_modes in out.unresolved
+                        for b in temporary.branches if b.feasible and b.reference_modes not in window))
+                # Same graph generation and same refresh must not rotate
+                # the traffic window more than once.
+                self.assertEqual(len({window for _,_,window,_ in comparisons}),1)
+                return result,p
+            with patch('tile_test.multimodal_runtime.refine_joint_domains',side_effect=compare):
+                first,p=await refresh()
+                graph=c.graph;token=p.resume_token
+                self.assertTrue(p.deferred)
+                self.assertTrue(c._traffic_run.snapshot)
+                self.assertTrue(first['multimodal_recovery_local_pending'])
+                old_run=c._traffic_run
+                old_entries=dict(old_run.snapshot)
+                prior_winner=c._layered_traffic_rotation[2]
+                self.assertIsNotNone(prior_winner)
+                # Expire the original observations, then deliver closures
+                # on every directed physical road segment via the real
+                # vector matcher and the ordinary path-directed fetcher.
+                pp=c._layered_static_memo[0]
+                road=pp['car'].graph
+                features=[]
+                for e in road.edges:
+                    a,b=road.nodes[e.u],road.nodes[e.v]
+                    features.extend((Feature((a,b),'residential',0.,0.,True,True),
+                                     Feature((b,a),'residential',0.,0.,True,True)))
+                tiles={tile for j in range(len(road.edges))
+                       for tile in c._traffic_matcher.edge_tiles(j)}
+                for tile in tiles:
+                    client.tiles['vector',tile]=tuple(features)
+                    client.cache['vector',tile]=Tile((),time.monotonic()-1.)
+                c._traffic_expiry=time.monotonic()-1.
+                closed,q=await refresh()
+                self.assertIs(c.graph,graph)
+                self.assertIs(q.resume_token,token)
+                self.assertLess(len(q.deferred),len(p.deferred))
+                self.assertIsNot(c._traffic_run,old_run)
+                self.assertEqual(old_run.snapshot,old_entries)
+                self.assertTrue(any(prior_winner in window for _,_,window,_ in comparisons))
+                self.assertTrue(any(o.estimate==math.inf
+                    for _,_,_,out in comparisons for row in out.evaluated
+                    for o in row.traffic.observations.values()))
+                self.assertGreater(closed['travel_seconds'],first['travel_seconds']+1e-7)
+                self.assertTrue(closed['multimodal_recovery_local_pending'])
+                seen=set();replayed=set()
+                for _ in range(35):
+                    result,q=await refresh()
+                    self.assertIs(q.resume_token,token)
+                    self.assertIs(c.graph,graph)
+                    self.assertTrue(result['search_pending'])
+                    self.assertFalse(q.pruned)
+                    archived={b.reference_modes for b in q.branches
+                              if isinstance(b,StaticBranchRecord) and b.feasible}
+                    for _,_,window,out in comparisons:
+                        seen.update(window)
+                        replayed.update(archived.intersection(window))
+                    if not q.deferred and seen.issuperset(
+                            b.reference_modes for b in q.branches if b.feasible):break
+                self.assertFalse(q.deferred)
+                self.assertEqual(len(q.branches),27)
+                self.assertTrue(seen.issuperset(b.reference_modes for b in q.branches if b.feasible))
+                self.assertTrue(replayed)
+                self.assertEqual(c.calls,[])

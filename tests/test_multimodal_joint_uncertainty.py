@@ -69,15 +69,19 @@ class JointSensitivityTests(unittest.TestCase):
         self.assertEqual(r['optimal_time_uncertainty_seconds'],0)
 
     def test_static_terminal_containment_matches_exhaustive_moving_reference(self):
-        from test_normal_factoring import NormalFactoringTests
         from tile_test.multimodal_global import plan_joint_domains
-        args,kw=NormalFactoringTests().fixture(3,False)
-        pp,cov,points,modes,foot,normal,expanded=args
-        kw=dict(kw,traffic_sources=(),physical_geometry=False)
-        plan=plan_joint_domains(*args,**kw,max_branches=27,factor_normal=True,resume_token=object())
+        # The grid fixture can select a terminal with several coincident
+        # network identities. Sensitivity deliberately rejects ambiguity.
+        # Use a single physical road with an unambiguous interior meeting.
+        pp,cov=self.pp,self.cov
+        points=(self.a,self.b);modes=('taxi','taxi')
+        foot=(1.,1.);normal=expanded=(5.,5.)
+        args=(pp,cov,points,modes,foot,normal,expanded)
+        params=dict(car_expanded_radii=(5.,5.))
+        plan=plan_joint_domains(*args,**params,max_branches=9,factor_normal=True,resume_token=object())
         best=plan.best.lifted.result
-        params=dict(car_expanded_radii=kw['car_expanded_radii'],clock=lambda:0.)
-        input=(pp,cov,points,modes,foot,(0.,)*3,best.point,best.travel_seconds,normal,expanded)
+        params.update(clock=lambda:0.)
+        input=(pp,cov,points,modes,foot,(0.,)*2,best.point,best.travel_seconds,normal,expanded)
         reference=estimate_joint(*input,**dict(params,_iter=iter_joint_recoveries))
         fast=estimate_joint(*input,**dict(params,center_plan=plan))
         self.assertEqual(reference['uncertainty_status'],'estimated')

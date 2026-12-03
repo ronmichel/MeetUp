@@ -622,3 +622,16 @@ sample; stop immediately if no new result survives the cache. Only
 complete samples count represented references (prevent double counting
 when the terminal solve times out). All existing nominal reproduction
 and complete range requirements remain unchanged.
+
+## S12d: regional moving GPS sensitivity stress
+
+Use the connected 100k+ road regional fixture with two moving Taxi
+sources on one fast corridor and an exact interior finite-model meeting.
+Run up to six 1.5-second GPS slices, preserving the actual scenario
+checkpoint. Verify nondecreasing complete-sample counts, measured-work
+accounting, and absence of partial numeric ranges. Measure retained
+joint solves and hits independently of geographic expansion/continuous
+refinement, which can legitimately produce a different nominal model.
+A stalled scenario remains an explicit result, not a passed full GPS
+estimate; the stress gate checks safety and records progress rather than
+imposing a machine-dependent throughput requirement.

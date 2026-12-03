@@ -78,6 +78,8 @@ jobs:
         run: python scripts/benchmark_regional_refresh.py --side 225 --spacing 36 --people 3 --fixed --refreshes 2 --min-roads 100000
       - name: Same-host fixed GPS reverse potential comparison
         run: python scripts/benchmark_gps_potential.py --side 101 --spacing 80
+      - name: Regional free-meeting GPS scenario continuation
+        run: python scripts/benchmark_moving_gps.py --side 225 --spacing 36 --slices 6
 
   performance:
     name: Compare synthetic walking-to-car switch

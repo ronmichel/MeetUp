@@ -105,7 +105,49 @@ def _loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
     return min(bounds,default=0.),caps
 
 
-def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_roots,cancel):
+def _time_index(profile,*,walking_speed=None,traffic=False):
+    """Undirected time relaxation on existing indices, no graph copy.
+
+    All participants may use the fastest walking speed and every road,
+    even in the wrong direction. Parallel modes on the same physical
+    segment may switch anywhere; the cheapest full-edge rate represents
+    every such fractional traversal. Missing arc rows relax to zero.
+    """
+    graph=profile.graph
+    incidence=vars(graph).get('incidence')
+    by_edge=vars(profile).get('by_edge')
+    if incidence is None or by_edge is None:return None
+    def neighbors(u):
+        for j in incidence.get(u,()):
+            e=graph.edges[j]
+            if walking_speed is not None:
+                seconds=e.length/walking_speed
+            else:
+                seconds=min((a.base_time_s for a in by_edge.get(j,())),default=0.)
+                if traffic:
+                    # CostOverlay accepts any physical-cap-compliant rate,
+                    # not only the more restrictive modeled TomTom floor.
+                    seconds=min(seconds,e.length/(CAR_CAP_KMH/3.6))
+            yield (e.v if e.u==u else e.u),max(0.,seconds*(1.-1e-9))
+    return neighbors
+
+
+def _weighted_floor(indices,groups,end,budget,cancel):
+    """Pairwise metric times <= 2*T; fixed-target metric times <= T."""
+    if end is not None:
+        ds,used,done=_distances(indices,end,tuple(g.__contains__ for g in groups),budget,cancel)
+        return max(ds),used,done
+    lower=0.;used=0;complete=True
+    for i,group in enumerate(groups[:-1]):
+        allocation=(budget-used+len(groups)-i-2)//(len(groups)-i-1)
+        ds,n,done=_distances(indices,group,tuple(g.__contains__ for g in groups[i+1:]),allocation,cancel)
+        used+=n;complete&=done
+        lower=max(lower,*(max(0.,nextafter(d*.5,-inf)) if isfinite(d) else inf for d in ds))
+    return lower,used,complete
+
+
+def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_roots,cancel,
+                 weighted_budget=0,foot=None,traffic=False):
     """Drop all connector costs and restrictions, not entire route choices.
 
     Include both endpoints of EVERY edge within an outward-expanded GPS
@@ -129,25 +171,31 @@ def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_ro
         return result
     groups=tuple(roots(p,r) for p,r in zip(points,radii))
     if any(not g for g in groups):return 0.,0,'root_domain_unavailable'
+    end=None
     if target is not None:
         end=roots(target,target_radius)
         if not end:return 0.,0,'target_domain_unavailable'
         # The relaxation is undirected. One reverse search from the
-        # complete target endpoint set simultaneously bounds every source,
-        # including a slower source that may be the actual bottleneck.
+        # complete target endpoint set simultaneously bounds every source.
         ds,used,complete=_distances(indices,end,tuple(g.__contains__ for g in groups),budget,cancel)
         lower=max(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,caps))
-        return lower,used,'complete' if complete else 'work_limit'
-    used=0;lower=0.;complete=True
-    for i,group in enumerate(groups[:-1]):
-        targets=tuple(g.__contains__ for g in groups[i+1:])
-        speeds=tuple(caps[i]+v for v in caps[i+1:])
-        # Reserve a fair share for later source pairs. Unused work is
-        # automatically available to them; truncated distances are floors.
-        allocation=(budget-used+len(groups)-i-2)//(len(groups)-i-1)
-        ds,n,done=_distances(indices,group,targets,allocation,cancel)
-        used+=n;complete&=done
-        lower=max(lower,*(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,speeds)))
+    else:
+        used=0;lower=0.;complete=True
+        for i,group in enumerate(groups[:-1]):
+            targets=tuple(g.__contains__ for g in groups[i+1:])
+            speeds=tuple(caps[i]+v for v in caps[i+1:])
+            allocation=(budget-used+len(groups)-i-2)//(len(groups)-i-1)
+            ds,n,done=_distances(indices,group,targets,allocation,cancel)
+            used+=n;complete&=done
+            lower=max(lower,*(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,speeds)))
+    # Keep the heterogeneous distance/cap bound intact. A second,
+    # independently bounded time metric uses exactly the SAME root sets.
+    # No extra radius scans or persistent regional index.
+    if weighted_budget and foot and isfinite(lower):
+        weighted=(_time_index(ps[0],walking_speed=max(foot)),_time_index(ps[1],traffic=traffic))
+        if all(i is not None for i in weighted):
+            value,n,done=_weighted_floor(weighted,groups,end,weighted_budget,cancel)
+            lower=max(lower,value);used+=n;complete&=done
     return lower,used,'complete' if complete else 'work_limit'
 
 
@@ -196,7 +244,7 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
 def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car_expanded,*,
                              target_point=None,clean=False,open_nodes=None,physical_geometry=False,
                              max_arcs=200000,max_settled=8192,max_roots=8192,max_open=8192,
-                             max_edges=100000,cancel=None,traffic=False):
+                             max_edges=100000,max_weighted_settled=4096,cancel=None,traffic=False):
     """Bounds for all stages, continuous transfers and deferred branches.
 
     global_seconds remains remapping-safe physical geometry. loaded_seconds
@@ -207,7 +255,7 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     It does NOT assume that the current strict root persists on expansion.
     These scopes are not interchangeable.
     """
-    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges)):
+    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges,max_weighted_settled)):
         raise ValueError('Invalid continuous bound budget')
     points=tuple(map(tuple,points));modes=tuple(modes);foot=tuple(foot)
     normal=tuple(normal);expanded=tuple(expanded);car_expanded=tuple(car_expanded)
@@ -228,7 +276,8 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     # has its own settled/root limits. The full-edge-scan limit below is
     # for the outside-incidence proof, not for bounded graph traversal.
     graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
-                                   caps,budget=max_settled,max_roots=max_roots,cancel=cancel)
+                                   caps,budget=max_settled,max_roots=max_roots,cancel=cancel,
+                                   weighted_budget=max_weighted_settled,foot=foot,traffic=traffic)
     best=plan.best
     if best is not None:
         upper=best.lifted.result.travel_seconds

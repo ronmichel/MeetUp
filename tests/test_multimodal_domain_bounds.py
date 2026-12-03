@@ -72,6 +72,54 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         self.assertEqual(reason,'work_limit')
         self.assertAlmostEqual(lower,120.)
 
+    def test_weighted_union_uses_slow_corridor_not_distant_max_speed(self):
+        from tile_test.multimodal_domain_bounds import _union_graph
+        from test_local_snap_recovery import xy
+        points=[xy(100*i) for i in range(7)]+[xy(0,500),xy(100,500)]
+        ways=[((i,i+1),{'maxspeed':'18'}) for i in range(1,7)]
+        ways.append(((8,9),{'maxspeed':'144'}))
+        pp=profiles(raw(points,ways))
+        for p in pp.values():_=p.graph.spatial_index,p.graph.incidence,p.by_edge
+        # Root sets deliberately include both endpoints of the first/last
+        # edges. The remaining four 100m edges cost 80 seconds at 18km/h.
+        opts=dict(budget=100,max_roots=100,cancel=None)
+        a,b=points[0],points[6]
+        old,_,_=_union_graph(pp,(a,b),(1.,1.),None,None,(40.,40.),**opts)
+        weighted,n,reason=_union_graph(pp,(a,b),(1.,1.),None,None,(40.,40.),
+                                    weighted_budget=100,foot=(1.,1.),**opts)
+        fixed,_,_=_union_graph(pp,(a,),(1.,),b,1.,(40.,),
+                                    weighted_budget=100,foot=(1.,),**opts)
+        traffic,_,_=_union_graph(pp,(a,),(1.,),b,1.,(40.,),
+                                    weighted_budget=100,foot=(1.,),traffic=True,**opts)
+        self.assertAlmostEqual(old,5.,places=3)
+        self.assertAlmostEqual(weighted,40.,places=3)
+        self.assertAlmostEqual(fixed,80.,places=3)
+        self.assertLess(traffic,fixed)
+        self.assertGreater(n,0)
+        self.assertEqual(reason,'complete')
+        for budget in (1,2,3,4):
+            value,used,_=_union_graph(pp,(a,b),(1.,1.),None,None,(40.,40.),
+                    budget=budget,weighted_budget=budget,foot=(1.,1.),max_roots=100,cancel=None)
+            self.assertLessEqual(value,weighted+1e-7)
+            self.assertLessEqual(used,2*budget)
+
+    def test_weighted_bound_below_real_mixed_mode_interior_witness(self):
+        from test_local_snap_recovery import xy
+        points=[xy(100*i) for i in range(7)]
+        pp=profiles(raw(points,[((i,i+1),{'maxspeed':str(18 if i%2 else 36)})
+                                  for i in range(1,7)]))
+        a,b=xy(20),xy(580)
+        cov=TileCoverage(frozenset(point_tile(x) for x in (a,b)))
+        for modes in (('taxi','taxi'),('walking','taxi'),('car','taxi')):
+            plan=plan_joint_domains(pp,cov,(a,b),modes,(1.,1.5),(5.,5.),(5.,5.),
+                       car_expanded_radii=(5.,5.),physical_geometry=True,max_branches=9)
+            bound=continuous_domain_bounds(pp,plan,(a,b),modes,(1.,1.5),(5.,5.),(5.,5.),(5.,5.),
+                         physical_geometry=True,clean=True,open_nodes=())
+            self.assertIsNotNone(plan.best)
+            self.assertLessEqual(bound.graph_seconds,plan.best.lifted.result.travel_seconds+1e-7)
+            self.assertLessEqual(bound.loaded_seconds,plan.best.lifted.result.travel_seconds+1e-7)
+            self.assertEqual(bound.global_seconds,plan.global_lower_seconds)
+
     def test_inconsistent_graph_bound_cannot_override_real_witness(self):
         p,q,pp,plan=self.fixture()
         with patch('tile_test.multimodal_domain_bounds._union_graph',return_value=(inf,1,'complete')):

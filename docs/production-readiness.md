@@ -635,3 +635,22 @@ refinement, which can legitimately produce a different nominal model.
 A stalled scenario remains an explicit result, not a passed full GPS
 estimate; the stress gate checks safety and records progress rather than
 imposing a machine-dependent throughput requirement.
+
+## S11h1: independent weighted loaded-network floor
+
+Keep the original heterogeneous distance/speed-cap relaxation and add
+an undirected time-metric relaxation with the same complete outward
+root and target endpoint sets. Every participant may use the fastest
+walking speed, any road and unlimited switches; each edge is charged
+its cheapest static direction/mode rate. Parallel physical segments
+can switch continuously without invalidating the minimum linear rate.
+For a free meeting concatenate two relaxed paths: pair distance in
+seconds is at most twice the common ETA. Fixed targets use one reverse
+search and take the maximum distance over source root sets. Take the
+maximum of the old and new floors. Extra settled budget 4096 (total at
+most 12288), existing incidence/by-edge indices only, no extra snap
+queries. With traffic use the physical speed ceiling for road rates,
+not the more restrictive modeled provider floor, because CostOverlay
+accepts any physical-cap-compliant cost. Missing index skips the added
+bound; no-arc edge relaxes to zero. Global geometry and extension scope
+are unchanged; a finite witness inconsistency still fails closed.

@@ -231,3 +231,7 @@ A selected mixed estimate is not a verified upper. Fully observed green
 routes retain their existing interval-model publication. A purely
 ambiguous-only alternative is still subject to the existing conservative
 selection policy; this step specifically fixes the missing-data veto.
+
+S7b keeps legacy alternative-snap provenance separate from zone/GPS
+recovery and uses copy-on-write interval costs. On an all-vector snapshot,
+constructing the mixed estimate does not copy the existing cost mappings.

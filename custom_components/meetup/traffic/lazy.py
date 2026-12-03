@@ -325,8 +325,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                         # Legacy nearest-snap model only. The optimized car
                         # model already compares its legal attachments; this
                         # retry would silently enable pedestrian multi-snaps.
-                        active_kwargs={**solve_kwargs,'alternative':True}
-                        result,bounds=await execute(partial(solve_profiles,**active_kwargs,overlay=overlay,traffic_sources=sources))
+                        result,bounds=await execute(partial(solve_profiles,**{**solve_kwargs,'alternative':True},overlay=overlay,traffic_sources=sources))
                 except SnapError:
                     result=None;bounds={'skip_reason':'traffic_snap_failed'}
             else:
@@ -569,6 +568,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             # proof domain. No further HTTP work or GPS recovery here.
             if uses_bounded_interval(obs,(step for i in sources for step in result['route_paths'][i])):
                 args={**active_kwargs,'fixed_progress':None,'preferred':None,'preference_extra_seconds':0.}
+                if result.get('snap_strategy')=='alternative_local':args['alternative']=True
                 try:
                     candidate,candidate_bounds=await execute(partial(solve_profiles,**args,
                         overlay=mixed_overlay,traffic_sources=sources))
@@ -583,7 +583,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             if mixed_overlay is not None:previous_overlay=mixed_overlay
             # Hysteresis metadata from the raw nominal solve is not an
             # evaluated route on the new mixed estimate model.
-            if 'preferred' in result:result={k:v for k,v in result.items() if k!='preferred'}
+            if 'preferred' in result and (estimate_selected or mixed_overlay is not None):
+                result={k:v for k,v in result.items() if k!='preferred'}
     if incumbent is not None and not estimate_selected:
         result=incumbent
         bounds=optimistic_bounds

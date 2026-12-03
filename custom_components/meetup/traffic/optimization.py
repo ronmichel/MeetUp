@@ -63,11 +63,12 @@ def interval_estimate_costs(profile,obs,costs,pieces):
     directional vector pieces and every known closure. This is not a
     verified upper model: an unknown arc can have arbitrarily larger cost.
     """
-    times=dict(costs);rates=dict(pieces)
+    times,rates=costs,pieces
     for key,o in obs.items():
         if o.state not in ('raster_green','ambiguous') or not isfinite(o.hi):continue
-        base=profile.base_times[key]
         if o.closed:continue  # never override a confirmed closed range
+        if times is costs:times,rates=dict(costs),dict(pieces)
+        base=profile.base_times[key]
         if o.state=='raster_green' and o.raster_fill:
             rows=pieces.get(key,((0.,1.,base),))
             cuts=sorted({0.,1.,*(x for l,r,_ in rows for x in (l,r)),

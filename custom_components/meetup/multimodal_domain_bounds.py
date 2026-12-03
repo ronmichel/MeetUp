@@ -1,0 +1,248 @@
+"""AP13.3a: continuous bounds across the full recovery envelope.
+
+Separate three scopes: unrestricted physical geometry, all routes on
+the loaded graph, and additive map extensions with known source edges.
+A full-way tile query does not prove that no unseen way overhangs a
+covered GPS ball. Never promote the third scope to an unconditional
+global certificate based on tile clearance alone.
+"""
+from dataclasses import dataclass
+from math import inf, isfinite, nextafter
+
+from .bounds import geometric_lower_seconds
+from .cancellation import check_cancelled
+from .driving import CAR_CAP_KMH
+from .multimodal_graph_relaxation import _distances, _index
+from .routing import distance, interpolate, radius_snaps
+from .search import SAFETY_M
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuousBounds:
+    global_seconds: float
+    loaded_seconds: float
+    graph_seconds: float
+    conditional_seconds: float
+    outside_seconds: float
+    road_cap_mps: float
+    settled: int
+    graph_reason: str
+    outside_reason: str
+
+
+def _air(points,caps,free):
+    return max(0.,geometric_lower_seconds(points,caps,{'gps_free_snap_m':free})-.01/min(v for v in caps if v))
+
+
+def _road_cap(car,limit,cancel):
+    """Upper bound on every static arc speed; no index construction.
+
+    The production traffic models only slow the OSM baseline (the
+    verified model allows tiny roundoff). Arbitrary external overlays
+    do not satisfy this contract. Large profiles retain the physical cap.
+    """
+    cap=CAR_CAP_KMH/3.6*(1.+1e-9)
+    if len(car.arcs)>limit:return cap
+    cached=vars(car).get('_joint_static_speed_cap')
+    if cached is not None:return cached
+    speed=0.
+    for i,a in enumerate(car.arcs):
+        if i&1023==0:check_cancelled(cancel)
+        if not isfinite(a.length) or a.length<0 or a.base_time_s<=0 or not isfinite(a.base_time_s):
+            return cap
+        speed=max(speed,a.length/a.base_time_s)
+    # No rounding down, even for an exactly integral speed limit.
+    speed=nextafter(speed*(1.+1e-9),inf)
+    if speed>cap: return speed
+    car.__dict__['_joint_static_speed_cap']=speed
+    return speed
+
+
+def _hypotheses(plan):
+    """Collect strict GPS choices from all examined static attempts.
+
+    Normal strict roots are immutable even if a later attempt enlarges
+    the walking/target domain. An absent record is not an empty result.
+    """
+    rows={}
+    for b in plan.branches:
+        domain=b.reference.domain
+        if domain is None:continue
+        for h in domain.strict_hypotheses:
+            # Car compares its wider configured GPS domain while native
+            # Taxi freezes the normal domain. Their normal-radius results
+            # need not agree even on the same immutable graph.
+            key=h.source_index,b.reference_modes[h.source_index],h.radius
+            previous=rows.get(key)
+            if previous is not None and previous.projections!=h.projections:
+                # The same immutable profile/radius should be deterministic.
+                raise ValueError('Inconsistent strict GPS hypotheses')
+            rows[key]=h
+    return rows
+
+
+def _actual_free(h,radius):
+    if h is None:return radius
+    return min(radius,max((d+SAFETY_M for _,_,d in h.projections),default=0.))
+
+
+def _loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap):
+    caps=tuple(v if m=='walking' else max(v,road_cap) for m,v in zip(modes,foot))
+    full_points=points+(() if target is None else (target,))
+    full_caps=caps+(() if target is None else (0.,))
+    roots=_hypotheses(plan);bounds=[]
+    for row in plan.configurations:
+        free=[]
+        for i,m in enumerate(row):
+            h=roots.get((i,m,normal[i]))
+            if m=='walking':r=0.
+            elif m=='taxi':r=_actual_free(h,normal[i])
+            elif h is not None and h.projections:r=_actual_free(h,normal[i])
+            else:r=_actual_free(roots.get((i,m,car_expanded[i])),car_expanded[i])
+            free.append(r)
+        if target is not None:free.append(0.)
+        bounds.append(_air(full_points,full_caps,tuple(free)))
+    return min(bounds,default=0.),caps
+
+
+def _union_graph(profiles,points,radii,target,target_radius,caps,*,budget,max_roots,cancel):
+    """Drop all connector costs and restrictions, not entire route choices.
+
+    Include both endpoints of EVERY edge within an outward-expanded GPS
+    ball in BOTH profiles, not just the selected or feasible branch's
+    attachments. Thus a change of recovery stage, an unexamined branch,
+    or a new continuous transfer inside the loaded graph cannot invalidate
+    this bound. A fixed target relaxes to all potential parking/walk edges.
+    """
+    if not budget:return 0.,0,'work_limit'
+    ps=tuple(profiles[k] for k in ('walking','car'))
+    indices=tuple(_index(p,False) for p in ps)
+    if any(i is None for i in indices) or any('spatial_index' not in vars(p.graph) for p in ps):
+        return 0.,0,'index_unavailable'
+    def roots(point,radius):
+        result=set()
+        for p in ps:
+            check_cancelled(cancel)
+            for j,_,_ in radius_snaps(p.graph,point,radius+SAFETY_M,physical_connector=False):
+                e=p.graph.edges[j];result.update((e.u,e.v))
+                if len(result)>max_roots:return None
+        return result
+    groups=tuple(roots(p,r) for p,r in zip(points,radii))
+    if any(not g for g in groups):return 0.,0,'root_domain_unavailable'
+    if target is not None:
+        end=roots(target,target_radius)
+        if not end:return 0.,0,'target_domain_unavailable'
+    used=0;lower=0.;complete=True
+    for i,group in enumerate(groups):
+        if target is None:
+            targets=tuple(g.__contains__ for g in groups[i+1:])
+            speeds=tuple(caps[i]+v for v in caps[i+1:])
+        else:
+            targets=(end.__contains__,);speeds=(caps[i],)
+        if not targets:continue
+        ds,n,done=_distances(indices,group,targets,budget-used,cancel)
+        used+=n;complete&=done
+        lower=max(lower,*(max(0.,nextafter(d/v,-inf)) if isfinite(d) else inf for d,v in zip(ds,speeds)))
+    return lower,used,'complete' if complete else 'work_limit'
+
+
+def _via(points,caps,free,target,mid,radius):
+    ds=tuple(max(0.,distance(p,mid)-r-radius-SAFETY_M) for p,r in zip(points,free))
+    if target is not None:
+        rest=max(0.,distance(target,mid)-radius-SAFETY_M)
+        return min((d+rest)/v for d,v in zip(ds,caps))
+    return min(max(d/v,*((d+ds[j])/(v+caps[j]) for j in range(len(ds)) if j!=i))
+               for i,(d,v) in enumerate(zip(ds,caps)))
+
+
+def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_edges,cancel):
+    """Geometric first-new-incidence bound, WITHOUT finite prefix labels.
+
+    Under the full-way additive premise, a new way can attach at an
+    open known node or in a physical segment with two open endpoints.
+    Enclose each entire spherical arc in a midpoint ball. Do not use
+    a boundary-crossing bound alone: full ways may overhang query boxes.
+    This covers known-source-edge paths only; unseen GPS roots remain
+    separately unresolved. On incomplete work return zero, never inf.
+    """
+    if not clean or open_nodes is None:return 0.,'unsealed_map'
+    if len(open_nodes)>max_open:return 0.,'open_node_budget'
+    ps=tuple(profiles[k] for k in ('walking','car'))
+    if sum(len(p.graph.edges) for p in ps)>max_edges:return 0.,'open_edge_budget'
+    opens=set(open_nodes);value=inf
+    for i,(_,p) in enumerate(open_nodes):
+        if i&127==0:check_cancelled(cancel)
+        value=min(value,_via(points,caps,free,target,p,0.))
+        if not value:return 0.,'complete'
+    # Full edge scan is bounded, including edges without traversable arcs.
+    for profile in ps:
+        g=profile.graph
+        for i,e in enumerate(g.edges):
+            if i&1023==0:check_cancelled(cancel)
+            a,b=g.nodes[e.u],g.nodes[e.v]
+            if (e.u,a) not in opens or (e.v,b) not in opens:continue
+            mid=interpolate(a,b,.5)
+            radius=distance(a,b)*.5+SAFETY_M
+            value=min(value,_via(points,caps,free,target,mid,radius))
+            if not value:return 0.,'complete'
+    return value,'complete'
+
+
+def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car_expanded,*,
+                             target_point=None,clean=False,open_nodes=None,physical_geometry=False,
+                             max_arcs=200000,max_settled=8192,max_roots=8192,max_open=8192,
+                             max_edges=100000,cancel=None):
+    """Bounds for all stages, continuous transfers and deferred branches.
+
+    global_seconds remains remapping-safe physical geometry. loaded_seconds
+    applies to the actual loaded OSM profile and all its conditional
+    recovery choices. conditional_seconds also permits new incidence
+    with known source edges, any full-radius GPS root on those edges,
+    unchanged existing lengths/cost floors and a complete open index.
+    It does NOT assume that the current strict root persists on expansion.
+    These scopes are not interchangeable.
+    """
+    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges)):
+        raise ValueError('Invalid continuous bound budget')
+    points=tuple(map(tuple,points));modes=tuple(modes);foot=tuple(foot)
+    normal=tuple(normal);expanded=tuple(expanded);car_expanded=tuple(car_expanded)
+    target=None if target_point is None else tuple(target_point)
+    n=len(points);size=n+int(target is not None)
+    if not 1<=n<=4 or (target is None and n<2) or len(modes)!=n or len(foot)!=n or len(normal)!=size or len(expanded)!=size or len(car_expanded)!=n:
+        raise ValueError('Invalid continuous bound dimension')
+    if not physical_geometry:
+        return ContinuousBounds(0.,0.,0.,0.,0.,CAR_CAP_KMH/3.6,0,'nonmetric_model','nonmetric_model')
+    check_cancelled(cancel)
+    global_floor=plan.global_lower_seconds
+    physical_caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6*(1.+1e-9)) for m,v in zip(modes,foot))
+    road_cap=_road_cap(profiles['car'],max_arcs,cancel)
+    actual_air,caps=_loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
+    radii=tuple(max(expanded[i],car_expanded[i]) for i in range(n))
+    free=tuple(r if m in ('car','taxi') else 0. for m,r in zip(modes,radii))
+    if sum(len(profiles[k].graph.edges) for k in ('walking','car'))>max_edges:
+        graph,settled,reason=0.,0,'edge_budget'
+    else:
+        graph,settled,reason=_union_graph(profiles,points,radii,target,expanded[-1] if target is not None else None,
+                                       caps,budget=max_settled,max_roots=max_roots,cancel=cancel)
+    best=plan.best
+    if best is not None:
+        upper=best.lifted.result.travel_seconds
+        # A diagnostic must fail closed if a relaxed graph or a speed
+        # premise disagrees with a known real witness. Never publish an
+        # infinite local bound against a finite route.
+        if graph>upper+1e-6:
+            graph=0.;reason='inconsistent_with_witness'
+        if actual_air>upper+1e-6:
+            actual_air=global_floor;caps=physical_caps
+            graph=0.;reason='inconsistent_speed_or_gps_model'
+    full_points=points+(() if target is None else (target,))
+    full_caps=caps+(() if target is None else (0.,))
+    full_free=free+(() if target is None else (0.,))
+    # Future strict roots may differ even on known edges. Do not reuse
+    # actual_air for the additive-extension scope.
+    full_loaded=max(graph,_air(full_points,full_caps,full_free))
+    outside,outside_reason=_outside(profiles,points,physical_caps,free,target,open_nodes,
+                                  clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel)
+    return ContinuousBounds(global_floor,max(global_floor,actual_air,graph),graph,
+                            max(global_floor,min(full_loaded,outside)),outside,road_cap,
+                            settled,reason,outside_reason)

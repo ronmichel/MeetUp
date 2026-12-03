@@ -5,7 +5,7 @@ The global lower model remains static so that rematching after a map
 expansion cannot invalidate a previously optimistic traffic assumption.
 """
 from dataclasses import dataclass,field
-from collections import defaultdict,Counter
+from collections import defaultdict,Counter,OrderedDict
 import time
 from ..logutil import DetailLogger
 from .lazy import prefetch_witness
@@ -178,18 +178,146 @@ def path_metadata(result,problem,profiles,traffic,matcher):
     return data
 
 
+@dataclass(frozen=True,slots=True)
+class TrafficCosts:
+    observations: object
+    pieces: object
+    counts: object
+    features: int
+    nominal: CostOverlay
+    lower: CostOverlay
+    upper: CostOverlay
+    allowed: frozenset
+    stops: object
+
+
+def build_traffic_costs(profile,matcher,vector,raster,*,memo=None,green=False,cancel=None):
+    """Graph-wide read-only costs, independent of GPS and branch topology."""
+    check_cancelled(cancel)
+    obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
+    costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
+    nominal=CostOverlay(profile,costs,nominal_pieces)
+    upper,allowed,stops=upper_model(profile,obs,pieces)
+    lower=lower_model(profile,obs,pieces)
+    check_cancelled(cancel)
+    return TrafficCosts(obs,pieces,counts,features,nominal,lower,upper,allowed,stops)
+
+
+class SharedTrafficCosts:
+    """One graph-wide model per joint comparison's current pinned evidence.
+
+    Calls are serialized by refine_joint_domains. Keep only the latest
+    entry and matching memo; no routes, topology or GPS-dependent state.
+    Compare tile objects by identity, not Tile equality (which deliberately
+    excludes the token). A snapshot change rebuilds the cost model, while
+    previous rows keep their old, unmodified model until the final pass.
+    The cache is never carried across refreshes or stored on a graph.
+    """
+    def __init__(self):
+        self.profile=None
+        self.matcher=None
+        self.green=None
+        self.vector={}
+        self.raster={}
+        self.memo={}
+        self.model=None
+
+    @staticmethod
+    def _same(old,new):
+        return len(old)==len(new) and all(old.get(k) is v for k,v in new.items())
+
+    def read(self,profile,matcher,vector,raster,*,green=False,cancel=None):
+        check_cancelled(cancel)
+        same=self.profile is profile and self.matcher is matcher and self.green==green
+        if same and self.model is not None and self._same(self.vector,vector) and self._same(self.raster,raster):
+            return self.model
+        if not same:self.memo.clear()
+        model=build_traffic_costs(profile,matcher,vector,raster,memo=self.memo,green=green,cancel=cancel)
+        self.profile=profile;self.matcher=matcher;self.green=green
+        self.vector=dict(vector);self.raster=dict(raster);self.model=model
+        return model
+
+
+class SharedTrafficSolves:
+    """Bounded exact topology/result reuse within a single comparison.
+
+    Only identical profile identities and transfer cuts share topology.
+    Results additionally require the complete ordered source/target domain,
+    geometric policy, open index, model generation and cost role. No
+    scheduling state, branch identity or proof metadata is cached.
+    """
+    def __init__(self):
+        self.profiles=None
+        self.model=None
+        self.topologies=OrderedDict()
+        self.results=OrderedDict()
+        self.hits=0
+        self.solves=0
+        self.topology_hits=0
+
+    def topology(self,profiles,candidates,model,*,cancel=None):
+        check_cancelled(cancel)
+        if self.profiles is not profiles:
+            self.topologies.clear();self.results.clear()
+            self.profiles=profiles
+        if self.model is not model:
+            self.results.clear()
+            self.model=model
+        key=tuple(sorted(candidates.items()))
+        if key in self.topologies:
+            self.topology_hits+=1
+            self.topologies.move_to_end(key)
+            return self.topologies[key]
+        topology=SplitTopology(profiles,candidates,cancel=cancel)
+        self.topologies[key]=topology
+        if len(self.topologies)>3:
+            _,old=self.topologies.popitem(last=False)
+            for k in tuple(self.results):
+                if k[0] is old:del self.results[k]
+        return topology
+
+    def solve(self,topology,problem,role,*,open_nodes=(),cancel=None):
+        check_cancelled(cancel)
+        model=self.model
+        if model is None:raise ValueError('Missing shared traffic model')
+        if role=='static':overlay=arcs=ranges=None
+        elif role=='upper':overlay,arcs,ranges=model.upper,model.allowed,model.stops
+        elif role=='lower':overlay,arcs,ranges=model.lower,None,None
+        elif role=='nominal':overlay,arcs,ranges=model.nominal,None,None
+        else:raise ValueError('Invalid traffic solve role')
+        open_nodes=tuple(open_nodes)
+        # Compare the ordered open index exactly, but do not hash a large
+        # regional index on every lookup. Scope changes invalidate results.
+        if getattr(self,'open_nodes',None)!=open_nodes:
+            self.results.clear();self.open_nodes=open_nodes
+        key=(topology,problem.sources,problem.target_point,problem.target_attachments,
+             problem.geometric,role)
+        if key in self.results:
+            self.hits+=1;self.results.move_to_end(key)
+            return self.results[key]
+        result=topology.solve(problem.sources,target_point=problem.target_point,
+            target_attachments=problem.target_attachments,geometric=problem.geometric,
+            open_nodes=open_nodes,overlay=overlay,allowed_arcs=arcs,stop_ranges=ranges,cancel=cancel)
+        self.solves+=1
+        check_cancelled(cancel)
+        if len(result.boundary)<=4096:
+            self.results[key]=result
+            if len(self.results)>8:self.results.popitem(last=False)
+        return result
+
+
 def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green=False,
-             static_base=None,open_nodes=(),tolerance=10.,cancel=None):
+             static_base=None,open_nodes=(),tolerance=10.,cancel=None,shared_costs=None,shared_solves=None):
     """One frozen observation model; reuse topology/static results safely."""
     check_cancelled(cancel)
     if state is None:state={}
     started=time.monotonic()
-    obs,pieces,counts,features=matcher.observations(vector,raster,memo=memo,green_only=green,cancel=cancel)
-    state.update(obs=obs,pieces=pieces,counts=counts,features=features)
-    costs,nominal_pieces=matcher.cost_overlay(obs,pieces)
-    nominal_overlay=CostOverlay(profiles['car'],costs,nominal_pieces)
-    upper,allowed,stops=upper_model(profiles['car'],obs,pieces)
-    lower=lower_model(profiles['car'],obs,pieces)
+    model=(build_traffic_costs(profiles['car'],matcher,vector,raster,memo=memo,green=green,cancel=cancel)
+           if shared_costs is None else shared_costs.read(profiles['car'],matcher,vector,raster,green=green,cancel=cancel))
+    obs=model.observations
+    state.update(obs=obs,pieces=model.pieces,counts=model.counts,features=model.features)
+    nominal_overlay,lower,upper,allowed,stops=model.nominal,model.lower,model.upper,model.allowed,model.stops
+    costs=nominal_overlay.times
     matched_s=time.monotonic()-started
     base_problem=problem
     problem=problem.with_traffic_targets((nominal_overlay,lower,upper),stops,cancel=cancel)
@@ -204,16 +332,25 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
         state['base_cuts']=candidate_transfers(profiles,base_problem.sources,target_attachments=base_problem.target_attachments,cancel=cancel)
     topology_s=0.;static_s=0.;lower_s=0.;nominal_s=0.;upper_s=0.
     if state.get('cuts')!=candidates or 'topology' not in state:
-        tick=time.monotonic();state['topology']=SplitTopology(profiles,candidates,cancel=cancel)
-        topology_s=time.monotonic()-tick
         state['cuts']=candidates;state.pop('static',None);state.pop('models',None)
+        state.pop('topology',None)
+    tick=time.monotonic()
+    if shared_solves is not None:
+        state['topology']=shared_solves.topology(profiles,candidates,model,cancel=cancel)
+    elif 'topology' not in state:
+        state['topology']=SplitTopology(profiles,candidates,cancel=cancel)
+    topology_s=time.monotonic()-tick
     topology=state['topology']
     kwargs=dict(target_point=problem.target_point,target_attachments=problem.target_attachments,
                 geometric=getattr(problem,'geometric',False),open_nodes=open_nodes,cancel=cancel)
+    def solve(role,overlay=None,arcs=None,ranges=None):
+        if shared_solves is not None:
+            return shared_solves.solve(topology,problem,role,open_nodes=open_nodes,cancel=cancel)
+        return topology.solve(problem.sources,overlay=overlay,allowed_arcs=arcs,stop_ranges=ranges,**kwargs)
     static=state.get('static')
     if static is None:
         tick=time.monotonic()
-        static=static_base if static_base is not None and problem is base_problem and candidates==state['base_cuts'] else topology.solve(problem.sources,**kwargs)
+        static=static_base if static_base is not None and problem is base_problem and candidates==state['base_cuts'] else solve('static')
         state['static']=static;static_s=time.monotonic()-tick
     if static.routes and all(not source.traffic or (source.mode!='car' and
             route.car_stop is None and not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
@@ -229,7 +366,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
         old=models.get(name)
         key=(model.times,model.pieces,arcs,ranges)
         if old is not None and old[0]==key:return old[1]
-        r=topology.solve(problem.sources,overlay=model,allowed_arcs=arcs,stop_ranges=ranges,**kwargs)
+        r=solve(name,model,arcs,ranges)
         models[name]=(key,r)
         return r
     tick=time.monotonic();verified=solved('upper',upper,arcs=allowed,ranges=stops);upper_s=time.monotonic()-tick
@@ -257,7 +394,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
 
 async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_only=False,
                  allow_network=lambda:True,cancel=None,static_base=None,open_nodes=(),
-                 before_fetch=None,previous_witness=()):
+                 before_fetch=None,previous_witness=(),shared_costs=None,shared_solves=None):
     """Bounded path-directed loading. One iteration may fetch a whole corridor."""
     run.pin(client,settings)
     if run.remaining is None:run.remaining=15. if run.deadline==inf else max(0.,run.deadline-client.clock())
@@ -265,6 +402,7 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
     if strategy not in ('hybrid','raster_first','vector','raster'):raise ValueError('Invalid traffic strategy')
     green=strategy in ('hybrid','raster_first')
     memo={};state={};reason='optimality_unproven';terminal_reason=None
+    if shared_costs is None:shared_costs=SharedTrafficCosts()
     tolerance=settings.get('optimization_tolerance',10.)
     graph=profiles['car'].graph
     box=await execute(lambda:graph.bbox)
@@ -288,7 +426,8 @@ async def refine(client,settings,run,matcher,execute,problem,profiles,*,cache_on
         raster={t:v for (k,t),v in run.snapshot.items() if k=='raster' and strategy!='vector' and relevant(t)}
         static,optimistic,nominal,upper,overlay,upper_overlay,allowed,stops=await execute(partial(
             evaluate,problem,profiles,matcher,vector,raster,memo=memo,state=state,green=green,
-            static_base=static_base,open_nodes=open_nodes,tolerance=tolerance,cancel=cancel))
+            static_base=static_base,open_nodes=open_nodes,tolerance=tolerance,cancel=cancel,
+            shared_costs=shared_costs,shared_solves=shared_solves))
         if upper.routes and optimistic.routes and upper.travel_seconds-optimistic.travel_seconds<=tolerance+1e-8:
             reason='local_within_tolerance';break
         if terminal_reason is not None:reason=terminal_reason;break

@@ -686,7 +686,9 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as td:
             c,_=CoordinatorTests().make(td,limit=1000)
             init_modes(c,2);c.trackers=['person.driver','zone.target']
-            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6)
+            # Isolate the paid walk example: the separate wider-Car
+            # regression explicitly enables free GPS recovery.
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6,car_gps_recovery_m=0)
             c.gps_accuracy=[5.,0.]
             c.set_travel_mode(0,'taxi')
             self.assertFalse(c.car_only_graph())
@@ -762,11 +764,210 @@ class LayeredCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
             await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
             result,checked=await c.run_solver([p,q])
-            self.assertTrue(checked)
-            self.assertTrue(result['within_tolerance'])
+            self.assertFalse(checked)
+            self.assertFalse(result['within_tolerance'])
+            self.assertTrue(result['multimodal_finite_within_tolerance'])
+            self.assertEqual(result['multimodal_proof_scope'],'joint_recovery_continuous_geometric')
+            self.assertLess(result['lower_bound_seconds'],result['travel_seconds'])
             self.assertAlmostEqual(result['travel_seconds'],30.,delta=.1)
             self.assertEqual(result['car_start_snap_correction_seconds'][1],0.)
+            # AP13.3a's local continuous floor is tight on this road.
+            # AP13.3b must skip additional solves without converting the
+            # local certificate into a global geographic proof.
+            self.assertTrue(result['multimodal_loaded_continuous_within_tolerance'])
+            self.assertEqual(result['multimodal_refinement_reason'],'loaded_within_tolerance')
+            self.assertEqual(result['multimodal_refinement_solves'],0)
+            self.assertFalse(result['multimodal_refinement_improved'])
 
+
+    async def test_exploratory_cached_tiles_are_bounded_per_map_refresh(self):
+        import tempfile
+        import time
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        from tile_test.search import cell_sides
+        p,q=xy(-10),xy(10)
+        data=raw([p,q],[((1,2),{'maxspeed':'36'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,data,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=.1)
+            c.gps_accuracy=[5.,5.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            c.tile_disk.write(KEY,record(KEY,data['elements'],when=time.time()))
+            neighbors={s.neighbor for s in cell_sides(KEY) if s.neighbor is not None}
+            for k in neighbors:
+                c.tile_disk.write(k,record(k,[],when=time.time()))
+            result,checked,_=await c.search_tiles([p,q])
+            self.assertIsNotNone(result)
+            self.assertFalse(checked);self.assertFalse(result['within_tolerance'])
+            self.assertEqual(len(c.coverage().keys),2)
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
+            self.assertTrue(c.tile_progress['joint_frontier_exploration_deferred'])
+            self.assertTrue(c.tile_progress['search_pending'])
+            self.assertFalse(c.tile_progress['search_exhausted'])
+            self.assertEqual(c.calls,[])
+            old=set(c.coverage().keys)
+            result2,_,_=await c.search_tiles([p,q])
+            self.assertIsNotNone(result2)
+            self.assertAlmostEqual(result2['travel_seconds'],result['travel_seconds'])
+            self.assertEqual(len(set(c.coverage().keys)-old),1)
+            self.assertEqual(c.tile_progress['joint_frontier_exploratory_tiles_added'],1)
+            self.assertTrue(c.tile_progress['search_pending'])
+
+    async def test_static_joint_uncertainty_is_wired_to_verified_graph(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q=xy(-100),xy(100)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+            c.gps_accuracy=[0.,0.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
+            result,_=await c.run_solver([p,q])
+            self.assertIsNotNone(c._layered_uncertainty_context)
+            estimate=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(estimate['uncertainty_method'],'gps_joint_static_scenarios')
+            self.assertEqual(estimate['uncertainty_status'],'estimated')
+            self.assertEqual(estimate['time_uncertainty_seconds'],0)
+            self.assertEqual(estimate['uncertainty_reference_configurations'],3)
+            self.assertEqual(estimate['uncertainty_unique_scenarios'],1)
+            self.assertIs(await c.uncertainty([p,q],result,accuracy=[0.,0.]),estimate)
+            # Superseded route cannot inherit a cached sensitivity.
+            bad=dict(result,travel_seconds=result['travel_seconds']+1.)
+            self.assertEqual((await c.uncertainty([p,q],bad,accuracy=[0.,0.]))['uncertainty_status'],
+                             'incomplete_scenarios')
+
+    async def test_joint_traffic_uncertainty_uses_pinned_run_without_fetch(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        from test_traffic import FakeClient,Run
+        p,q=xy(-100),xy(100)
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.taxi','person.car']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                              max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.,
+                              traffic_strategy='vector')
+            c.gps_accuracy=[0.,0.]
+            c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+            c.set_traffic(0,True)
+            c.traffic_client=FakeClient({})
+            c._traffic_run=Run.start()
+            await c.activate({KEY:record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])})
+            result,_=await c.run_solver([p,q])
+            self.assertTrue(result['multimodal_route_verified'])
+            self.assertIsNotNone(c._layered_uncertainty_context)
+            calls=list(c.traffic_client.calls)
+            snapshot=dict(c._traffic_run.snapshot)
+            estimate=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(estimate['uncertainty_method'],'gps_joint_verified_traffic_scenarios')
+            self.assertEqual(estimate['uncertainty_status'],'estimated')
+            self.assertEqual(estimate['time_uncertainty_seconds'],0)
+            self.assertEqual(estimate['uncertainty_unique_scenarios'],1)
+            self.assertEqual(c.traffic_client.calls,calls)
+            self.assertEqual(c._traffic_run.snapshot,snapshot)
+            self.assertIs(await c.uncertainty([p,q],result,accuracy=[0.,0.]),estimate)
+            # Even identical cache entries in a new Run do not authorize
+            # reuse of a previous refresh's verified sensitivity.
+            c._traffic_run=Run.start()
+            c._traffic_run.snapshot.update(snapshot)
+            stale=await c.uncertainty([p,q],result,accuracy=[0.,0.])
+            self.assertEqual(stale['uncertainty_status'],'incomplete_scenarios')
+            self.assertIsNone(stale['time_uncertainty_seconds'])
+
+    async def test_layered_routing_is_independent_of_tile_provider_and_index(self):
+        import tempfile
+        from types import SimpleNamespace
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q=xy(-300),xy(300)
+        results=[]
+        for source in ('overpass','pbf'):
+            with tempfile.TemporaryDirectory() as td:
+                c,_=CoordinatorTests().make(td,limit=1000)
+                init_modes(c,2);c.trackers=['person.taxi','person.car']
+                c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],
+                                  max_snap=5,car_gps_recovery_m=0,optimization_tolerance=10.)
+                c.gps_accuracy=[5.,5.]
+                c.set_travel_mode(0,'taxi');c.set_travel_mode(1,'car')
+                r=record(KEY,raw([p,q],[((1,2),{'maxspeed':'36'})])['elements'])
+                if source=='pbf':
+                    r=dict(r,source='pbf',pbf_version='fixture')
+                    def forbidden(*args,**kw):
+                        raise AssertionError('routing must not access a PBF proof index')
+                    c.pbf_provider=SimpleNamespace(status='ready',geometry_limit=forbidden,
+                        public_network_limit=forbidden,public_main_members=forbidden)
+                    c._pbf_version='fixture';c._pbf_ready=True;c._pbf_source_available=True
+                await c.activate({KEY:r})
+                result,checked=await c.run_solver([p,q])
+                self.assertIsNotNone(result)
+                self.assertFalse(any(k.startswith('multimodal_pbf_source') for k in result))
+                results.append((checked,{k:result.get(k) for k in (
+                    'travel_seconds','latitude','longitude','individual_seconds','snap_m',
+                    'snap_domain_m','multimodal_reference_modes','lower_bound_seconds',
+                    'upper_bound_seconds','optimality_gap_seconds','within_tolerance',
+                    'multimodal_loaded_continuous_lower_seconds','multimodal_loaded_continuous_within_tolerance')}))
+        self.assertEqual(*results)
+
+    async def test_coordinator_joint_recovery_selects_wider_car_reference(self):
+        import tempfile
+        from test_tiles import CoordinatorTests,record
+        from test_mode_switches import init_modes
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY,xy
+        p,q,r,z=xy(-500),xy(-300),xy(300),xy(500)
+        data=raw([p,q,r,z],[((1,2),{'highway':'footway'}),((2,3),{'maxspeed':'36'}),((3,4),{'highway':'footway'})])
+        with tempfile.TemporaryDirectory() as td:
+            c,_=CoordinatorTests().make(td,limit=1000)
+            init_modes(c,2);c.trackers=['person.driver','zone.target']
+            c.settings.update(tracker_1=c.trackers[0],tracker_2=c.trackers[1],speed_1=3.6,
+                              max_snap=5,car_gps_recovery_m=500)
+            c.gps_accuracy=[5.,0.]
+            c.set_travel_mode(0,'taxi')
+            await c.activate({KEY:record(KEY,data['elements'])})
+            result,checked=await c.run_mixed_solver([p,r])
+            self.assertIsNotNone(result)
+            self.assertEqual(result['multimodal_reference_modes'],['car','stationary'])
+            self.assertAlmostEqual(result['travel_seconds'],60.,delta=.1)
+            self.assertAlmostEqual(result['snap_m'][0],200.,delta=.1)
+            self.assertEqual(result['car_start_walk_seconds'][0],0.)
+            self.assertEqual(result['snap_recovery_stage'],5)
+            self.assertTrue(result['snap_recovery_uncertain'])
+            self.assertEqual(result['gps_free_snap_m'][0],505.)
+            self.assertFalse(checked)
+            self.assertLessEqual(result['lower_bound_seconds'],result['travel_seconds'])
+
+    async def test_traffic_independent_witness_retains_pure_walk_reference(self):
+        from tile_test.multimodal_runtime import traffic_independent_witness
+        from tile_test.multimodal_joint_recovery import iter_joint_recoveries
+        from tile_test.search import TileCoverage,point_tile
+        from test_car_profile import raw,profiles,east
+        p=(48.,11.);q=east(p,300)
+        pp=profiles(raw([p,q],[((1,2),{'maxspeed':'36'})]))
+        coverage=TileCoverage(frozenset(point_tile(x) for x in (p,q)))
+        rows=tuple(iter_joint_recoveries(pp,coverage,(p,),('taxi',),(1.,),
+                    (5.,5.),(5.,5.),car_expanded_radii=(5.,),target_point=q,traffic_sources=(0,)))
+        walking=next(b for b in rows if b.reference_modes==('walking',))
+        self.assertTrue(walking.feasible)
+        self.assertLess(walking.lifted.result.travel_seconds,walking.reference.result.travel_seconds)
+        self.assertIs(traffic_independent_witness(walking),walking.reference.result)
+        car=next(b for b in rows if b.reference_modes==('car',))
+        self.assertIsNone(traffic_independent_witness(car))
 
     async def test_walk_only_traffic_result_retains_evidence_ttl_after_congestion(self):
         from types import SimpleNamespace
@@ -1255,7 +1456,19 @@ class TrafficZoneTargetDomainTests(unittest.TestCase):
             def observations(self,*args,**kwargs):return obs,pieces,{},0
             def cost_overlay(self,*args):return {(0,True):math.inf},pieces
         state={}
-        static,lower,nominal,upper,*_=evaluate(p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        static,lower,nominal,upper,overlay,upper_overlay,allowed,stops=evaluate(
+            p,pp,Matcher(),{}, {},state=state,tolerance=0.)
+        from tile_test.traffic.scenario import freeze_scenario_traffic
+        from tile_test.traffic.multimodal import TrafficResult
+        from tile_test.traffic.lazy import Run
+        from tile_test.multimodal_global import BranchTraffic
+        traffic=TrafficResult(static,lower,nominal,upper,overlay,upper_overlay,allowed,stops,'test',(),
+                              observations=obs,pieces=pieces)
+        frozen=freeze_scenario_traffic(c,(BranchTraffic(None,traffic,(),(),1),),Run.start())
+        self.assertIsNotNone(frozen)
+        scenario=frozen.solve(pp,p)
+        self.assertAlmostEqual(scenario.travel_seconds,upper.travel_seconds,places=7)
+        self.assertEqual(scenario.routes,upper.routes)
         extended=state['problem']
         self.assertIn(Attachment(0,.6,400.,Layer.DRIVE,True),extended.sources[0].car_targets)
         self.assertEqual(len(p.sources[0].car_targets),1)

@@ -38,7 +38,7 @@ from .graph_bounds import OpenNodeIndex, evaluate as evaluate_graph_bounds
 from .prepared import PreparedDisk
 from weakref import ref as weakref_ref
 from .tiles import TileDisk, tile_bbox, merge_records, validate_raw, stamp, MergeBuilder, shared_tile_disk, record_fingerprint
-from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed
+from .search import TileCoverage, point_tile, prioritized, relevant_candidates, rank_graph_frontier, SAFETY_M, cell_sides, partial_snap_needed, result_snap_needed, joint_frontier_plan, JOINT_EXPLORATORY
 from .proximity import group_positions, local_result, anchor_groups, ACCURACY_LIMIT_M, Groups
 from .driving import CAR_CAP_KMH, CONNECTOR_KMH, driving_profile, walking_profile, solve_profiles
 from .tile_grid import OSM_ZOOM, MAX_TILE_AREA_KM2, CACHE_SCHEMA, segment_xyz_tiles
@@ -46,6 +46,7 @@ from .traffic.client import shared_client
 from .traffic.lazy import Run, route as traffic_route
 from .traffic.matching import Matcher
 from .bounds import geometric_lower_seconds, gps_free_seconds
+from .multimodal_proof import preserve_proof_publication
 from types import SimpleNamespace
 
 _LOGGER = logging.getLogger(__name__)
@@ -388,6 +389,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
 
     def _clear_car_graph_memos(self):
         self._layered_static_memo=None
+        self._layered_traffic_rotation=None
+        self._layered_traffic_sample=None
+        self._layered_traffic_round=None
         self._layered_uncertainty_context=None
         self._zone_walk_graph_memo=None
         self._static_recovery_memo=None
@@ -1495,6 +1499,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         # yields before each network batch if the map can still improve.
         self._traffic_map_first=True
         self._search_tile_memo=OrderedDict()
+        self._layered_refinement_budget=dict(max_solves=2,max_samples=8,max_segments=512)
+        self._layered_resume_budget=1
+        self._layered_traffic_window_budget=1
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
                                local_search_cache_hits=0,local_search_pbf_tiles_generated=0,local_tile_reads=0)
@@ -1505,6 +1512,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._map_priority_result=None
             self._search_perf=None
             self._search_tile_memo=None
+            self._layered_refinement_budget=None
+            self._layered_resume_budget=0
+            self._layered_traffic_window_budget=0
 
     def require_current_mode(self):
         generation=getattr(self,'_mode_generation_snapshot',None)
@@ -1706,8 +1716,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
             data['traffic_joint_model_within_tolerance']=False
             data['traffic_verified']=False
             data['traffic_map_model_within_tolerance']=False
-            data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,speeds,result))
-            data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+            if result.get('multimodal_joint_domain'):
+                preserve_proof_publication(data,result)
+            else:
+                data['lower_bound_seconds']=min(data['travel_seconds'],geometric_lower_seconds(points,speeds,result))
+                data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
             data['bound_scope']='geometric_traffic_snapshot_estimate'
             data['reason']='Traffic snapshot route; search continuing'
             data['uncertainty_status']='car_profile_not_supported'
@@ -1730,8 +1743,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
         """Best-first expansion; at most one successful HTTP tile per refresh.
 
         Mandatory start cells are loaded first. After each feasible solution,
-        only open sides capable of improving it (or changing GPS snapping)
-        are eligible. Cache hits in that set precede a network request.
+        legacy routing filters noncompetitive sides. Joint Taxi routing
+        ranks all cells, because unseen full ways and changed GPS roots
+        invalidate hard exclusion by a conditional frontier bound.
+        Cache hits cannot leapfrog an urgent joint-domain tier.
         No-route results expand by the same geometric priorities. A failed
         download never deletes an active graph or any permanent tile.
         """
@@ -1794,6 +1809,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
         snap_failure_reason = None
         exhausted = False
         used_graph_priority=False
+        joint_exploration=0
+        joint_low_priority=0
+        joint_exploration_deferred=False
         pending = set(seeds) - records.keys()
         corridor_pending=local_ready and len(seeds)>1 and not (self.last_result or {}).get('individual_seconds')
         for step in range(MAX_SEARCH_STEPS+1):
@@ -1937,11 +1955,17 @@ class MeetingCoordinator(DataUpdateCoordinator):
             priority_result=getattr(self,'_map_priority_result',None) or result
             ordered = [] if sealed or graph_sealed else prioritized(candidates, priority_result, self.settings['max_snap'], None if network_pending else failed_index,
                                   fixed_progress=self._fixed_progress)
-            # If there is an upper bound, never fetch a cell that cannot
-            # improve it by the requested tolerance, except to certify snaps.
-            if result:
+            # Joint route-side bounds are only priorities. Do not lose an
+            # unknown overhanging way or a different GPS component.
+            joint_frontier=None
+            joint_low_priority=0
+            if result and result.get('multimodal_joint_domain'):
+                joint_frontier=joint_frontier_plan(ordered,priority_result,self.routing_speeds(points),self.tolerance_seconds())
+                ordered=list(joint_frontier.ordered)
+                joint_low_priority=sum(joint_frontier.tier(c)==JOINT_EXPLORATORY for c in ordered if c.key is not None)
+            elif result:
                 ordered = relevant_candidates(ordered, priority_result, self.routing_speeds(points), self.tolerance_seconds())
-            if failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
+            if joint_frontier is None and failed_index is None and any(isfinite(v) for row in getattr(self,'_frontier_scores',{}).values() for v in row):
                 ranked=rank_graph_frontier(ordered,self._frontier_scores,priority_result,self.routing_speeds(points),self.tolerance_seconds(),self._fixed_progress)
                 used_graph_priority=used_graph_priority or bool(ranked)
                 if ranked and _DETAIL_LOGGER.isEnabledFor(logging.DEBUG):
@@ -1987,12 +2011,21 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     ('No common reachable path: no reachable open graph attachment; snap radii covered' if graph_sealed else
                     (reason if failed_index is not None and not ordered else 'Search area limit or unsupported geographic boundary reached')))
                 break
-            # With no feasible route, obey the best-first order strictly
-            # (equal priorities can use cache first). With an upper bound,
-            # all eligible cached cells can help and cost no API request.
+            # With no route, obey the best-first order strictly. Legacy
+            # feasible routing may batch all eligible cached cells;
+            # joint routing only batches its highest eligible tier.
             first = eligible[0]
             next_missing = first.key
-            if result:
+            exploratory=joint_frontier is not None and joint_frontier.tier(first)==JOINT_EXPLORATORY
+            # Limit speculative expansion, not the domain. The next
+            # refresh can reconsider every deferred cell on its new graph.
+            if exploratory and joint_exploration>=1:
+                joint_exploration_deferred=True
+                reason='Low-priority joint map exploration deferred; continuing next refresh'
+                break
+            if joint_frontier is not None:
+                pool=joint_frontier.batch(eligible)
+            elif result:
                 pool = eligible
             elif failed_index is None:
                 # In a partial fixed-target solve, snap priority still wins
@@ -2004,7 +2037,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             else:
                 pool = [first]
             # Do not let a cache hit override a higher-priority snap repair.
-            if result and not (self.boundary_details or {}).get('snap_covered'):
+            if joint_frontier is None and result and not (self.boundary_details or {}).get('snap_covered'):
                 pool = [c for c in eligible if result_snap_needed(c,priority_result)] or [first]
             if step == MAX_SEARCH_STEPS:
                 reason = "Local search step limit reached; continuing next refresh"
@@ -2012,7 +2045,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             if result and not progress_published and not result.get('within_tolerance'):
                 progress_published=self.publish_local_progress(result,points,records,limit,online_limit)
             if local_ready:
-                batch_keys=[c.key for c in eligible]
+                batch_keys=[c.key for c in (pool if joint_frontier is not None else eligible)]
                 if result is None and failed_index is None and not any(partial_snap_needed(c,self._fixed_progress) for c in eligible):
                     batch_keys=self.local_corridor(points)+batch_keys
                 if failed_index is not None:
@@ -2021,6 +2054,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     batch_count=LOCAL_BATCH_MAX
                 else:
                     gap=(priority_result or result).get('optimality_gap_seconds',inf)
+                    if gap is None:gap=inf
                     # The traffic scheduler may request map work using a
                     # lower witness different from the published ETA. Batch
                     # according to that witness, not the nominal map gap.
@@ -2039,6 +2073,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         batch_count=min(16,max(batch_count,promising))
                     if 0<promising<batch_count:
                         batch_count=promising
+                if exploratory:batch_count=1
                 self.log('MAP expansion trigger=%s candidates=%d batch=%d upper_s=%s lower_s=%s gap_s=%s tolerance_s=%s',
                          'gps_network_pending' if self._fixed_progress.get('gps_snap_network_pending') else 'snap_repair' if failed_index is not None else 'traffic_boundary' if getattr(self,'_map_priority_result',None) is not None else 'no_route' if result is None else 'map_boundary',
                          len(batch_keys),batch_count,(priority_result or {}).get('upper_bound_seconds'),
@@ -2047,6 +2082,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 if added:
                     map_downloaded=True;next_missing=None
                     local_batches+=1;local_tiles_added+=added
+                    if exploratory:joint_exploration+=added
                     continue
                 if self._fixed_progress.get('wide_snap_deferred'):
                     continue  # PBF/cache could not extend; evaluate wide domain
@@ -2060,6 +2096,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     break
                 if allowed[0]!=first:
                     first=allowed[0];next_missing=first.key
+                    exploratory=joint_frontier is not None and joint_frontier.tier(first)==JOINT_EXPLORATORY
+                    if exploratory and joint_exploration>=1:
+                        joint_exploration_deferred=True
+                        reason='Low-priority joint map exploration deferred; continuing next refresh'
+                        break
                     pool=[first]
                 else:
                     pool=[c for c in pool if c in allowed]
@@ -2079,6 +2120,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 for candidate in hits:
                     records[candidate.key] = found[candidate.key]
                     self.detail('TILE EXPAND cache hit key=%r priority_bound_s=%.3f', candidate.key, candidate.lower_cost)
+                if exploratory:joint_exploration+=len(hits)
                 next_missing = None
                 continue
             if attempted:
@@ -2094,6 +2136,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 attempted = record.get('source') != 'pbf'
                 records[key] = record
                 map_downloaded = True
+                if exploratory:joint_exploration+=1
                 next_missing = None
             except ValueError as exc:
                 reason = str(exc)
@@ -2126,6 +2169,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'tiles_missing_start': len(seeds - records.keys()),
             'tiles_expired': sum(self.tile_expired(r,time.time()) for r in records.values()),
             'search_frontier_tiles': len(candidates),
+            'joint_frontier_low_priority_tiles':joint_low_priority,
+            'joint_frontier_exploratory_tiles_added':joint_exploration,
+            'joint_frontier_exploration_deferred':joint_exploration_deferred,
             'search_area_km2': round(active.area, 3) if active else None,
             'search_area_limit_km2': round(limit, 3),
             'search_online_area_limit_km2':round(online_limit,3),
@@ -2141,7 +2187,12 @@ class MeetingCoordinator(DataUpdateCoordinator):
             'search_evaluations':evaluations,
             **{k:round(v,3) if isinstance(v,float) else v for k,v in (getattr(self,'_search_perf',None) or {}).items()},
         }
+        # Local ledger work is independent of the tile/HTTP budget.
+        # Preserve geographic exhaustion separately from recovery progress.
+        local_recovery=bool(self._fixed_progress.get('multimodal_recovery_local_pending'))
+        if local_recovery:self.tile_progress['search_pending']=True
         self.tile_progress.update(
+            multimodal_recovery_local_pending=local_recovery,
             walking_snap_network_pending=bool(self._fixed_progress.get('walking_snap_network_pending')),
             gps_snap_network_pending=bool(self._fixed_progress.get('gps_snap_network_pending')),
             walking_snap_recovered=bool(result and (result.get('walking_snap_recovered') or result.get('snap_strategy')=='alternative_local')))
@@ -2376,9 +2427,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
             upper=result['travel_seconds']
             lower=result['lower_bound_seconds']
             data['upper_bound_seconds']=upper
+            preserve_proof_publication(data,result)
             data['optimization_tolerance_seconds']=self.settings['optimization_tolerance']
             data['bound_scope']='osm_merged_tile_model' if self.cache.get('tile_snapshot_mixed') else 'osm_snapshot_model'
-            self.detail('BOUNDS lower_s=%.3f upper_s=%.3f gap_s=%.3f tolerance_s=%s held=%s certified=%s',lower,upper,data['optimality_gap_seconds'],data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
+            self.detail('BOUNDS lower_s=%s upper_s=%s gap_s=%s tolerance_s=%s held=%s certified=%s',data.get('lower_bound_seconds'),data.get('upper_bound_seconds'),data.get('optimality_gap_seconds'),data['optimization_tolerance_seconds'],result['held_previous_point'],checked)
         return data
 
     def queue_prepared_snapshot(self,data):
@@ -2522,6 +2574,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
                 self._mode_generation_snapshot = None
                 self._traffic_snapshot = None
                 self._mixed_routing_snapshot=None
+                # The sensitivity context holds references to pinned
+                # traffic entries only until this refresh completes.
+                ctx=getattr(self,'_layered_uncertainty_context',None)
+                if ctx is not None and ctx[-2] is not None:self._layered_uncertainty_context=None
                 self._traffic_run = None
                 self._search_cancel.set()
                 self._search_cancel = None
@@ -3163,7 +3219,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         expanded=tuple(max(normal,float(self.settings.get('car_target_recovery_m',500))) if modes[i]=='stationary' else
                        normal+(min(float(self.settings.get('car_gps_recovery_m',500)),max(0.,float(accuracy[i] or 0.))) if mixed[i] else float(self.settings.get('car_gps_recovery_m',500))) if modes[i]=='car' else normal
                        for i in range(len(points)))
-        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
+        solve_kwargs=dict(capture_route=True,cancel=self.search_cancel_probe(),profiles=profiles,points=points,modes=modes,speeds=speeds,max_snap=normal,index=index if clean else None,coverage=coverage,candidates=candidates,fixed_progress=self._fixed_progress,preferred=preferred,preference_extra_seconds=self.tolerance_seconds() if preferred is not None else 0.,optimize_car_snaps=True,connector_speeds=foot,snap_radii=radii,strict_comparison_radii=expanded,snap_hints=hints,car_start_walk=mixed,optimize_zone_target=zone_target,zone_walking_graph=zone_walking_graph,zone_approach_cache=zone_approach_cache)
         solve_started=time.monotonic()
         # Exact static result is independent of traffic TTL. Include all
         # modeled inputs and the exact profile and proof index identities.
@@ -3248,8 +3304,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # A wider car/zone attachment cannot repair a missing
                     # walking start. Keep the failed source's normal radius.
                     if error is not None and modes[error.index]=='walking':break
-                    # A strict GPS start that already snapped in the normal radius
-                    # cannot be improved by expanding it just to repair the target.
+                    # The normal strict start was already compared with
+                    # the wider GPS domain on this graph generation. Keep
+                    # its radius if the winning network has a normal root.
                     counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
                     expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
                                    for i,m in enumerate(modes))
@@ -3781,7 +3838,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
             overlay=traffic_model[1] if traffic_model is not None else None
             traffic_sources=traffic_model[2] if traffic_model is not None else ()
             connector_speeds=tuple((v or 0.)/3.6 for v in result.get('car_connector_speed_kmh',())) if optimized else None
-            radii=tuple(result.get('snap_domain_m',())) if optimized else None
+            # GPS perturbations must compare the same public network
+            # domain, not freeze the selected normal-radius projection.
+            radii=tuple(result.get('gps_search_snap_domain_m',result.get('snap_domain_m',()))) if optimized else None
             key=('mixed',tuple(points),tuple(accuracy),modes,speeds,result['latitude'],result['longitude'],
                  result['travel_seconds'],result['optimal_latitude'],result['optimal_longitude'],result['optimal_travel_seconds'],connector_speeds,radii,tuple(result.get('car_start_walk_enabled',())),result.get('car_start_recovery'),traffic,overlay,traffic_sources)
             if self.uncertainty_key is not None and self.uncertainty_key[0] is self.graph and self.uncertainty_key[1]==key:
@@ -3944,7 +4003,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._traffic_pause=bool(unchanged and same_speeds and same_groups
                                      and not self.settings.get('traffic_refresh_stationary',False)
                                      and (getattr(self,'_traffic_was_paused',False) or settled))
-            if due and not self._traffic_pause:
+            round_refresh=False
+            round_state=getattr(self,'_layered_traffic_round',None)
+            memo=getattr(self,'_layered_static_memo',None)
+            if not self._traffic_pause and round_state is not None and memo is not None:
+                from .multimodal_runtime import completed_traffic_round_needs_refresh
+                round_refresh=completed_traffic_round_needs_refresh(round_state,memo[2],
+                    getattr(self,'_traffic_run',None),getattr(self,'traffic_client',None),
+                    self.settings,time.monotonic())
+            if (due or round_refresh) and not self._traffic_pause:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False
@@ -4015,7 +4082,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # A successful request needs only the actual cooldown (15 s),
             # not an additional 30 s retry delay. Local step-limit work can
             # proceed even while HTTP is throttled.
-            local_work = str(self.last_result.get('reason', '')).startswith('Local search step limit')
+            local_work = (str(self.last_result.get('reason', '')).startswith('Local search step limit')
+                          or bool(self.last_result.get('multimodal_recovery_local_pending')))
             provider=getattr(self,'pbf_provider',None)
             local_possible=provider is not None and getattr(provider,'status','') in ('available','ready','not_checked','tile_failed','outside_coverage') and getattr(self,'_pbf_ready',True)
             http_blocked=self.http_blocked(now)
@@ -4107,20 +4175,26 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     air=geometric_lower_seconds(points,self.routing_speeds(points),result)
                     rematch=data.get('traffic_rematch_lower_seconds')
                     global_lower=max(air,rematch) if rematch is not None and isfinite(rematch) and rematch<=data['travel_seconds']+1e-8 else air
+                    if result.get('multimodal_joint_domain'):
+                        global_lower=result['multimodal_global_lower_seconds']
+                        chosen=None
+                        data['traffic_bound_scope']='joint_recovery_continuous_geometric'
+                    else:
+                        joint=data.get('traffic_joint_lower_seconds')
+                        local=data.get('traffic_local_lower_seconds')
+                        chosen=None if data.get('traffic_gps_recovery_assumed') else max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
+                        data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['traffic_global_lower_seconds']=min(data['travel_seconds'],global_lower)
-                    joint=data.get('traffic_joint_lower_seconds')
-                    local=data.get('traffic_local_lower_seconds')
-                    chosen=None if data.get('traffic_gps_recovery_assumed') else max((v for v in (joint,local) if v is not None and isfinite(v) and 0<=v<=data['travel_seconds']+1e-8),default=None)
                     data['lower_bound_seconds']=min(data['travel_seconds'],chosen if chosen is not None else global_lower)
-                    data['traffic_bound_scope']='frozen_matched_model' if chosen is not None else 'global_static_or_geometric'
                     data['optimality_gap_seconds']=max(0.,data['travel_seconds']-data['lower_bound_seconds'])
+                    preserve_proof_publication(data,result)
                     data['reason']='Alternative GPS projection; actual vehicle position uncertain' if data.get('traffic_gps_recovery_assumed') else reason or 'Traffic estimates; live optimality not certified'
                     data['held_previous_point']=False
             if result is not None:
                 if 'traffic_green_nominal_individual_seconds' in result:
                     apply_green_eta(data,result,groups)
                 if result.get('snap_strategy') == 'time_optimized':
-                    data['bound_scope'] += '_finite_attachment_domain'
+                    data['bound_scope'] += '_joint_recovery_continuous_geometric' if result.get('multimodal_joint_domain') else '_finite_attachment_domain'
                     if result.get('snap_recovery_uncertain'):
                         data['reason']='Expanded mobile GPS snap recovery; position and connector uncertain'
                         data['status']='provisional'
@@ -4128,8 +4202,11 @@ class MeetingCoordinator(DataUpdateCoordinator):
                         data['boundary_checked']=False
                         data['traffic_model_within_tolerance']=False
                         data['traffic_joint_model_within_tolerance']=False
-                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
+                    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds','snap_domain_m','gps_search_snap_domain_m','gps_free_snap_m','snap_candidate_counts','snap_target_candidate_counts','car_connector_speed_kmh'):
                         if key in data: data[key]=groups.expand(data[key])
+                    if result.get('multimodal_joint_domain'):
+                        for key in ('multimodal_reference_modes','multimodal_selected_snap_domain_m','multimodal_search_snap_domain_m'):
+                            if key in data:data[key]=groups.expand(data[key])
                     if 'car_drive_seconds' in data:
                         data['car_drive_seconds']=[max(0.,t-a-b-c) if m=='car' else 0. for t,a,b,c,m in zip(groups.expand(data['individual_seconds']),data['car_start_walk_seconds'],data['car_target_walk_seconds'],data.get('car_start_snap_correction_seconds',[0.]*len(self.trackers)),self.physical_modes())]
                 if result.get('snap_strategy')=='zone_target_optimized':

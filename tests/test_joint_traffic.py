@@ -259,13 +259,21 @@ class JointMapTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(checked)
 
     async def test_congestion_reopens_map_before_second_traffic_batch(self):
-        with tempfile.TemporaryDirectory() as td:
-            c,points,a,b,timeline=self.setup_map(td,slow_static=False)
-            result,checked,reason=await c.search_tiles(points)
-            self.assertIsNotNone(result)
-            self.assertEqual(timeline,[('vector',a),('osm',tile_bbox((b[2],b[1]))),('raster',b),('vector',b)])
-            self.assertTrue(result['traffic_joint_model_within_tolerance'])
-            self.assertTrue(checked)
+        for recovery in (0.,500.):
+            with self.subTest(recovery=recovery),tempfile.TemporaryDirectory() as td:
+                c,points,a,b,timeline=self.setup_map(td,slow_static=False)
+                c.settings['car_gps_recovery_m']=recovery
+                result,checked,reason=await c.search_tiles(points)
+                self.assertIsNotNone(result)
+                missing=('osm',tile_bbox((b[2],b[1])))
+                # With no wider comparison domain, the first static
+                # corridor is sufficient; congestion discovers the
+                # missing OSM cell. With a wider GPS domain the same
+                # cell must be loaded BEFORE the first traffic request.
+                prefix=[('vector',a),missing] if not recovery else [missing,('vector',a)]
+                self.assertEqual(timeline,prefix+[('raster',b),('vector',b)])
+                self.assertTrue(result['traffic_joint_model_within_tolerance'])
+                self.assertTrue(checked)
 
     async def test_joint_order_avoids_obsolete_detour_download(self):
         timelines=[];results=[]

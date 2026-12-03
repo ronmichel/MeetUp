@@ -279,12 +279,17 @@ class ZoneWalkingGraphs:
         return self._full
 
 
+def remember_approach(cache,approach):
+    """Retain a graph-local approach under its complete geometric key."""
+    key=(approach.point,approach.radius,id(approach.car),id(approach.walk))
+    cache[key]=approach
+    while len(cache)>4:cache.pop(next(iter(cache)))
+
+
 def get_approach(car,walking,point,radius,cache=None,*,cancel=None):
     if isinstance(walking,ZoneWalkingGraphs):walking=walking.for_radius(radius,cancel=cancel)
     key=(tuple(point),radius,id(car),id(walking))
     if cache is not None and key in cache:return cache[key]
     approach=ZoneApproach(car,walking,point,radius,cancel=cancel)
-    if cache is not None:
-        cache[key]=approach
-        while len(cache)>4:cache.pop(next(iter(cache)))
+    if cache is not None:remember_approach(cache,approach)
     return approach

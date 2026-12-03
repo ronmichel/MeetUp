@@ -73,7 +73,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           expanded_radii,*,car_expanded_radii,target_point=None,
                           traffic_sources=(),candidates=(),clean=True,defer_wide=False,
                           overlay=None,allowed_arcs=None,stop_ranges=None,open_nodes=(),
-                          cancel=None,_order=None,_admit=None,_stats=None):
+                          cancel=None,_order=None,_admit=None,_stats=None,_previous_branches=()):
     """Enumerate conditional reference domains lazily on one frozen model.
 
     Car's GPS recovery radius is an explicit input, distinct from Taxi's
@@ -102,6 +102,22 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
     # contains every variable input of LocalProblem.solve; egress geometry
     # is attached to each problem, not reused from the cached witness.
     memo=OrderedDict()
+    strict_cache={};zone_cache={}
+    # A resumed planner has already validated the frozen generation.
+    # Seed only the expensive pedestrian approach geometry, not the
+    # source-specific attachment sets derived using its GPS fractions.
+    if target_point is not None:
+        from .zone_approach import remember_approach
+        for b in _previous_branches:
+            check_cancelled(cancel)
+            for outcome in (b.reference,b.lifted):
+                if outcome is None or outcome.problem is None:continue
+                for approach in outcome.problem.target_approaches:
+                    if (approach is not None and approach.car is profiles['car']
+                            and approach.walk is profiles['walking'].graph
+                            and approach.point==tuple(target_point)
+                            and approach.radius in (normal[-1],expanded[-1])):
+                        remember_approach(zone_cache,approach)
     def solve(problem):
         check_cancelled(cancel)
         key=(problem.sources,problem.target_point,problem.target_attachments,problem.geometric)
@@ -129,7 +145,7 @@ def iter_joint_recoveries(profiles,coverage,points,modes,walking_mps,normal_radi
                           target_point=target_point,traffic_sources=ref_traffic,
                           candidates=candidates,clean=clean,defer_wide=defer_wide,overlay=overlay,
                           allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,open_nodes=open_nodes,
-                          cancel=cancel,_solve_problem=solve)
+                          cancel=cancel,_solve_problem=solve,_zone_cache=zone_cache,_strict_cache=strict_cache)
         if reference_modes==modes:
             yield JointRecoveryBranch(reference_modes,reference,reference if reference.feasible else None)
             continue

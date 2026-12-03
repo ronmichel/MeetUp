@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from math import isfinite, floor, ceil
 
-from .const import IMMEDIATE_THRESHOLD_SECONDS
+from .const import IMMEDIATE_THRESHOLD_SECONDS,PROOF_FIELDS
 from .proximity import ACCURACY_LIMIT_M
 
 SCHEDULE_INTERVAL_SECONDS=300
@@ -216,13 +216,19 @@ def apply_green_eta(data, result, groups, *, expanded=False):
     nominal=list(result['traffic_green_nominal_individual_seconds'])
     pessimistic=list(result['traffic_green_upper_individual_seconds'])
     eta=max(nominal);upper=max(pessimistic)
-    lower=min(eta,data.get('lower_bound_seconds',eta))
+    raw_lower=data.get('lower_bound_seconds')
+    lower=min(eta,raw_lower) if raw_lower is not None else 0.
     data.update(individual_seconds=groups.expand(nominal) if expanded else nominal,
                 travel_seconds=eta,minutes=round(eta/60,2),optimal_travel_seconds=eta,
                 lower_bound_seconds=lower,upper_bound_seconds=upper,
                 optimality_gap_seconds=max(0.,upper-lower),
                 traffic_green_nominal_individual_seconds=groups.expand(nominal),
                 traffic_green_upper_individual_seconds=groups.expand(pessimistic))
+    if result.get('multimodal_joint_domain'):
+        # Raster ETA is display-only, not a replacement for the verified
+        # witness or its physical lower floor.
+        from .multimodal_proof import preserve_proof_publication
+        preserve_proof_publication(data,result)
 
 
 def classify_published_model(out):
@@ -248,7 +254,8 @@ def classify_published_model(out):
     lower=out.get('traffic_joint_lower_seconds');upper=out.get('traffic_incumbent_seconds')
     tolerance=out.get('optimization_tolerance_seconds')
     valid_bounds=all(type(v) in (int,float) and isfinite(v) and v>=0 for v in (lower,upper,tolerance))
-    certified=bool(visible and out.get('traffic_model_within_tolerance')
+    certified=bool(visible and (not out.get('multimodal_joint_domain') or out.get('multimodal_global_within_tolerance'))
+                   and out.get('traffic_model_within_tolerance')
                    and out.get('traffic_joint_model_within_tolerance') and valid_bounds
                    and lower<=upper+1e-8 and upper-lower<=tolerance+1e-8
                    and not any(out.get(k) for k in ('traffic_snap_relaxed','traffic_static_map_pending',
@@ -287,6 +294,11 @@ def publication_data(data):
     out.pop('traffic_snap_positions',None)
     out.pop('route_paths',None)  # internal path witness, never HA history/diagnostics
     out['route_available'] = data.get('individual_seconds') is not None
+    if out.get('multimodal_joint_domain'):
+        from .multimodal_proof import preserve_proof_publication
+        preserve_proof_publication(out,data)
+        if not out.get('multimodal_global_within_tolerance') and out.get('status') in ('optimal_model','within_tolerance'):
+            out['status']='provisional'
     hide_static_traffic_result(out)
     if not out['route_available'] or out.get('mode_change_pending'):
         out.pop('route_geometry',None)
@@ -295,6 +307,45 @@ def publication_data(data):
         out['model_status'] = out.get('status')
         out['status'] = displayed
     classify_published_model(out)
+    if out.get('multimodal_joint_domain'):
+        invalid=not out.get('route_available') or any(out.get(k) for k in (
+            'mode_change_pending','gps_snapshot_superseded','traffic_snapshot_expired',
+            'tile_conflicts','tile_missing_refs','tile_car_conflicts','tile_car_missing_refs'))
+        if invalid:
+            # Do not expose a certified time from an old/hidden model.
+            for key in PROOF_FIELDS:
+                if key.endswith(('_upper_seconds','_gap_seconds')):out[key]=None
+                elif key.endswith(('_within_tolerance','_recovery_stable','_witness_stable','_route_verified')):out[key]=False
+            out['upper_bound_seconds']=None;out['optimality_gap_seconds']=None
+            out['within_tolerance']=False;out['boundary_checked']=False
+            for key in ('traffic_incumbent_seconds','traffic_model_gap_seconds','traffic_local_gap_seconds'):
+                if key in out:out[key]=None
+            for key in ('traffic_verified','traffic_model_local_within_tolerance','traffic_path_model_complete'):
+                if key in out:out[key]=False
+            if out.get('gps_snapshot_superseded') or out.get('mode_change_pending'):
+                for key in PROOF_FIELDS:
+                    if key.endswith('_lower_seconds'):out[key]=None
+                out['lower_bound_seconds']=None
+            out['multimodal_upper_scope']='unverified'
+            out['multimodal_gap_scope']='unavailable'
+            out['multimodal_global_proof_reason']='published_witness_invalidated'
+            if out.get('uncertainty_method') in ('gps_joint_static_scenarios','gps_joint_verified_traffic_scenarios'):
+                # Sensitivity is conditional on the same route/map/model.
+                # A stale snapshot cannot retain numeric scenario ranges.
+                out.update(uncertainty_status='incomplete_scenarios',meeting_accuracy_m=None,
+                           time_uncertainty_seconds=None,optimal_time_uncertainty_seconds=None,
+                           sampled_earliest_seconds=None,sampled_latest_seconds=None,
+                           uncertainty_scenarios=0,uncertainty_recovered_scenarios=0,
+                           uncertainty_unique_scenarios=0)
+            if out.get('status') in ('optimal_model','within_tolerance'):
+                out['status']='estimate';out['model_status']='estimate';out['estimate']=True
+        # Round the new scope-specific seconds outward like legacy bounds.
+        for key in PROOF_FIELDS:
+            v=out.get(key)
+            if key.endswith(('_lower_seconds','_upper_seconds','_gap_seconds')) and v is not None:
+                if not isfinite(v):out[key]=None
+                elif key.endswith('_lower_seconds'):out[key]=max(0.,floor((v+1e-9)*1000)/1000)
+                else:out[key]=max(0.,ceil((v-1e-9)*1000)/1000)
     # Minute bounds must use the same raw certificate as the seconds bounds.
     raw_bounds={key:out.get(key) for key in ('lower_bound_seconds','upper_bound_seconds')}
     for key in ('lower_bound_seconds','upper_bound_seconds','optimality_gap_seconds',

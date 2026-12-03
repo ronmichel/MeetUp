@@ -31,10 +31,10 @@ coordinator refreshes and explicit disclosure of unsupported guarantees.
 
 ## K1: explicitly reviewed shared changes
 
-The legacy Walking solver (routing.py) is unchanged. The Car policy for
-iterative discovery of the longer public road network is retained as a
-deliberate owner-requested correction (AP13), not misrepresented as
-behavioural parity with v0.5.6. A separate local fixture must show the
+The legacy Walking solver (routing.py) is unchanged. The AP13 longer-component policy is an experimental implementation choice,
+not an owner requirement. Evaluate or replace it against the binding
+[routing requirements](routing-requirements.md). It is not behavioural
+parity with v0.5.6. A separate local fixture must show the
 difference. AP10 spherical target-radius cuts are a deliberate shared
 correctness improvement for mapped zone egress; the exact zone centre
 and actual directed walking connection remain mandatory. No change to
@@ -63,8 +63,8 @@ because the owner requested comparison with the Car mode. A numeric
 conditional minimum cannot prove the true physical location. No GPS
 coordinate is moved, and no new free connector is introduced. The
 155 m access regression checks both the paid native and conditional
-Car hypothesis. A further product decision about which ETA is displayed
-as primary under ambiguous actual vehicle occupancy remains open.
+Car hypothesis. The subsequent binding specification resolves the primary ETA: select the
+fastest admissible hypothesis and express occupancy/GPS uncertainty separately.
 
 ## K4: admissible-bound driven network authorization
 
@@ -148,3 +148,5 @@ feasible result. The Car reference must provide a complete current
 path, joint frozen-model tolerance, no expired/relaxed evidence,
 and a finite incumbent matching its displayed time. Compare that upper
 against Taxi. Do not change the legacy verification flag semantics.
+
+The binding owner specification dated 2026-12-03 is now in [routing-requirements.md](routing-requirements.md); it supersedes earlier suggested policies and unresolved semantic questions.

@@ -92,10 +92,22 @@ class ProductionReadinessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(t.get('traffic_verified'),(epoch,t))
                 self.assertIsNotNone(t.get('individual_seconds'))
                 self.assertLessEqual(t['travel_seconds'],walking['travel_seconds']+1e-6)
-                if c.get('traffic_verified') and c.get('individual_seconds') is not None:
-                    self.assertLessEqual(t['travel_seconds'],c['travel_seconds']+1e-6)
+                # Legacy Car deliberately does not set traffic_verified:
+                # it reserves that flag and exposes the frozen-model proof
+                # via path completeness, joint tolerance and incumbent.
+                # Require a full finite upper witness equal to its ETA,
+                # not an unverified nominal route or stale number.
+                car_upper=c.get('traffic_incumbent_seconds')
+                car_valid=bool(c.get('traffic_path_model_complete')
+                    and c.get('traffic_joint_model_within_tolerance')
+                    and not c.get('traffic_snapshot_expired')
+                    and not c.get('traffic_snap_relaxed')
+                    and car_upper is not None and c.get('individual_seconds') is not None)
+                if car_valid:
+                    self.assertAlmostEqual(car_upper,c['travel_seconds'],places=6)
+                    self.assertLessEqual(t['travel_seconds'],car_upper+1e-6)
                 elif epoch!='closed':
-                    self.fail(f'Connected Car reference not verified: {epoch}: {c}')
+                    self.fail(f'Connected Car reference has no complete frozen upper: {epoch}: {c}')
             self.assertGreaterEqual(results['closed']['travel_seconds'],results['open']['travel_seconds']-1e-6)
             self.assertAlmostEqual(results['closed']['travel_seconds'],walking['travel_seconds'],places=5)
             self.assertLess(results['reopened']['travel_seconds'],results['closed']['travel_seconds'])

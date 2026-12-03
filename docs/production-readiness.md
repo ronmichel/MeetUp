@@ -137,3 +137,14 @@ These tests are necessary but not sufficient for a production release:
 the original real slow logs, regional movement performance and the
 remaining K2/K4/K5/K6/K7 proof/coverage gaps must be checked before
 declaring the release gate satisfied.
+
+### Integrated CI follow-up
+
+The first integrated run exposed two fixture/contract errors: the
+0.1 m snap test moved diagonally 3 m off the road, and the Car comparison
+incorrectly required the Taxi-specific traffic_verified flag.
+The movement fixture now moves along the road and requires a real
+feasible result. The Car reference must provide a complete current
+path, joint frozen-model tolerance, no expired/relaxed evidence,
+and a finite incumbent matching its displayed time. Compare that upper
+against Taxi. Do not change the legacy verification flag semantics.

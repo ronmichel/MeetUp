@@ -458,13 +458,17 @@ class JointContinuationTests(unittest.TestCase):
             self.assertEqual(snap.call_count,count)
             self.assertIsNot(again,first)
             self.assertEqual(again.best.lifted.result.travel_seconds,first.best.lifted.result.travel_seconds)
-            moved=(xy(3,3),)+points[1:]
+            # Keep the new root on the same road, inside the 0.1 m
+            # fixture radius; a diagonal 3 m offset has no valid snap.
+            moved=(xy(3),)+points[1:]
             changed=plan_joint_domains(pp,coverage,moved,modes,foot,normal,expanded,**kw)
             additional=snap.call_count-count
             self.assertGreater(additional,0)
             self.assertLess(additional,count)
             cold=plan_joint_domains(pp,coverage,moved,modes,foot,normal,expanded,
                 **dict(self.kw,max_branches=5))
+            self.assertIsNotNone(changed.best)
+            self.assertIsNotNone(cold.best)
             self.assertEqual(changed.best.lifted.result,cold.best.lifted.result)
         self.assertLessEqual(len(cache.strict),128)
         self.assertLessEqual(len(cache.zones),4)

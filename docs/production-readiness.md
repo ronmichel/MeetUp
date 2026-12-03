@@ -248,3 +248,18 @@ retain their conservative baseline. No country-specific index or PBF
 information enters this policy. Split arcs retain the same ceiling.
 The ceiling is a model constraint, not a guarantee of actual local law.
 This metadata change does not yet enable faster matching.
+
+
+## S8b: faster absolute observations and optimistic acquisition
+
+Allow matched absolute vector speeds above an assumed OSM reference, capped
+by the modeled directional limit. Relative flow classes alone cannot
+justify that increase. Preserve piece rates when their average equals the
+static reference. Both Car and Taxi optimistic models admit potential
+faster unobserved/partial/ambiguous arcs at their speed floor. Keep the
+nominal missing-data model unchanged at OSM costs. Static shortcuts and
+static reverse potentials must not certify a faster model; loaded Taxi
+bounds use the modeled speed cap, and static geographic prefix bounds
+are not promoted to traffic certificates when speedup is possible.
+The existing global physical cap remains unchanged. Geographic map-first
+logic remains a work-ordering policy; it is not a live-world guarantee.

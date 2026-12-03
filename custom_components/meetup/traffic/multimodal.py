@@ -1,8 +1,8 @@
 """Path-directed traffic refinement for the layered taxi solver.
 
 All models use the same explicit GPS attachments and finite transfer domain.
-The global lower model remains static so that rematching after a map
-expansion cannot invalidate a previously optimistic traffic assumption.
+Global lower bounds use physical speed caps, not static reference costs.
+The local optimistic model includes potential faster unobserved rates.
 """
 from dataclasses import dataclass,field
 from collections import defaultdict,Counter,OrderedDict
@@ -16,7 +16,7 @@ from ..driving import CostOverlay
 from ..multimodal import Layer,Segment,Transfer,LocalResult
 from ..multimodal_split import SplitTopology,candidate_transfers
 from ..tile_grid import xyz_bbox
-from .optimization import known_arc,traversal_coverage,missing_cost_advantage,interval_estimate_costs
+from .optimization import known_arc,traversal_coverage,missing_cost_advantage,interval_estimate_costs,speedup_lower_costs
 
 _LOG=DetailLogger(__name__)
 
@@ -91,7 +91,7 @@ def upper_model(profile,obs,pieces):
             rows=pieces.get(key,((0.,1.,o.hi),))
             if o.closed and key not in pieces:continue
         total=sum((r-l)*v for l,r,v in rows)
-        if any(v<base*(1.-1e-10) for _,_,v in rows):continue
+        if any(v<profile.arc_by_key[key].traffic_floor_s*(1.-1e-10) for _,_,v in rows):continue
         allowed.add(key)
         if total!=base or any(v!=base for _,_,v in rows):times[key]=total;rates[key]=rows
         j,_=key
@@ -123,6 +123,10 @@ def lower_model(profile,obs,pieces):
         rows=tuple((l,r,max(base,v)) for l,r,v in rows)
         total=sum((r-l)*v for l,r,v in rows)
         if total!=base or any(v!=base for _,_,v in rows):times[key]=total;rates[key]=rows
+    faster,fast_pieces=speedup_lower_costs(profile,obs,pieces)
+    for key in faster:rates.pop(key,None)
+    times.update(faster);rates.update(fast_pieces)
+    times={k:v for k,v in times.items() if v!=profile.base_times[k] or k in rates}
     return CostOverlay(profile,times,rates)
 
 
@@ -374,14 +378,15 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
         tick=time.monotonic()
         static=static_base if static_base is not None and problem is base_problem and candidates==state['base_cuts'] else solve('static')
         state['static']=static;static_s=time.monotonic()-tick
-    if static.routes and all(not source.traffic or (source.mode!='car' and
+    can_speedup=bool(profiles['car'].speedup_floor_times)
+    if not can_speedup and static.routes and all(not source.traffic or (source.mode!='car' and
             route.car_stop is None and not any(isinstance(v,Transfer) or v.layer==Layer.DRIVE for v in route.steps))
             for source,route in zip(problem.sources,static.routes)):
         return static,static,static,static,nominal_overlay,upper,allowed,stops
     # Until any evidence is loaded, use the static witness to request data.
     # Do not flood the entire walking network to find a pessimistic detour
     # that merely avoids every unobserved driving arc.
-    if not obs:
+    if not obs and not can_speedup:
         return static,static,static,LocalResult(None,(),0,()),nominal_overlay,upper,allowed,stops
     models=state.setdefault('models',{})
     def solved(name,model,*,arcs=None,ranges=None):
@@ -393,7 +398,7 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
         return r
     tick=time.monotonic();verified=solved('upper',upper,arcs=allowed,ranges=stops);upper_s=time.monotonic()-tick
     tick=time.monotonic()
-    shortcut=(verified.routes and static.routes and not raster and not any(o.closed for o in obs.values())
+    shortcut=(not can_speedup and verified.routes and static.routes and not raster and not any(o.closed for o in obs.values())
               and static.travel_seconds-1e-7<=verified.travel_seconds<=static.travel_seconds+tolerance+1e-8)
     optimistic=static if shortcut or not lower.times else solved('lower',lower)
     lower_s=time.monotonic()-tick

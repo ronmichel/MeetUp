@@ -34,27 +34,27 @@ def _air(points,caps,free):
     return max(0.,geometric_lower_seconds(points,caps,{'gps_free_snap_m':free})-.01/min(v for v in caps if v))
 
 
-def _road_cap(car,limit,cancel):
+def _road_cap(car,limit,cancel,*,traffic=False):
     """Upper bound on every static arc speed; no index construction.
 
-    The production traffic models only slow the OSM baseline (the
-    verified model allows tiny roundoff). Arbitrary external overlays
-    do not satisfy this contract. Large profiles retain the physical cap.
+    Traffic-enabled bounds use each arc's modeled speed ceiling instead
+    of the static baseline. Large profiles retain the physical cap.
     """
     cap=CAR_CAP_KMH/3.6*(1.+1e-9)
     if len(car.arcs)>limit:return cap
-    cached=vars(car).get('_joint_static_speed_cap')
+    cache_key='_joint_traffic_speed_cap' if traffic else '_joint_static_speed_cap'
+    cached=vars(car).get(cache_key)
     if cached is not None:return cached
     speed=0.
     for i,a in enumerate(car.arcs):
         if i&1023==0:check_cancelled(cancel)
         if not isfinite(a.length) or a.length<0 or a.base_time_s<=0 or not isfinite(a.base_time_s):
             return cap
-        speed=max(speed,a.length/a.base_time_s)
+        speed=max(speed,a.length/(a.traffic_floor_s if traffic else a.base_time_s))
     # No rounding down, even for an exactly integral speed limit.
     speed=nextafter(speed*(1.+1e-9),inf)
     if speed>cap: return speed
-    car.__dict__['_joint_static_speed_cap']=speed
+    car.__dict__[cache_key]=speed
     return speed
 
 
@@ -191,7 +191,7 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
 def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car_expanded,*,
                              target_point=None,clean=False,open_nodes=None,physical_geometry=False,
                              max_arcs=200000,max_settled=8192,max_roots=8192,max_open=8192,
-                             max_edges=100000,cancel=None):
+                             max_edges=100000,cancel=None,traffic=False):
     """Bounds for all stages, continuous transfers and deferred branches.
 
     global_seconds remains remapping-safe physical geometry. loaded_seconds
@@ -215,7 +215,7 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     check_cancelled(cancel)
     global_floor=plan.global_lower_seconds
     physical_caps=tuple(v if m=='walking' else max(v,CAR_CAP_KMH/3.6*(1.+1e-9)) for m,v in zip(modes,foot))
-    road_cap=_road_cap(profiles['car'],max_arcs,cancel)
+    road_cap=_road_cap(profiles['car'],max_arcs,cancel,traffic=traffic)
     actual_air,caps=_loaded_geometry(plan,points,modes,foot,normal,car_expanded,target,road_cap)
     radii=tuple(max(expanded[i],car_expanded[i]) for i in range(n))
     free=tuple(r if m in ('car','taxi') else 0. for m,r in zip(modes,radii))

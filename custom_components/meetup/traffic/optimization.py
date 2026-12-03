@@ -102,6 +102,33 @@ def missing_cost_advantage(obs, segments):
     return traversal_coverage(obs,segments)[1]
 
 
+def speedup_lower_costs(profile,obs,pieces,*,retain_closures=True):
+    """Potential faster rates on the current loaded graph.
+
+    A missing segment is free-flow for ETA, but may be faster when an
+    absolute observation arrives. Use the modeled speed ceiling for
+    unobserved, ambiguous and partial arcs. Fully evaluated vector
+    domains retain their actual costs (including defined OSM fallback).
+    Green intervals retain their explicit OSM-relative lower endpoint.
+    Return only rates different from the reference, with exact pieces.
+    """
+    times={};rates={}
+    for key,floor in profile.speedup_floor_times.items():
+        o=obs.get(key);base=profile.base_times[key]
+        if o is not None and known_arc(o) and o.state!='ambiguous':
+            rows=pieces.get(key,((0.,1.,o.lo),))
+            if o.closed and key not in pieces:rows=((0.,1.,floor),)
+            if not retain_closures:rows=tuple((a,b,floor if v==inf else v) for a,b,v in rows)
+        else:
+            rows=((0.,1.,floor),)
+        total=sum((b-a)*v for a,b,v in rows)
+        if total!=base or any(v!=base for _,_,v in rows):
+            times[key]=total;rates[key]=rows
+        else:
+            times[key]=base
+    return times,rates
+
+
 def known_open(obs, profile, edge, fraction=None):
     for a in profile.by_edge[edge]:
         o=obs.get((a.edge,a.forward))
@@ -184,7 +211,8 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     uses_interval=nominal is not None and any((j,f) in intervals for i in sources for j,f,a,b in nominal['route_paths'][i] if a!=b)
     optimized=bool(args.get('optimize_car_snaps'))
     upper=nominal if not uses_interval and witness(nominal,args,profile,obs,sources,require_nearest=not optimized) else None
-    if upper is not None and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
+    can_speedup=bool(profile.speedup_floor_times)
+    if upper is not None and not can_speedup and not args.get('alternative') and all(isfinite(o.estimate) and o.lo==o.estimate for o in obs.values()):
         _LOG.debug('TRAFFIC proof upper_s=0 lower_s=0 total_s=%.3f reused_nominal=True',time.monotonic()-proof_started)
         return upper,nominal,nominal_bounds,False
     allowed={k for k,o in obs.items() if known_arc(o)}
@@ -242,7 +270,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     # minimum as a lower bound. Keep its original geographic proof metadata.
     # The caller supplies this reference only for a vector-only snapshot.
     # Check before constructing the relaxation or running its Dijkstra.
-    if static_reference is not None and optimized and upper is not None and not args.get('alternative'):
+    if static_reference is not None and not can_speedup and optimized and upper is not None and not args.get('alternative'):
         initial,initial_bounds,tolerance=static_reference
         if (initial is not None and not any(o.closed or o.estimate==inf or o.state.startswith('raster') for o in obs.values())
                 and upper.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
@@ -271,6 +299,10 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 rows=tuple((lo,hi,max(base_times[k],rate)) for lo,hi,rate in pieces[k])
                 lower_costs[k]=sum((hi-lo)*rate for lo,hi,rate in rows)
                 lower_pieces[k]=rows
+    if can_speedup:
+        faster,fast_pieces=speedup_lower_costs(profile,obs,pieces,retain_closures=optimized)
+        for k in faster:lower_pieces.pop(k,None)
+        lower_costs.update(faster);lower_pieces.update(fast_pieces)
     closed={j for (j,f),v in costs.items() if v==inf}
     raster=any(o.state.startswith('raster') for o in obs.values())
     snap_options={}; relaxed=False
@@ -316,7 +348,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
                 lower_pieces[k]=v if k in lower_pieces else tuple((lo,hi,inf if rate==inf else base_times[k]) for lo,hi,rate in v)
     if optimized and upper is None:
         relaxed=True
-    if not optimized and not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):
+    if not can_speedup and not optimized and not relaxed and not closed and not raster and nominal is not None and not args.get('alternative'):
         low,low_bounds=nominal,nominal_bounds
     else:
         if upper is None: base_args['alternative']=True
@@ -334,7 +366,7 @@ def bounds_and_incumbent(args, profile, obs, costs, pieces, sources, nominal, no
     # is also a lower bound for the static relaxation, without another
     # Dijkstra; hence it survives arbitrary decreases to static costs.
     # Never use this scaling with a restricted snap domain or closures.
-    if upper is None and low is not None and 'source_bounds' in low_bounds and not any(v==inf for v in lower_costs.values()):
+    if not can_speedup and upper is None and low is not None and 'source_bounds' in low_bounds and not any(v==inf for v in lower_costs.values()):
         factor=max(1.,max((rate/base_times[k] for k,v in lower_pieces.items() for _,_,rate in v),default=1.),
                    max((v/base_times[k] for k,v in lower_costs.items() if k not in lower_pieces),default=1.))
         low_bounds={**low_bounds,'rematch_static_scale':factor}

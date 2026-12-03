@@ -180,6 +180,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         def relevant(tile): return False
     vector_tiles={};raster_tiles={}; last_signature=None; overlay_memo={}
     previous_overlay=None
+    can_speedup=await execute(lambda:bool(profile.speedup_floor_times))
     active_kwargs=solve_kwargs
     blocked_start=None;blocked_confirmed=False;blocked_target_m=None
     attempted=run.attempted_tiles; snap_changed=False; lower=None
@@ -221,11 +222,11 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             incumbent=optimistic=None;optimistic_bounds={'skip_reason':'traffic_strict_start_blocked'}
             relaxed=True;local_gap=None;proof_pending=False
             return
-        if obs:
+        if obs or can_speedup:
             incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,active_kwargs,profile,obs,costs,pieces,sources,result,bounds,
                 (initial,initial_bounds,tolerance) if not raster_tiles and active_kwargs is solve_kwargs else None)
             if active_kwargs is not solve_kwargs: relaxed=True
-            if (active_kwargs is solve_kwargs and incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+            if (not can_speedup and active_kwargs is solve_kwargs and incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
                     and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
                     and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                     and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
@@ -372,7 +373,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
-        query_result=optimistic if optimistic is not None and (incumbent is not None or result is None) else result or incumbent
+        query_result=optimistic if optimistic is not None and (can_speedup or incumbent is not None or result is None) else result or incumbent
         tiles,keys=await execute(needed,profile,matcher,query_result,sources,obs)
         used_tiles=tiles
         needed_for_failure=set(tiles)

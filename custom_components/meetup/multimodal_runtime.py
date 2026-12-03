@@ -570,7 +570,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             if p.best is None:return compact_static_ledger(p) if resume_allowed or not inp.traffic else p
             bounds=continuous_domain_bounds(profiles,p,*args[2:],
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
-                    physical_geometry=True,cancel=cancel)
+                    physical_geometry=True,cancel=cancel,traffic=bool(inp.traffic))
             p=replace(p,continuous_bounds=bounds)
             if inp.traffic:return compact_traffic_baseline(p,inp.mobile_values(inp.modes),winner=retained_winner) if traffic_resume else p
             extra=refine_static(p)
@@ -833,8 +833,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # continuous transfers or other conditional GPS domains.
     bound=(static_proof if static is static_with_labels and finite_outcome.problem is static_problem and finite_outcome is static_outcome else
            await execute(proof,static,selected.travel_seconds,finite_outcome))
-    finite_lower=bound.lower_seconds
-    if traffic is not None and bound.snap_covered and traffic.optimistic.routes:
+    speedup=bool(inp.traffic and profiles['car'].speedup_floor_times)
+    # Static graph labels need not lower-bound a faster traffic model.
+    finite_lower=plan.global_lower_seconds if speedup else bound.lower_seconds
+    if not speedup and traffic is not None and bound.snap_covered and traffic.optimistic.routes:
         finite_lower=max(finite_lower,min(traffic.optimistic.travel_seconds,bound.outside_seconds))
     continuous=plan.continuous_bounds
     global_lower=continuous.global_seconds if continuous is not None else plan.global_lower_seconds
@@ -929,7 +931,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,
                 multimodal_finite_lower_seconds=None if improved else min(finite_lower,selected.travel_seconds),
                 multimodal_finite_within_tolerance=bool(not improved and bound.snap_covered and verified and
-                    selected.travel_seconds-finite_lower<=tolerance+1e-8),
+                    not speedup and selected.travel_seconds-finite_lower<=tolerance+1e-8),
                 multimodal_global_lower_seconds=lower,
                 multimodal_selected_snap_domain_m=list(data['snap_domain_m']),
                 multimodal_search_snap_domain_m=list(radii),gps_free_snap_m=free,

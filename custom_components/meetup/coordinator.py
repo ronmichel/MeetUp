@@ -3559,7 +3559,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     and selected.get('traffic_reason') in ('optimality_unproven','unobserved_or_ambiguous_path')
                     and not selected.get('within_tolerance')):
                 outside=max(0.,min((candidate.lower_cost for candidate in candidates),default=inf)-max(gps_free_seconds(selected,speeds)))
-                if 0 in speeds and outside<upper and all(m in ('car','stationary') for m in modes):
+                if (0 in speeds and outside<upper and all(m in ('car','stationary') for m in modes)
+                        and not profiles['car'].speedup_floor_times):
                     relaxed_args={**solve_kwargs,'alternative':True,'optimistic_boundary':True,
                                   'preferred':None,'preference_extra_seconds':0.,'fixed_progress':None,
                                   'fixed_proof_horizon':upper}

@@ -290,6 +290,69 @@ def traffic_sample_key(plan,run,client,settings):
             settings.get('traffic_zoom',13),frozenset(entries))
 
 
+TRAFFIC_ROUND_RETRY_SECONDS=60.
+
+
+@dataclass(frozen=True,slots=True)
+class TrafficRound:
+    key: tuple
+    seen: frozenset
+    retry: frozenset
+    complete: bool
+    retry_at: float | None = None
+
+
+def traffic_round_key(plan,run,client,settings,cache_only):
+    key=traffic_sample_key(plan,run,client,settings)
+    return None if key is None else (key,bool(cache_only))
+
+
+def active_traffic_round(previous,key,now):
+    if (previous is None or key is None or previous.key!=key or
+            (previous.retry_at is not None and now>=previous.retry_at)):
+        return None
+    return previous
+
+
+def advance_traffic_round(previous,key,plan,comparison,now):
+    """Track comparisons, not proof, on one immutable traffic generation.
+
+    The final snapshot is the only one that counts. A changed snapshot
+    discards all old progress; newly evaluated static rows enlarge the
+    required set. Missing or deferred evidence is retried later, not
+    silently treated as a certified exclusion. A verified winner is
+    required before a completed round can suppress repeated local work.
+    """
+    if key is None:return None
+    previous=active_traffic_round(previous,key,now)
+    seen=set() if previous is None else set(previous.seen)
+    retry=set() if previous is None else set(previous.retry)
+    for row in comparison.evaluated:
+        mode=row.branch.reference_modes
+        seen.add(mode)
+        if not row.verified or row.traffic.reason not in (
+                'local_within_tolerance','no_relevant_car_evidence','optimality_unproven'):
+            retry.add(mode)
+        else:retry.discard(mode)
+    feasible={b.reference_modes for b in plan.branches if b.feasible}
+    seen.intersection_update(feasible);retry.intersection_update(feasible)
+    complete=bool(not plan.deferred and feasible and feasible<=seen
+                  and comparison.chosen is not None and comparison.chosen.verified)
+    # A cache-only round must not authorize new network work. The
+    # permission change itself invalidates its comparison key.
+    retry_at=None
+    if complete and retry and not key[1]:
+        retry_at=(previous.retry_at if previous is not None and previous.complete
+                  and previous.retry_at is not None else now+TRAFFIC_ROUND_RETRY_SECONDS)
+    return TrafficRound(key,frozenset(seen),frozenset(retry),complete,retry_at)
+
+
+def completed_traffic_round_needs_refresh(state,plan,run,client,settings,now):
+    if state is None or not state.complete or run is None or client is None:return False
+    key=traffic_round_key(plan,run,client,settings,False)
+    return active_traffic_round(state,key,now) is None
+
+
 def remember_traffic_sample(key,refinement):
     # Store only one verified improved problem/result, not the old traffic
     # row, overlay, snapshot, Run, or branch's complete baseline result.
@@ -449,6 +512,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     no_car_traffic=bool(inp.traffic and not _uses_traffic(problem,static))
     joint_traffic=None
     traffic_sample=None
+    traffic_round=None
     all_no_car=bool(inp.traffic) and all(b.lifted is not None and not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
@@ -496,17 +560,27 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 previous_items=old[2] if old is not None and old[0]==witness_key and len(old[1])==len(inp.points) and all(distance(a,b)<=3000. for a,b in zip(old[1],inp.points)) else ()
                 if not (full_snap_coverage and (static_ready or outcome.recovered)):previous_items=()
                 traffic_plan=plan;selected_modes=None;rotation=None
+                cache_only=bool(getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False))
+                old_round=None
                 if traffic_resume:
+                    round_key=traffic_round_key(plan,run,client,c.settings,cache_only)
+                    old_round=active_traffic_round(getattr(c,'_layered_traffic_round',None),
+                                                   round_key,time.monotonic())
                     token=plan.resume_token
                     old_rotation=getattr(c,'_layered_traffic_rotation',None)
                     if old_rotation is None or old_rotation[0] is not token:
                         old_rotation=(token,0,None,())
                     _,cursor,old_winner,old_window=old_rotation
-                    if not old_window or getattr(c,'_layered_traffic_window_budget',0):
+                    if not old_window or (getattr(c,'_layered_traffic_window_budget',0)
+                                          and not (old_round is not None and old_round.complete)):
                         protected=(() if old_winner is None else (old_winner,))
                         if safe is not None:protected+=(safe[0].reference_modes,)
                         protected+=reference_modes_for_traffic(inp.mobile_values(inp.modes))
-                        selected_modes,cursor=traffic_window(plan,cursor=cursor,protected=protected)
+                        unseen=None if old_round is None else {
+                            b.reference_modes for b in plan.branches if b.feasible
+                            and b.reference_modes not in old_round.seen}
+                        selected_modes,cursor=traffic_window(plan,cursor=cursor,
+                                                            protected=protected,preferred=unseen)
                     else:
                         selected_modes=old_window
                     traffic_plan=await execute(partial(restore_traffic_window,plan,profiles,selected_modes,
@@ -514,7 +588,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     check_cancelled(cancel)
                     rotation=(token,cursor,old_winner,selected_modes)
                 joint_traffic=await refine_joint_domains(client,c.settings,run,matcher,execute,
-                            traffic_plan,profiles,selected_modes=selected_modes,cache_only=getattr(c,'_recheck_cache_only',False) or getattr(c,'_traffic_pause',False),
+                            traffic_plan,profiles,selected_modes=selected_modes,cache_only=cache_only,
                             allow_network=lambda:cancel is None or not cancel(),cancel=cancel,
                             open_nodes=index.nodes,before_fetch=before_fetch,previous_witness=previous_items,
                             independent_upper=traffic_independent_witness)
@@ -529,8 +603,16 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     c._layered_traffic_rotation=(token,cursor,
                         chosen.branch.reference_modes if chosen is not None and chosen.verified else winner,window)
                     c._layered_traffic_window_budget=0
+                    final_key=traffic_round_key(plan,run,client,c.settings,cache_only)
+                    traffic_round=advance_traffic_round(old_round,final_key,plan,joint_traffic,time.monotonic())
                     omitted=any(b.feasible and b.reference_modes not in window for b in plan.branches)
-                    recovery_pending=recovery_pending or omitted
+                    recovery_pending=recovery_pending or (
+                        not traffic_round.complete if traffic_round is not None else omitted)
+                    # Preserve expiry of observations used by losing
+                    # windows too; never let a late walking winner hide
+                    # the expiry of a previously compared road route.
+                    c._traffic_expiry=min((*run.used_expiries,
+                        *(tile.expires for tile in run.snapshot.values())),default=None)
                     progress()
                 if chosen is None:
                     reasons=tuple(r.traffic.reason for r in joint_traffic.evaluated)
@@ -636,6 +718,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 multimodal_recovery_deferred=len(plan.deferred),
                 multimodal_recovery_full_witnesses=sum(b.feasible and b.lifted is not None for b in plan.branches),
                 multimodal_traffic_compared_branches=len(joint_traffic.evaluated) if joint_traffic is not None else 0,
+                multimodal_traffic_round_seen=len(traffic_round.seen) if traffic_round is not None else 0,
+                multimodal_traffic_round_complete=bool(traffic_round is not None and traffic_round.complete),
+                multimodal_traffic_round_retry=len(traffic_round.retry) if traffic_round is not None else 0,
                 multimodal_recovery_local_pending=recovery_pending,
                 multimodal_recovery_unresolved=len(joint_traffic.unresolved if joint_traffic else plan.unresolved),
                 multimodal_recovery_solves=plan.solves,multimodal_recovery_cache_hits=plan.cache_hits,
@@ -732,6 +817,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                 selected.point,selected.travel_seconds,model,object())
     check_cancelled(cancel)
     c._layered_traffic_sample=traffic_sample
+    c._layered_traffic_round=traffic_round
+    if traffic_round is not None:
+        c._traffic_expiry=min((*run.used_expiries,
+            *(tile.expires for tile in run.snapshot.values())),default=None)
     perf=getattr(c,'_search_perf',None)
     if perf is not None:perf['mixed_solver_seconds']+=time.monotonic()-start
     c.detail('TAXI INCUMBENT access_s=%s drive_s=%s egress_s=%s total_s=%s',data['car_start_walk_seconds'],data['car_drive_seconds'],data['car_target_walk_seconds'],data['travel_seconds'])

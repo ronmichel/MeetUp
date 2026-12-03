@@ -310,7 +310,7 @@ def restore_traffic_window(plan,profiles,selected_modes,*,resume_token,open_node
     return replace(plan,branches=tuple(restored.get(b.reference_modes,b) for b in plan.branches))
 
 
-def traffic_window(plan,*,cursor=0,protected=(),max_branches=5):
+def traffic_window(plan,*,cursor=0,protected=(),preferred=None,max_branches=5):
     """Select a bounded, rotating set of feasible static branch identities.
 
     Protected identities (e.g. the previous traffic winner and the best
@@ -328,10 +328,16 @@ def traffic_window(plan,*,cursor=0,protected=(),max_branches=5):
     if len(selected)>=max_branches:
         raise ValueError('No rotating traffic branch slot')
     i=cursor%len(eligible)
-    for _ in eligible:
-        row=eligible[i];i=(i+1)%len(eligible)
-        if row not in selected:selected.append(row)
-        if len(selected)==max_branches:break
+    # First visit outstanding identities on this snapshot, then fill
+    # spare slots in the normal cyclic order. Protected identities are
+    # never displaced by this priority.
+    passes=(None,) if preferred is None else (frozenset(preferred),None)
+    for wanted in passes:
+        for _ in eligible:
+            row=eligible[i];i=(i+1)%len(eligible)
+            if row not in selected and (wanted is None or row in wanted):
+                selected.append(row)
+            if len(selected)==max_branches:return tuple(selected),i
     return tuple(selected),i
 
 

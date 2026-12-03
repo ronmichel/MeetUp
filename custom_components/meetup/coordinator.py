@@ -391,6 +391,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._layered_static_memo=None
         self._layered_traffic_rotation=None
         self._layered_traffic_sample=None
+        self._layered_traffic_round=None
         self._layered_uncertainty_context=None
         self._zone_walk_graph_memo=None
         self._static_recovery_memo=None
@@ -4002,7 +4003,15 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._traffic_pause=bool(unchanged and same_speeds and same_groups
                                      and not self.settings.get('traffic_refresh_stationary',False)
                                      and (getattr(self,'_traffic_was_paused',False) or settled))
-            if due and not self._traffic_pause:
+            round_refresh=False
+            round_state=getattr(self,'_layered_traffic_round',None)
+            memo=getattr(self,'_layered_static_memo',None)
+            if not self._traffic_pause and round_state is not None and memo is not None:
+                from .multimodal_runtime import completed_traffic_round_needs_refresh
+                round_refresh=completed_traffic_round_needs_refresh(round_state,memo[2],
+                    getattr(self,'_traffic_run',None),getattr(self,'traffic_client',None),
+                    self.settings,time.monotonic())
+            if (due or round_refresh) and not self._traffic_pause:
                 unchanged=False
             elif not self._traffic_pause and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False

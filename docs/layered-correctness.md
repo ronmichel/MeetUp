@@ -963,3 +963,24 @@ A stronger new sample wins. Current refinement counters are preserved.
 The saved witness is an upper bound only, not a simultaneous proof
 over all traffic branches. This does not resolve rotation completion
 or the cost of repeatedly evaluating identical branches.
+
+### AP14c2b: snapshot-scoped comparison rounds
+
+Maintain a small set of compared feasible identities for the exact
+pinned traffic key (static generation, client, strategy/zoom, tile
+tokens/expiry and cache-only permission). Reset progress on evidence
+change; prefer unseen rows without displacing protected references
+or the previous verified winner. Static deferred configurations
+prevent round completion. All final-snapshot comparisons, including
+unverified ones, count as visits, not exclusions. A verified winner
+and a visit to every feasible identity allow local rotation to stop.
+Rows with deferred/unverified evidence remain retryable after 60 s
+when network work is enabled. Cache-only completion does not grant
+permission to fetch. Preserve the earliest expiry across the pinned
+snapshot, including evidence from losing windows. With an exhausted
+map, a completed unchanged round can reuse the prior public result;
+a new pinned tile identity or expiry reopens the round independent
+of Overpass throttling. Existing physical and continuous lower
+bounds and provisional publication rules are unchanged. This is
+completion of a bounded finite comparison round, not proof of
+global or continuous optimality. No PBF-dependent decisions.

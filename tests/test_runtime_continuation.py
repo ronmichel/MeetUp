@@ -104,6 +104,51 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertIsNone(remember_traffic_sample(key,current))
 
 
+    def test_round_completion_is_snapshot_scoped_and_retryable(self):
+        from test_traffic import Tile,Run
+        from tile_test.multimodal_runtime import (traffic_round_key,advance_traffic_round,
+            active_traffic_round,completed_traffic_round_needs_refresh)
+        from tile_test.multimodal_global import traffic_window
+        rows=tuple(('taxi',m) for m in ('taxi','car','walking'))
+        plan=NS(resume_token=object(),deferred=(rows[-1],),
+                branches=tuple(NS(reference_modes=m,feasible=True) for m in rows[:2]))
+        client=object();settings={'traffic_strategy':'vector'}
+        run=Run.start();run.snapshot={('vector',(13,1,1)):Tile((),300.)}
+        key=traffic_round_key(plan,run,client,settings,False)
+        def comparison(*modes,reason='local_within_tolerance',verified=True):
+            result=tuple(NS(branch=NS(reference_modes=m),verified=verified,
+                            traffic=NS(reason=reason)) for m in modes)
+            return NS(evaluated=result,chosen=NS(verified=True))
+        first=advance_traffic_round(None,key,plan,comparison(rows[0]),0.)
+        self.assertFalse(first.complete)
+        self.assertEqual(first.seen,{rows[0]})
+        second=advance_traffic_round(first,key,plan,comparison(rows[1]),1.)
+        self.assertFalse(second.complete)  # unevaluated static domain
+        plan.branches+=(NS(reference_modes=rows[-1],feasible=True),)
+        plan.deferred=()
+        selected,_=traffic_window(plan,protected=(rows[0],),preferred={rows[-1]},max_branches=2)
+        self.assertEqual(selected,(rows[0],rows[-1]))
+        done=advance_traffic_round(second,key,plan,comparison(rows[-1],reason='refresh_limit'),2.)
+        self.assertTrue(done.complete)
+        self.assertEqual(done.seen,set(rows))
+        self.assertEqual(done.retry,{rows[-1]})
+        self.assertEqual(done.retry_at,62.)
+        self.assertFalse(completed_traffic_round_needs_refresh(done,plan,run,client,settings,61.))
+        self.assertTrue(completed_traffic_round_needs_refresh(done,plan,run,client,settings,62.))
+        run.snapshot['vector',(13,1,1)]=Tile((),400.)
+        self.assertTrue(completed_traffic_round_needs_refresh(done,plan,run,client,settings,3.))
+        changed=traffic_round_key(plan,run,client,settings,False)
+        fresh=advance_traffic_round(done,changed,plan,comparison(rows[0]),3.)
+        self.assertEqual(fresh.seen,{rows[0]})
+        self.assertFalse(fresh.complete)
+        paused=traffic_round_key(plan,run,client,settings,True)
+        paused_done=advance_traffic_round(None,paused,plan,
+            comparison(*rows,reason='cache_only'),4.)
+        self.assertTrue(paused_done.complete)
+        self.assertIsNone(paused_done.retry_at)
+        self.assertIsNone(active_traffic_round(paused_done,changed,5.))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time
@@ -315,17 +360,38 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                     result,q=await refresh()
                     self.assertIs(q.resume_token,token)
                     self.assertIs(c.graph,graph)
-                    self.assertTrue(result['search_pending'])
+                    self.assertEqual(result['search_pending'],
+                                     result['multimodal_recovery_local_pending'])
                     self.assertFalse(q.pruned)
                     archived={b.reference_modes for b in q.branches
                               if isinstance(b,StaticBranchRecord) and b.feasible}
                     for _,_,window,out in comparisons:
                         seen.update(window)
                         replayed.update(archived.intersection(window))
-                    if not q.deferred and seen.issuperset(
-                            b.reference_modes for b in q.branches if b.feasible):break
+                    if result['multimodal_traffic_round_complete']:break
                 self.assertFalse(q.deferred)
                 self.assertEqual(len(q.branches),27)
                 self.assertTrue(seen.issuperset(b.reference_modes for b in q.branches if b.feasible))
                 self.assertTrue(replayed)
+                self.assertTrue(result['multimodal_traffic_round_complete'])
+                self.assertFalse(result['multimodal_recovery_local_pending'])
+                self.assertFalse(result['search_pending'])
+                self.assertFalse(result['within_tolerance'])
+                # An exhausted geographic search can now reuse its result
+                # until either evidence or retry policy changes.
+                c._traffic_run=Run.for_refresh(client,c.settings)
+                comparisons.clear()
+                stable=await c._calculate()
+                self.assertFalse(comparisons)
+                self.assertEqual(stable['travel_seconds'],result['travel_seconds'])
+                self.assertTrue(stable['multimodal_traffic_round_complete'])
+                # Replace a tile before its old expiry: the new pinned
+                # identity must reopen the comparison even with HTTP blocked.
+                tile=next(iter(tiles))
+                client.cache['vector',tile]=Tile((),time.monotonic()+120.)
+                reopened,q=await refresh()
+                self.assertIs(q.resume_token,token)
+                self.assertFalse(reopened['multimodal_traffic_round_complete'])
+                self.assertTrue(reopened['multimodal_recovery_local_pending'])
+                self.assertLessEqual(reopened['multimodal_traffic_round_seen'],5)
                 self.assertEqual(c.calls,[])

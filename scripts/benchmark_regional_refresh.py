@@ -87,6 +87,7 @@ def row(c,result,elapsed,case,mode,phase,fixed):
            loaded_edges=len(c.graph.edges) if c.graph is not None else 0,
            evaluations=result.get('search_evaluations'),
            graph_activations=result.get('graph_activations'),
+           preactivation_count=int(case=='equal_footprint' and phase=='cold'),
            map_budget_deferred=result.get('joint_map_budget_deferred',False),
            search_pending=result.get('search_pending',False),
            search_exhausted=result.get('search_exhausted',False),
@@ -150,6 +151,8 @@ async def expand(data,records,near,fixed,refreshes):
 
 async def run(args):
     data,records,starts,moved,near=fixture(args.side,args.spacing,args.people)
+    roads=sum(x['type']=='way' for x in data['elements'])
+    assert roads>=args.min_roads,(roads,args.min_roads)
     refs={m:await equal_footprint(data,records,starts,moved,m,args.fixed)
           for m in ('walking','car','taxi')}
     for i in range(3):
@@ -158,7 +161,7 @@ async def run(args):
         assert a<=b+.01,(i,a,b)
     expanded=await expand(data,records,near,args.fixed,args.refreshes)
     print('REGIONAL_DOMINANCE',json.dumps(dict(people=args.people,fixed=args.fixed,
-          tiles=len(records),raw_ways=sum(x['type']=='way' for x in data['elements']),
+          tiles=len(records),raw_ways=roads,
           equal_footprint_phases=3,expansion_refreshes=len(expanded),
           expansion_final_tiles=expanded[-1]['loaded_tiles'])),flush=True)
 
@@ -170,6 +173,7 @@ if __name__=='__main__':
     p.add_argument('--people',type=int,choices=(2,3,4),default=4)
     p.add_argument('--fixed',action='store_true')
     p.add_argument('--refreshes',type=int,default=4)
+    p.add_argument('--min-roads',type=int,default=0)
     a=p.parse_args()
     if a.side<15 or a.spacing<=5 or a.refreshes<2:p.error('Invalid regional fixture size')
     asyncio.run(run(a))

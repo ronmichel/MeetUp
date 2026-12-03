@@ -61,6 +61,22 @@ jobs:
           python scripts/benchmark_regional_refresh.py --side 41 --spacing 200 --people 4
           python scripts/benchmark_regional_refresh.py --side 41 --spacing 200 --people 3 --fixed
 
+  regional-stress:
+    name: Large regional Taxi refresh (100k+ roads)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - name: Regional fixed-target stress and same-footprint dominance
+        run: python scripts/benchmark_regional_refresh.py --side 225 --spacing 36 --people 3 --fixed --refreshes 2 --min-roads 100000
+
   performance:
     name: Compare synthetic walking-to-car switch
     if: github.event_name == 'pull_request'

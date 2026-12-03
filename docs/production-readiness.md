@@ -488,3 +488,15 @@ may wait. Existing normal factoring and valid strict lower-bound
 exclusions remain unchanged. Non-resumable evaluations keep the original
 five-row budget. This is branch scheduling, not a time guarantee or a
 new exclusion of recovery alternatives.
+
+## S12c: large regional stress gate
+
+A separate PR/manual CI job runs the same regional benchmark with a
+225 by 225 grid at 36 m spacing (over 100000 original synthetic roads),
+three participants including a fixed destination, three equal-footprint
+phases for all modes and two sparse-map Taxi refreshes. The benchmark
+asserts its actual road count, finite ETA and common-model dominance;
+no wall-clock pass threshold beyond the CI job timeout. Cold timing
+includes a deliberate initial map activation; report that separately
+from the coordinator's internal search activation counter. This is a
+large synthetic region, not a reconstruction of private live logs.

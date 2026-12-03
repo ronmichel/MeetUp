@@ -42,3 +42,12 @@ configuration or PBF provider is necessary. All other ordinary connected
 Walking/Car cases should retain their previous results. The differential
 check below is a first gate, not evidence for every legacy recovery
 case or live coordinator lifecycle.
+
+## K2: preserve available reference witnesses
+
+An already consumed rotation budget must not omit a newly evaluated pure
+reference or a newly discovered faster independent witness. Revalidate the
+protected identities before reusing a comparison window. This corrects an
+actual stale-window defect without increasing the five-branch limit.
+The pure-mode finite reference embedding is checked by the existing planner;
+the independent legacy/coordinator dominance gate remains mandatory in K8.

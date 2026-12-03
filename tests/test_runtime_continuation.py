@@ -149,6 +149,20 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertIsNone(active_traffic_round(paused_done,changed,5.))
 
 
+    def test_new_independent_reference_cannot_be_omitted_by_reused_window(self):
+        from tile_test.multimodal_runtime import select_traffic_window
+        modes=('taxi','taxi')
+        native,car,walk=('taxi','taxi'),('car','car'),('walking','walking')
+        a,b,c,d=('taxi','car'),('car','taxi'),('walking','taxi'),('taxi','walking')
+        plan=NS(branches=tuple(NS(reference_modes=m,feasible=True) for m in (native,car,walk,a,b,c,d)))
+        old=(native,car,walk,a,b)
+        safe=(NS(reference_modes=c),NS(travel_seconds=10.))
+        new,cursor=select_traffic_window(plan,modes,safe,old,0,a,False)
+        self.assertTrue({car,walk,c,a}<=set(new))
+        self.assertEqual(len(new),5)
+        self.assertEqual(select_traffic_window(plan,modes,safe,new,cursor,a,False),(new,cursor))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time

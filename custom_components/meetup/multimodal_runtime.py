@@ -253,6 +253,27 @@ def reference_modes_for_traffic(modes):
                  for replacement in ('car','walking'))
 
 
+def protected_traffic_modes(plan,modes,safe,previous_winner):
+    """The actual current reference witnesses, not last refresh's list."""
+    required=reference_modes_for_traffic(modes)
+    if safe is not None:required+=(safe[0].reference_modes,)
+    if previous_winner is not None:required+=(previous_winner,)
+    feasible={b.reference_modes for b in plan.branches if b.feasible}
+    return tuple(dict.fromkeys(m for m in required if m in feasible))
+
+
+def select_traffic_window(plan,modes,safe,old_window,cursor,winner,advance,preferred=None):
+    protected=protected_traffic_modes(plan,modes,safe,winner)
+    feasible={b.reference_modes for b in plan.branches if b.feasible}
+    # A resumed static batch can discover a new independent witness
+    # after this refresh consumed its rotation budget. Never keep a stale
+    # window that omits an available pure reference or that better witness.
+    if (advance or not old_window or not set(protected)<=set(old_window)
+            or not set(old_window)<=feasible):
+        return traffic_window(plan,cursor=cursor,protected=protected,preferred=preferred)
+    return old_window,cursor
+
+
 def compact_traffic_baseline(plan,modes,*,winner=None):
     # The best independent witness must never disappear when a faster
     # (but traffic-dependent) static candidate takes its place.
@@ -600,18 +621,13 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     if old_rotation is None or old_rotation[0] is not token:
                         old_rotation=(token,0,None,())
                     _,cursor,old_winner,old_window=old_rotation
-                    if not old_window or (getattr(c,'_layered_traffic_window_budget',0)
-                                          and not (old_round is not None and old_round.complete)):
-                        protected=(() if old_winner is None else (old_winner,))
-                        if safe is not None:protected+=(safe[0].reference_modes,)
-                        protected+=reference_modes_for_traffic(inp.mobile_values(inp.modes))
-                        unseen=None if old_round is None else {
-                            b.reference_modes for b in plan.branches if b.feasible
-                            and b.reference_modes not in old_round.seen}
-                        selected_modes,cursor=traffic_window(plan,cursor=cursor,
-                                                            protected=protected,preferred=unseen)
-                    else:
-                        selected_modes=old_window
+                    advance=bool(getattr(c,'_layered_traffic_window_budget',0)
+                                 and not (old_round is not None and old_round.complete))
+                    unseen=None if old_round is None else {
+                        b.reference_modes for b in plan.branches if b.feasible
+                        and b.reference_modes not in old_round.seen}
+                    selected_modes,cursor=select_traffic_window(plan,inp.mobile_values(inp.modes),
+                        safe,old_window,cursor,old_winner,advance,preferred=unseen)
                     traffic_plan=await execute(partial(restore_traffic_window,plan,profiles,selected_modes,
                         resume_token=token,open_nodes=index.nodes,cancel=cancel))
                     check_cancelled(cancel)

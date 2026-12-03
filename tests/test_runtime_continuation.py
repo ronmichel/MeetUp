@@ -288,9 +288,22 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
             # regression focused on actual map/traffic refresh scheduling.
             c.uncertainty=AsyncMock(return_value={})
             comparisons=[]
+            # Independently observe actual completed comparisons, including
+            # the FIRST refresh of a new snapshot. Never seed the expected
+            # set from the coordinator's own round ledger.
+            observed_key=None
+            observed_modes=set()
             async def compare(*args,**kwargs):
+                nonlocal observed_key
                 out=await refine_joint_domains(*args,**kwargs)
-                comparisons.append((args[2],args[5],kwargs.get('selected_modes'),out))
+                run,temporary=args[2],args[5]
+                key=(temporary.resume_token,bool(kwargs.get('cache_only')),
+                     frozenset((k,v.token,v.expires) for k,v in run.snapshot.items()))
+                if key!=observed_key:
+                    observed_modes.clear()
+                    observed_key=key
+                observed_modes.update(row.branch.reference_modes for row in out.evaluated)
+                comparisons.append((run,temporary,kwargs.get('selected_modes'),out))
                 return out
             async def refresh():
                 # _calculate is the real coordinator calculation; the HA
@@ -316,6 +329,12 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 # Same graph generation and same refresh must not rotate
                 # the traffic window more than once.
                 self.assertEqual(len({window for _,_,window,_ in comparisons}),1)
+                feasible={b.reference_modes for b in p.branches if b.feasible}
+                self.assertEqual(result['multimodal_traffic_round_seen'],len(observed_modes))
+                self.assertEqual(c._layered_traffic_round.seen,observed_modes)
+                self.assertTrue(observed_modes<=feasible)
+                self.assertEqual(result['multimodal_traffic_round_complete'],
+                                 bool(not p.deferred and feasible and feasible<=observed_modes))
                 return result,p
             with patch('tile_test.multimodal_runtime.refine_joint_domains',side_effect=compare):
                 first,p=await refresh()
@@ -355,7 +374,10 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                     for o in row.traffic.observations.values()))
                 self.assertGreater(closed['travel_seconds'],first['travel_seconds']+1e-7)
                 self.assertTrue(closed['multimodal_recovery_local_pending'])
-                seen=set();replayed=set()
+                # The closure refresh above already contributed to the
+                # new comparison round. Its rows must not be discarded
+                # merely because the following continuation loop starts now.
+                replayed=set()
                 for _ in range(35):
                     result,q=await refresh()
                     self.assertIs(q.resume_token,token)
@@ -366,12 +388,12 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                     archived={b.reference_modes for b in q.branches
                               if isinstance(b,StaticBranchRecord) and b.feasible}
                     for _,_,window,out in comparisons:
-                        seen.update(window)
                         replayed.update(archived.intersection(window))
                     if result['multimodal_traffic_round_complete']:break
                 self.assertFalse(q.deferred)
                 self.assertEqual(len(q.branches),27)
-                self.assertTrue(seen.issuperset(b.reference_modes for b in q.branches if b.feasible))
+                self.assertEqual(observed_modes,
+                                 {b.reference_modes for b in q.branches if b.feasible})
                 self.assertTrue(replayed)
                 self.assertTrue(result['multimodal_traffic_round_complete'])
                 self.assertFalse(result['multimodal_recovery_local_pending'])

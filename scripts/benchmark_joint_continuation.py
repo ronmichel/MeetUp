@@ -18,7 +18,7 @@ from benchmark_multimodal import grid,walking_profile,driving_profile,from_osm
 from meetup_bench.search import TileCoverage,point_tile
 from meetup_bench.multimodal_global import (plan_joint_domains,restore_traffic_window,
     StaticBranchRecord)
-from meetup_bench.multimodal_runtime import compact_traffic_baseline,static_resume_batch
+from meetup_bench.multimodal_runtime import compact_traffic_baseline,static_resume_batch,retain_traffic_baseline
 from meetup_bench.multimodal_domain_bounds import continuous_domain_bounds
 
 
@@ -97,7 +97,7 @@ def main():
     import sys
     rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss_mib=rss/(1024**2 if sys.platform=='darwin' else 1024)
-    replay_s=None
+    replay_s=None;retained_replay_s=None
     archived=next((b for b in plan.branches if isinstance(b,StaticBranchRecord) and b.feasible),None)
     if archived is not None:
         tick=time.perf_counter()
@@ -105,12 +105,20 @@ def main():
         replay_s=time.perf_counter()-tick
         restored=next(b for b in temp.branches if b.reference_modes==archived.reference_modes)
         assert abs(restored.lifted.result.travel_seconds-archived.finite_seconds)<=1e-6
-        del temp,restored
+        promoted=retain_traffic_baseline(plan,temp,modes,archived.reference_modes)
+        assert retained(promoted)['full_rows']<=5
+        tick=time.perf_counter()
+        reused=restore_traffic_window(promoted,pp,(archived.reference_modes,),resume_token=token,open_nodes=opens)
+        retained_replay_s=time.perf_counter()-tick
+        assert next(b for b in reused.branches if b.reference_modes==archived.reference_modes) is next(
+            b for b in promoted.branches if b.reference_modes==archived.reference_modes)
+        del temp,restored,promoted,reused
     report=dict(side=opt.side,retain_all=opt.retain_all,graph_build_s=build,
         edges=edges,old_edge_work_proxy=81*edges,open_nodes=len(opens),continuation_batch= batch,
         total_s=total,median_batch_s=statistics.median(r['batch_s'] for r in rows),
         max_batch_s=max(r['batch_s'] for r in rows),peak_process_rss_mib=rss_mib,
-        replay_one_archived_s=replay_s,completed=not plan.deferred,rows=rows)
+        replay_one_archived_s=replay_s,retained_winner_replay_s=retained_replay_s,
+        completed=not plan.deferred,rows=rows)
     with open(opt.output,'w',encoding='utf-8') as f:json.dump(report,f,indent=2)
     print(json.dumps(report,indent=2))
 

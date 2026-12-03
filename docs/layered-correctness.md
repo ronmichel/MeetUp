@@ -984,3 +984,20 @@ of Overpass throttling. Existing physical and continuous lower
 bounds and provisional publication rules are unchanged. This is
 completion of a bounded finite comparison round, not proof of
 global or continuous optimality. No PBF-dependent decisions.
+
+### AP14c3a: retain the previous traffic winner's static baseline
+
+The rotating comparison already protects the last verified winner,
+but when that identity was archived it previously reconstructed both
+reference and lifted static models on every visit. Promote the winning
+replayed *static* row into the existing five-row persistent ledger.
+The static best, pure references and best independent witness stay
+protected; at most one additional identity is protected within those
+same five slots. Subsequent recovery batches preserve it. Check the
+generation, recovery domain and archived finite time before promotion;
+only the temporary replay plan is accepted as the source, never the
+dynamic row or sampled result. No traffic evidence or old ETA is reused.
+A regression prohibits preparation calls when restoring the retained
+winner after another batch. The benchmark reports the retained lookup
+time separately from the original cold replay time; no fixed latency
+claim is made before measurement.

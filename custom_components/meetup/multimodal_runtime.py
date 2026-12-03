@@ -253,12 +253,37 @@ def reference_modes_for_traffic(modes):
                  for replacement in ('car','walking'))
 
 
-def compact_traffic_baseline(plan,modes):
+def compact_traffic_baseline(plan,modes,*,winner=None):
     # The best independent witness must never disappear when a faster
     # (but traffic-dependent) static candidate takes its place.
     safe=best_independent(plan)
     protected=reference_modes_for_traffic(modes)+(() if safe is None else (safe[0].reference_modes,))
+    if winner is not None:protected+=(winner,)
     return compact_static_ledger(compact_static_boundaries(plan),protected=protected)
+
+
+def retain_traffic_baseline(plan,temporary,modes,winner):
+    """Promote an archived winning STATIC row into the existing budget.
+
+    The temporary plan must be a replay of this exact generation. Never
+    retain a dynamic problem, overlay, result or Run here. Keep the
+    static best, independent witness and pure reference rows protected
+    as before; the traffic winner takes one of the same five slots.
+    """
+    if (plan.resume_token is None or temporary.resume_token is not plan.resume_token
+            or temporary.resume_profiles is not plan.resume_profiles
+            or temporary.resume_inputs!=plan.resume_inputs):
+        raise ValueError('Traffic baseline promotion generation changed')
+    old=next((b for b in plan.branches if b.reference_modes==winner),None)
+    if old is None or not old.feasible:raise ValueError('Missing traffic winner baseline')
+    if old.lifted is not None:return plan
+    restored=next((b for b in temporary.branches if b.reference_modes==winner),None)
+    if (restored is None or not restored.feasible or restored.lifted is None
+            or restored.reference.domain!=old.reference.domain
+            or abs(restored.lifted.result.travel_seconds-old.finite_seconds)>1e-6):
+        raise ValueError('Invalid restored traffic winner baseline')
+    promoted=replace(plan,branches=tuple(restored if b is old else b for b in plan.branches))
+    return compact_traffic_baseline(promoted,modes,winner=winner)
 
 
 def retain_static_witness(previous,current):
@@ -439,6 +464,9 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             c._layered_static_memo=(profiles,key,plan)
     else:
         token=previous.resume_token if resume else object() if resume_allowed else None
+        rotation_hint=getattr(c,'_layered_traffic_rotation',None)
+        retained_winner=(rotation_hint[2] if resume and rotation_hint is not None
+                         and rotation_hint[0] is token else None)
         def build_plan():
             car_expanded=inp.mobile_values(inp.car_expanded)
             p=plan_joint_domains(*args,car_expanded_radii=car_expanded,
@@ -453,7 +481,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     car_expanded,target_point=inp.target,clean=clean,open_nodes=index.nodes,
                     physical_geometry=True,cancel=cancel)
             p=replace(p,continuous_bounds=bounds)
-            if inp.traffic:return compact_traffic_baseline(p,inp.mobile_values(inp.modes)) if traffic_resume else p
+            if inp.traffic:return compact_traffic_baseline(p,inp.mobile_values(inp.modes),winner=retained_winner) if traffic_resume else p
             extra=refine_static(p)
             if resume:extra=retain_static_witness(previous.static_refinement,extra)
             return compact_static_ledger(replace(p,static_refinement=extra))
@@ -513,6 +541,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     joint_traffic=None
     traffic_sample=None
     traffic_round=None
+    retained_baseline=None
     all_no_car=bool(inp.traffic) and all(b.lifted is not None and not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
@@ -640,6 +669,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     if refinement.improved:chosen=refinement.chosen.payload
                 if rotation is not None and chosen.verified:
                     c._layered_traffic_rotation=(rotation[0],rotation[1],chosen.branch.reference_modes,rotation[3])
+                    retained_baseline=retain_traffic_baseline(plan,traffic_plan,
+                        inp.mobile_values(inp.modes),chosen.branch.reference_modes)
                 branch=chosen.branch;outcome=branch.lifted;traffic=chosen.traffic
                 static=traffic.static
                 problem=traffic.problem if traffic.problem is not None else outcome.problem
@@ -816,6 +847,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             c._layered_uncertainty_context=(profiles,inp,coverage.keys,index.nodes,
                 selected.point,selected.travel_seconds,model,object())
     check_cancelled(cancel)
+    if retained_baseline is not None:
+        c._layered_static_memo=(profiles,key,retained_baseline)
     c._layered_traffic_sample=traffic_sample
     c._layered_traffic_round=traffic_round
     if traffic_round is not None:

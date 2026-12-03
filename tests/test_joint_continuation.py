@@ -268,3 +268,38 @@ class JointContinuationTests(unittest.TestCase):
         self.assertEqual(replay.reference.domain,car.reference.domain)
         self.assertEqual(replay.lifted.problem.sources,car.lifted.problem.sources)
         self.assertEqual(replay.lifted.result,car.lifted.result)
+
+    def test_promoted_traffic_winner_needs_no_replay_after_continuation(self):
+        from unittest.mock import patch
+        from tile_test.multimodal_global import restore_traffic_window
+        from tile_test.multimodal_runtime import compact_traffic_baseline,retain_traffic_baseline,best_independent
+        from tile_test import multimodal_global as global_module
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        token=object()
+        kw=dict(self.kw,traffic_sources=(0,1,2),resume_token=token)
+        p=compact_traffic_baseline(plan_joint_domains(*self.args,**kw,max_branches=10),modes)
+        old_safe=best_independent(p)
+        row=next(b for b in p.branches if isinstance(b,StaticBranchRecord) and b.feasible)
+        window=(row.reference_modes,)
+        full=restore_traffic_window(p,pp,window,resume_token=token)
+        promoted=retain_traffic_baseline(p,full,modes,row.reference_modes)
+        self.assertLessEqual(sum(b.lifted is not None for b in promoted.branches),5)
+        self.assertEqual(p.best.lifted.result.travel_seconds,promoted.best.lifted.result.travel_seconds)
+        self.assertEqual(p.floors,promoted.floors)
+        self.assertEqual(p.unresolved,promoted.unresolved)
+        if old_safe is not None:
+            self.assertLessEqual(best_independent(promoted)[1].travel_seconds,old_safe[1].travel_seconds)
+        saved=next(b for b in promoted.branches if b.reference_modes==row.reference_modes)
+        self.assertIsNotNone(saved.lifted)
+        self.assertEqual(saved.lifted.result.travel_seconds,row.finite_seconds)
+        continued=compact_traffic_baseline(plan_joint_domains(*self.args,**kw,
+            max_branches=5,previous=promoted),modes,winner=row.reference_modes)
+        self.assertLessEqual(sum(b.lifted is not None for b in continued.branches),5)
+        self.assertLess(len(continued.deferred),len(promoted.deferred))
+        with patch.object(global_module,'prepare_local_problem',side_effect=AssertionError('replayed retained winner')):
+            restored=restore_traffic_window(continued,pp,window,resume_token=token)
+        self.assertIs(next(b for b in restored.branches if b.reference_modes==row.reference_modes),
+                      next(b for b in continued.branches if b.reference_modes==row.reference_modes))
+        with self.assertRaises(ValueError):
+            retain_traffic_baseline(p,plan_joint_domains(*self.args,**dict(kw,resume_token=object())),
+                                    modes,row.reference_modes)

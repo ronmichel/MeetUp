@@ -228,3 +228,21 @@ class JointTrafficTests(unittest.IsolatedAsyncioTestCase):
             await refine_joint_domains(None,{},fresh,None,None,p,{},selected_modes=(('taxi',),('taxi',)),_refine=fake)
         with self.assertRaises(ValueError):
             await refine_joint_domains(None,{},fresh,None,None,p,{},selected_modes=(('stationary',),),_refine=fake)
+
+    async def test_safe_floor_suppresses_only_current_snapshot_network_work(self):
+        from dataclasses import replace
+        p,run=self.fixture()
+        p=replace(p,floors=((('taxi',),1.),(('car',),12.),(('walking',),2.)))
+        calls=[]
+        async def fake(client,settings,r,matcher,execute,problem,profiles,*,cache_only,**kw):
+            calls.append((problem,cache_only))
+            if problem==('walking',) and not cache_only:r.snapshot['new']=object()
+            value=20. if problem==('taxi',) and r.snapshot else 10. if problem==('taxi',) else 12. if problem==('car',) else 30.
+            return NS(upper=NS(routes=(1,),travel_seconds=value),nominal=None)
+        out=await refine_joint_domains(None,{},run,None,None,p,{},_refine=fake)
+        self.assertIn((('car',),True),calls)
+        self.assertIn((('walking',),False),calls)
+        self.assertIn((('taxi',),True),calls)
+        self.assertEqual(out.chosen.branch.reference_modes,('car',))
+        self.assertEqual(len(out.evaluated),3)
+        self.assertEqual(len({r.snapshot for r in out.evaluated}),1)

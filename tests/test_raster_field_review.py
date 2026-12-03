@@ -86,7 +86,9 @@ class RasterReviewTests(unittest.TestCase):
         mod=fixtures.get_coordinator()
         out=mod.publication_data(example(traffic_status='partial',traffic_path_states={'raster_green':4,'unknown':1},traffic_green_nominal_individual_seconds=[12.123456,20.00001],traffic_green_upper_individual_seconds=[16.0001,20.00001]))
         self.assertTrue(out['route_available']);self.assertEqual(out['traffic_green_nominal_individual_seconds'],[12.123,20.]);self.assertEqual(out['traffic_green_upper_individual_seconds'],[16.001,20.001])
-        self.assertFalse(mod.publication_data(example(traffic_status='partial',traffic_path_states={'raster_needs_vector':4}))['route_available'])
+        unknown=mod.publication_data(example(traffic_status='partial',traffic_path_states={'raster_needs_vector':4}))
+        self.assertTrue(unknown['route_available'])
+        self.assertTrue(unknown['traffic_data_incomplete'])
 
     def test_translation_parity(self):
         p=Path(__file__).resolve().parents[1]/'custom_components'/'meetup';s=json.loads((p/'strings.json').read_text());de=json.loads((p/'translations'/'de.json').read_text())

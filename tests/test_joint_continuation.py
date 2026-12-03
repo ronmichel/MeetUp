@@ -245,10 +245,10 @@ class JointContinuationTests(unittest.TestCase):
 
     def test_archived_traffic_replay_preserves_wider_car_hypothesis(self):
         from tile_test.multimodal_global import restore_traffic_window
-        # Small nearest public road versus a longer component outside
-        # the initial radius, but within the wider Car comparison radius.
+        # No eligible road within the initial radius; recover the
+        # nearest vehicle root only in the wider Car radius.
         points=[xy(0),xy(10),xy(0,30),xy(500,30)]
-        pp=profiles(raw(points,[((1,2),{}),((3,4),{'maxspeed':'36'})]))
+        pp=profiles(raw(points,[((3,4),{'maxspeed':'36'})]))
         coverage=TileCoverage(frozenset({KEY}))
         args=(pp,coverage,(points[0],),('taxi',),(1.4,),(5.,100.),(100.,100.))
         token=object()
@@ -442,3 +442,36 @@ class JointContinuationTests(unittest.TestCase):
             self.assertIs(cache.solve(topo,problem,'nominal'),large)
             self.assertIs(cache.solve(topo,problem,'nominal'),large)
             self.assertEqual(solve.call_count,2)
+
+    def test_geometry_cache_reuses_unchanged_sources_not_old_recovery_results(self):
+        from unittest.mock import patch
+        from tile_test.multimodal_joint_recovery import RecoveryGeometryCache
+        from tile_test import multimodal_recovery as recovery
+        pp,coverage,points,modes,foot,normal,expanded=self.args
+        cache=RecoveryGeometryCache()
+        kw=dict(self.kw,_geometry_cache=cache,max_branches=5)
+        with patch.object(recovery,'strict_gps_choices',wraps=recovery.strict_gps_choices) as snap:
+            first=plan_joint_domains(*self.args,**kw)
+            count=snap.call_count
+            self.assertGreater(count,0)
+            again=plan_joint_domains(*self.args,**kw)
+            self.assertEqual(snap.call_count,count)
+            self.assertIsNot(again,first)
+            self.assertEqual(again.best.lifted.result.travel_seconds,first.best.lifted.result.travel_seconds)
+            # Keep the new root on the same road, inside the 0.1 m
+            # fixture radius; a diagonal 3 m offset has no valid snap.
+            moved=(xy(3),)+points[1:]
+            changed=plan_joint_domains(pp,coverage,moved,modes,foot,normal,expanded,**kw)
+            additional=snap.call_count-count
+            self.assertGreater(additional,0)
+            self.assertLess(additional,count)
+            cold=plan_joint_domains(pp,coverage,moved,modes,foot,normal,expanded,
+                **dict(self.kw,max_branches=5))
+            self.assertIsNotNone(changed.best)
+            self.assertIsNotNone(cold.best)
+            self.assertEqual(changed.best.lifted.result,cold.best.lifted.result)
+        self.assertLessEqual(len(cache.strict),128)
+        self.assertLessEqual(len(cache.zones),4)
+        strict,zones=cache.for_profiles(dict(pp))
+        self.assertEqual(strict,{})
+        self.assertEqual(zones,{})

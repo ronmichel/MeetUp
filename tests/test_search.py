@@ -23,6 +23,48 @@ class SearchTests(unittest.TestCase):
         s,w,n,e=tile_bbox(key)
         return ((s+n)/2,(w+e)/2)
 
+    def test_joint_attachment_scores_rank_only_within_route_tier(self):
+        from search_test.search import joint_frontier_plan,JOINT_COMPONENT,JOINT_SNAP,JOINT_ROUTE,JOINT_EXPLORATORY
+        from math import inf
+        component=Candidate((1,1),90.,(1000.,1000.))
+        snap=Candidate((1,2),80.,(1.,1000.))
+        unknown=Candidate((1,3),20.,(1000.,1000.))
+        known=Candidate((1,4),30.,(1000.,1000.))
+        expensive=Candidate((1,5),40.,(1000.,1000.))
+        exploratory=Candidate((1,6),200.,(1000.,1000.))
+        candidates=(unknown,expensive,known,exploratory,snap,component)
+        result=dict(upper_bound_seconds=100.,travel_seconds=100.,snap_m=(5.,5.),
+                    gps_snap_frontier_keys=(component.key,))
+        original=joint_frontier_plan(candidates,result,(10.,10.),0.)
+        ranked=joint_frontier_plan(candidates,result,(10.,10.),0.,
+                    attachment_scores={known.key:(35.,inf),expensive.key:(500.,inf),
+                                       exploratory.key:(1.,1.)})
+        self.assertEqual(ranked.ordered,(component,snap,known,unknown,expensive,exploratory))
+        self.assertEqual(ranked.tiers,original.tiers)
+        self.assertEqual(set(ranked.ordered),set(candidates))
+        self.assertEqual([ranked.tier(c) for c in ranked.ordered],
+                         [JOINT_COMPONENT,JOINT_SNAP,JOINT_ROUTE,JOINT_ROUTE,JOINT_ROUTE,JOINT_EXPLORATORY])
+        self.assertEqual(ranked.batch([known,unknown,expensive,exploratory]),[known,unknown,expensive])
+        result['multimodal_route_verified']=False
+        unverified=joint_frontier_plan(candidates,result,(10.,10.),0.,
+                                     attachment_scores={known.key:(35.,inf)})
+        self.assertEqual(unverified.tier(exploratory),JOINT_ROUTE)
+        self.assertEqual(set(unverified.ordered),set(candidates))
+
+    def test_joint_fixed_attachment_priority_respects_critical_source(self):
+        from search_test.search import joint_frontier_plan
+        from math import inf
+        # Fixed source 1 is the bottleneck, not source 0. A promising
+        # score on source 0 alone must not outrank a critical attachment.
+        a=Candidate((1,1),10.,(1000.,1000.,1000.),(10.,20.,0.))
+        b=Candidate((1,2),20.,(1000.,1000.,1000.),(20.,30.,0.))
+        result=dict(upper_bound_seconds=100.,travel_seconds=100.,
+                    individual_seconds=(10.,100.,0.),snap_m=(5.,5.,5.))
+        ranked=joint_frontier_plan((a,b),result,(10.,10.,0.),0.,
+                                    attachment_scores={a.key:(1.,inf,inf),b.key:(inf,40.,inf)})
+        self.assertEqual(ranked.ordered,(b,a))
+        self.assertEqual(ranked.tiers,joint_frontier_plan((a,b),result,(10.,10.,0.),0.).tiers)
+
     def test_sparse_hole_is_not_covered(self):
         row,col=self.key
         keys={(row+i,col+j) for i in range(-1,2) for j in range(-1,2)}-{self.key}

@@ -296,7 +296,8 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(second['traffic_snapshot_expired'])
             else:
                 self.assertEqual(len(c.traffic_client.calls),1)
-                self.assertFalse(second['route_available'])
+                self.assertTrue(second['route_available'])
+                self.assertTrue(second['traffic_data_incomplete'])
                 self.assertEqual(second['traffic_reason'],'cache_only')
                 self.assertEqual(second['traffic_status'],'paused_or_cache_only')
                 # A new matcher/graph must not override the stationary policy.
@@ -304,7 +305,8 @@ class CoordinatorExpiryTests(unittest.IsolatedAsyncioTestCase):
                 for _ in range(3):
                     c._http_ready_changed=True
                     paused=await c._async_update_data()
-                    self.assertFalse(paused['route_available'])
+                    self.assertTrue(paused['route_available'])
+                    self.assertTrue(paused['traffic_data_incomplete'])
                     self.assertEqual(paused['traffic_reason'],'cache_only')
                 self.assertIsNotNone(c._traffic_matcher)
                 self.assertEqual(len(c.traffic_client.calls),1)

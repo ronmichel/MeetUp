@@ -89,12 +89,13 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(features[0]['properties']['purpose'],'gps_correction')
             self.assertEqual(features[-1]['properties']['mode'],'car')
 
-    def test_hidden_and_pending_route_geometry_removed(self):
+    def test_incomplete_route_geometry_retained_and_pending_removed(self):
         data=published_route([20.,30.],travel_modes=['car','walking'],
             traffic_enabled=[True,False],route_geometry=[[],[]],traffic_status='unavailable')
         out=publication_data(data)
-        self.assertFalse(out['route_available'])
-        self.assertNotIn('route_geometry',out)
+        self.assertTrue(out['route_available'])
+        self.assertTrue(out['traffic_data_incomplete'])
+        self.assertEqual(out['route_geometry'],data['route_geometry'])
         out=publication_data({**data,'traffic_enabled':[False,False],'mode_change_pending':True})
         self.assertNotIn('route_geometry',out)
 

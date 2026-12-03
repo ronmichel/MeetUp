@@ -153,6 +153,44 @@ def geometric_lower_seconds(points, speeds, result=None):
                    for i,j in combinations(range(len(points)),2)))
 
 
+def joint_geometric_lower_seconds(points,speeds,radii):
+    """Additional global weighted chord-ball lower bound for 2–4 sources.
+
+    For any common meeting point x and normalized nonnegative weights w,
+    sum_i w_i |p_i-x|^2 >= sum_{i<j} w_i w_j |p_i-p_j|^2.
+    Arrival by T requires |p_i-x| <= v_i*T + r_i (arc distance
+    bounds chord distance). Solve the resulting quadratic necessary
+    inequality for T. No loaded topology or GPS-root identity assumed.
+    Fixed targets already have their exact geometric lower bound.
+    """
+    points=tuple(points);speeds=tuple(speeds);radii=tuple(radii)
+    if len(points)!=len(speeds) or len(points)!=len(radii):
+        raise ValueError('Joint geometry dimension mismatch')
+    lower=geometric_lower_seconds(points,speeds,{'gps_free_snap_m':radii})
+    if len(points)<3 or 0 in speeds:return lower
+    # Outward rounding margin on balls, inward margin on chords.
+    # Work in squared metres; use the stable positive quadratic root.
+    chords={(i,j):max(0.,2*R*sin(distance(points[i],points[j])/(2*R))-.01)**2
+            for i,j in combinations(range(len(points)),2)}
+    radii=tuple(r+.01 for r in radii)
+    for count in range(3,len(points)+1):
+        for subset in combinations(range(len(points)),count):
+            # Each weighting is independently admissible. Inverse-speed
+            # weights help when one participant is much slower.
+            for power in (0,1,2):
+                raw=tuple((min(speeds[i] for i in subset)/speeds[i])**power for i in subset)
+                total=sum(raw);w=tuple(v/total for v in raw)
+                variance=sum(w[a]*w[b]*chords[i,j] for a,i in enumerate(subset)
+                             for b,j in enumerate(subset) if a<b)
+                c=variance-sum(w[a]*radii[i]**2 for a,i in enumerate(subset))
+                if c<=0:continue
+                a=sum(w[k]*speeds[i]**2 for k,i in enumerate(subset))
+                b=sum(w[k]*speeds[i]*radii[i] for k,i in enumerate(subset))
+                root=c/(sqrt(b*b+a*c)+b)
+                lower=max(lower,max(0.,root-.01/min(speeds)))
+    return lower
+
+
 def select_time_result(exact, points, boundary, tolerance_seconds, speeds):
     """Use a single global time-error budget including optional hysteresis."""
     if exact is None:

@@ -73,6 +73,25 @@ def speed_kmh(tags, direction):
     return default
 
 
+def traffic_speed_cap_kmh(tags,direction):
+    """Separate modeled speed ceiling from the static reference speed.
+
+    Explicit numeric/directional limits and recognized symbolic limits
+    already determine the reference speed. For absent limits, a road
+    class's assumed free-flow speed is NOT a legal maximum. Permit
+    absolute observations up to the physical model cap. Do not invent
+    a higher limit for an unresolved explicit/conditional limit or a
+    living street. The model cap is not a statement of local traffic law.
+    """
+    base=speed_kmh(tags,direction)
+    value=tags.get('maxspeed:'+direction,tags.get('maxspeed','')).strip().lower()
+    if any(k.startswith('maxspeed') and k.endswith(':conditional') for k in tags):
+        return base
+    if tags['highway']=='living_street':return base
+    if value=='none' and tags['highway']=='motorway':return CAR_CAP_KMH
+    return base if value else CAR_CAP_KMH
+
+
 def directions(tags):
     direction=tags.get('oneway:motorcar',tags.get('oneway:motor_vehicle',tags.get('oneway:vehicle',tags.get('oneway',
                   'yes' if tags.get('junction')=='roundabout' or tags.get('highway') in ('motorway','motorway_link') else 'no'))))
@@ -103,6 +122,14 @@ class Arc:
     base_time_s: float  # seconds at the profile reference speed
     way: int = 0
     road: str = ""
+    # None preserves the supplied static ceiling for abstract/synthetic
+    # profiles. OSM driving arcs always carry an explicit modeled cap.
+    traffic_cap_kmh: float | None = None
+
+    @property
+    def traffic_floor_s(self):
+        if self.traffic_cap_kmh is None:return self.base_time_s
+        return min(self.base_time_s,self.length*3.6/self.traffic_cap_kmh)
 
 
 @dataclass
@@ -114,6 +141,13 @@ class Profile:
     unsupported: int = 0
     target_edges: frozenset | None = None
     gps_edges: frozenset | None = None
+
+    @cached_property
+    def speedup_floor_times(self):
+        # Only arcs on which actual absolute observations could improve
+        # the reference speed. Immutable for this profile generation.
+        return MappingProxyType({(a.edge,a.forward):a.traffic_floor_s for a in self.arcs
+                                 if a.traffic_floor_s<a.base_time_s*(1.-1e-12)})
 
     @cached_property
     def gps_component_state(self):
@@ -313,6 +347,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
         if not (f or b): continue
         forward_cost=3.6/speed_kmh(t,'forward') if f else 0.
         backward_cost=3.6/speed_kmh(t,'backward') if b else 0.
+        forward_cap=traffic_speed_cap_kmh(t,'forward') if f else None
+        backward_cap=traffic_speed_cap_kmh(t,'backward') if b else None
         can_stop=stop_allowed(t)
         can_gps=gps_road_allowed(t)
         for i,(u,v) in enumerate(zip(el['nodes'],el['nodes'][1:])):
@@ -323,8 +359,8 @@ def driving_profile(raw, previous=None, incremental=False, *, shared_state=None,
             length=distance(nodes[u],nodes[v])
             if length<=1e-5: continue
             j=len(edges); edges.append(Edge(u,v,length,f,b)); used.update((u,v))
-            if f: arcs.append(Arc(j,True,u,v,length,length*forward_cost,el['id'],t['highway']))
-            if b: arcs.append(Arc(j,False,v,u,length,length*backward_cost,el['id'],t['highway']))
+            if f: arcs.append(Arc(j,True,u,v,length,length*forward_cost,el['id'],t['highway'],forward_cap))
+            if b: arcs.append(Arc(j,False,v,u,length,length*backward_cost,el['id'],t['highway'],backward_cap))
             if can_stop: stops.update((u,v)); eligible.add(j)
             if can_gps: gps_eligible.add(j)
     profile=Profile(Graph({n:nodes[n] for n in used},edges),tuple(arcs),frozenset(stops),dict(rules),unsupported)
@@ -385,40 +421,28 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
 
 
 def strict_gps_choices(profile,p,radius,diagnostics=None,*,comparison_radius=None):
-    """Choose the nearest projection of the longest discovered local network.
+    """Select the closest suitable public road as the vehicle hypothesis.
 
-    Examine eligible public projections in increasing distance order.
-    A farther component replaces the current one only if its exact
-    connected road length is greater. Unrelated remote components with
-    no projection inside the bounded comparison radius cannot win.
-    No route time, target, traffic or provider participates in this choice.
-
-    A normal-radius attempt may return no root when the winning public
-    network has its nearest projection in the configured wider radius.
-    The existing staged recovery then admits that actual wider GPS root.
-    A new loaded graph generation repeats the comparison.
+    The configured comparison radius remains an envelope for recovery
+    and conservative geographic bounds; it must not displace a valid
+    normal-radius root. Component length describes loaded map coverage,
+    not vehicle position. Alternative components remain diagnostic
+    evidence, not free alternative roots chosen by their route time.
     """
-    search_radius=radius if comparison_radius is None else max(radius,comparison_radius)
-    components,_,lengths=profile.gps_component_state
+    components,_,_=profile.gps_component_state
     eligible=profile.gps_edges
-    found=radius_snaps(profile.graph,p,search_radius,physical_connector=False)
+    found=radius_snaps(profile.graph,p,radius,physical_connector=False)
     public=[c for c in found if eligible is None or c[0] in eligible]
-    selected=None;winner=None;seen=set()
-    for c in public:
-        comp=components[profile.graph.edges[c[0]].u]
-        if comp in seen:continue
-        seen.add(comp)
-        if winner is None or lengths[comp]>lengths[winner]:
-            selected=c;winner=comp
-    competing=seen-{winner}
-    active=selected if selected is not None and selected[2]<=radius else None
+    selected=public[0] if public else None
+    winner=components[profile.graph.edges[selected[0]].u] if selected is not None else None
+    competing={components[profile.graph.edges[c[0]].u] for c in public}-{winner}
     if diagnostics is not None:
         diagnostics.update(projected=len(found),public=len(public),excluded=len(found)-len(public),
             outside_main=sum(components[profile.graph.edges[c[0]].u]!=winner for c in public),
-            nearest_public_m=public[0][2] if public else None,
-            selected_m=active[2] if active else None,competing_components=len(competing),
+            nearest_public_m=selected[2] if selected else None,
+            selected_m=selected[2] if selected else None,competing_components=len(competing),
             open_components=0,frontier_cells=0)
-    return ([active] if active is not None else []),competing
+    return ([selected] if selected is not None else []),competing
 
 
 def gps_component_frontier(profile,competing,open_nodes,candidates,*,cancel=None):
@@ -869,7 +893,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # An open competing component can still join the public network
             # when the OSM coverage grows. Never certify the snap meanwhile.
             if coverage is not None:
-                if comparison[i]>radii[i]:
+                if not found and comparison[i]>radii[i]:
                     from .search import SAFETY_M
                     if not coverage.contains(points[i]) or coverage.clearance(points[i])<=comparison[i]+SAFETY_M:
                         gps_network_pending=True

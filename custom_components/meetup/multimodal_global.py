@@ -9,7 +9,8 @@ from math import inf, isfinite
 
 from .cancellation import check_cancelled
 from .multimodal_joint_recovery import (JointRecoveryBranch, iter_joint_recoveries,
-                                        lift_reference_problem, reference_configurations, reference_lower_bounds)
+                                        lift_reference_problem, reference_configurations, reference_lower_bounds, normal_domain_dominance,
+                                        partial_normal_subsumed)
 from .multimodal_adapters import prepare_local_problem
 from .traffic.multimodal import refine,SharedTrafficCosts,SharedTrafficSolves
 
@@ -45,6 +46,9 @@ class JointPlan:
     resume_profiles: object = field(default=None,repr=False,compare=False)
     resume_inputs: object = field(default=None,repr=False,compare=False)
     replay_static: bool = field(default=False,repr=False,compare=False)
+    # Subset of pruned rows: represented by the native normal domain,
+    # not discarded by their geometric floors.
+    normal_subsumed: tuple = ()
 
     @property
     def native(self):
@@ -129,7 +133,7 @@ def compact_static_ledger(plan,*,max_full=5,protected=()):
 def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_radii,
                        *,car_expanded_radii,target_point=None,traffic_sources=(),
                        tolerance=0.,max_branches=5,physical_geometry=False,cancel=None,
-                       previous=None,resume_token=None,**kwargs):
+                       previous=None,resume_token=None,factor_normal=False,_disable_floor_pruning=False,**kwargs):
     """Native, all-Car and all-Walking references first, then mixed cases.
 
     Keep every configuration's geometry floor, including pruned, failed
@@ -137,7 +141,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     Pure-mode references are pruned only by strict dominance, not by
     tolerance. A static incumbent may prune only without traffic. With
     traffic, keep alternative branches alive even if the native static
-    route is already excellent. Never union conditional per-person roots.
+    route is already excellent, except for proven normal-domain containment.
+    Never union conditional per-person recovery roots.
     A continuation evaluates at most max_branches NEW configurations.
     Its caller must keep the graph, coverage, candidate/open-node sets,
     eligibility and costs immutable for the lifetime of resume_token.
@@ -149,6 +154,8 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     """
     if type(max_branches) is not int or max_branches<1 or not isfinite(tolerance) or tolerance<0:
         raise ValueError('Invalid joint domain budget')
+    if _disable_floor_pruning and (previous is not None or resume_token is not None):
+        raise ValueError('Unpruned comparison cannot resume a production ledger')
     points=tuple(map(tuple,points));modes=tuple(modes);walking_mps=tuple(walking_mps)
     normal=tuple(normal_radii);expanded=tuple(expanded_radii);car_expanded=tuple(car_expanded_radii)
     traffic_sources=frozenset(traffic_sources)
@@ -161,9 +168,12 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     signature=None if resume_token is None else (
         points,modes,walking_mps,normal,expanded,car_expanded,
         None if target_point is None else tuple(target_point),traffic_sources,
-        tolerance,physical_geometry,coverage.keys)
+        tolerance,physical_geometry,coverage.keys,bool(factor_normal))
     branches=[];deferred=[];pruned=[];upper=inf;stats={'solves':0,'cache_hits':0}
-    completed=set()
+    completed=set();normal_subsumed=[]
+    try_factor=bool(factor_normal and previous is None and modes.count('taxi')>=2
+        and max_branches>=len(first) and kwargs.get('clean',True) and not kwargs.get('defer_wide',False)
+        and all(kwargs.get(k) is None for k in ('overlay','allowed_arcs','stop_ranges')))
     if previous is not None:
         if (resume_token is None or previous.resume_token is not resume_token
                 or previous.resume_profiles is not profiles
@@ -171,6 +181,7 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
                 or previous.floors!=tuple(floors.items())):
             raise ValueError('Joint continuation generation changed')
         branches=list(previous.branches);pruned=list(previous.pruned)
+        normal_subsumed=list(previous.normal_subsumed)
         rows=[b.reference_modes for b in branches]+pruned+list(previous.deferred)
         if len(rows)!=len(configurations) or set(rows)!=set(configurations):
             raise ValueError('Invalid joint continuation ledger')
@@ -180,10 +191,13 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
     initial_count=len(branches)
     def admit(row):
         if row in completed:return False
+        if row in normal_subsumed:
+            pruned.append(row);return False
         # The pure-mode references enforce strict dominance, not merely
         # dominance within the user's optimization tolerance.
         threshold=upper if row in first else upper-tolerance
-        if not traffic_sources and isfinite(upper) and floors[row]>=threshold:
+        if (not _disable_floor_pruning and not traffic_sources and isfinite(upper)
+                and floors[row]>=threshold and not (try_factor and row in first)):
             pruned.append(row);return False
         if len(branches)-initial_count>=max_branches:
             deferred.append(row);return False
@@ -196,12 +210,23 @@ def plan_joint_domains(profiles,coverage,points,modes,walking_mps,normal_radii,e
             value=branch.lifted.result.travel_seconds
             if floors[branch.reference_modes]>value+1e-7:raise ValueError('Joint geometry exceeds feasible witness')
             upper=min(upper,value)
+        if try_factor and len(branches)==len(first):
+            if normal_domain_dominance(profiles,branches,modes,normal,cancel=cancel,stats=stats,
+                                       before_solve=kwargs.get('_charge_solve'),after_solve=kwargs.get('_charge_result'),
+                                       solve_complete=kwargs.get('_solve_complete')):
+                normal_subsumed.extend(row for row in configurations if row not in first)
+            else:
+                normal_subsumed.extend(partial_normal_subsumed(profiles,branches,modes,normal,cancel=cancel,stats=stats,
+                                                                   before_solve=kwargs.get('_charge_solve'),after_solve=kwargs.get('_charge_result'),
+                                                                   solve_complete=kwargs.get('_solve_complete')))
+            try_factor=False
     return JointPlan(configurations,tuple(branches),tuple(floors.items()),tuple(deferred),tuple(pruned),stats['solves'],stats['cache_hits'],
                      resume_token=resume_token,resume_profiles=profiles if resume_token is not None else None,
                      resume_inputs=signature if resume_token is not None else None,
                      replay_static=bool(resume_token is not None and
                          all(kwargs.get(k) is None for k in ('overlay','allowed_arcs','stop_ranges'))
-                         and (previous is None or previous.replay_static)))
+                         and (previous is None or previous.replay_static)),
+                     normal_subsumed=tuple(normal_subsumed))
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +278,7 @@ def restore_traffic_window(plan,profiles,selected_modes,*,resume_token,open_node
     if (resume_token is None or plan.resume_token is not resume_token
             or plan.resume_profiles is not profiles or not plan.replay_static):
         raise ValueError('Invalid traffic replay generation')
-    points,modes,foot,_,_,_,target,traffic,_,_,_=plan.resume_inputs
+    points,modes,foot,_,_,_,target,traffic,_,_,_,_=plan.resume_inputs
     if not traffic:raise ValueError('Traffic replay requires traffic sources')
     selected=tuple(selected_modes)
     if (type(max_branches) is not int or max_branches<1 or not selected
@@ -376,6 +401,7 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
     omitted=tuple(b.reference_modes for b in plan.branches
                   if b.feasible and b.reference_modes not in selected_set)
     max_requests=run.max_requests;max_iterations=run.max_iterations
+    floors=dict(plan.floors)
     async def evaluate(branch,*,cached,hint=()):
         check_cancelled(cancel)
         async def gate(candidate):return await before_fetch(branch,candidate)
@@ -398,7 +424,16 @@ async def refine_joint_domains(client,settings,run,matcher,execute,plan,profiles
             # Round up so an existing budget of one can make progress.
             run.max_requests=run.requests+(max(0,max_requests-run.requests)+remaining-1)//remaining
             run.max_iterations=run.iterations+(max(0,max_iterations-run.iterations)+remaining-1)//remaining
-            rows.append(await evaluate(branch,cached=cache_only,hint=previous_witness if i==0 else ()))
+            # Only a physical/continuous floor can suppress network work
+            # for a branch. Its finite optimistic solve is NOT such a floor.
+            # A previously verified upper counts only on the current
+            # immutable snapshot. The final pass still rechecks stale rows.
+            generation=versions.read(run)
+            incumbent=min((r.result.travel_seconds for r in rows
+                           if r.verified and r.snapshot==generation),default=inf)
+            dominated=(isfinite(incumbent) and floors[branch.reference_modes]>=incumbent)
+            rows.append(await evaluate(branch,cached=cache_only or dominated,
+                                       hint=previous_witness if i==0 else ()))
     finally:
         run.max_requests=max_requests;run.max_iterations=max_iterations
     final=versions.read(run)

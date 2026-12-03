@@ -393,7 +393,8 @@ class _Search:
 
 def solve_local(profiles, sources, *, target_point=None, target_attachments=None,
                 overlay=None, allowed_arcs=None, stop_ranges=None, open_nodes=(),
-                continuous_alight=False, geometric=False, reverse_potential=True, early_interior=True, cancel=None):
+                continuous_alight=False, geometric=False, reverse_potential=True, early_interior=True,
+                fixed_potentials=None,cancel=None):
     """Synchronized label-setting search on explicit transfer layers.
 
     Moving: exact continuous minimax on shared terminal segments in the
@@ -439,7 +440,11 @@ def solve_local(profiles, sources, *, target_point=None, target_attachments=None
         if fixed:return distance(p,target_point)*(1.-1e-9)
         return tuple(max(0.,distance(p,b[0])-b[1])*(1.-1e-9) if b is not None else 0. for b in balls)
     potentials=[None]*len(sources)
-    if fixed and geometric and reverse_potential:
+    if fixed_potentials is not None:
+        if not fixed or not geometric or len(fixed_potentials)!=len(sources) or overlay is not None or any(s.traffic for s in sources):
+            raise ValueError('External potential requires a static geometric fixed-goal solve')
+        potentials=list(fixed_potentials)
+    elif fixed and geometric and reverse_potential:
         from .multimodal_potential import fixed_potential,monotone_overlay
         for i,source in enumerate(sources):
             if sum(len(p.graph.edges) for p in profiles.values())>=1000 and monotone_overlay(overlay if source.traffic else None):

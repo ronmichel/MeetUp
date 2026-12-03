@@ -25,7 +25,7 @@ from .connector import ConnectorGuard
 from .tiles import record_fingerprint
 
 _LOGGER=logging.getLogger(__name__)
-MAGIC=b'MUPR\x04'
+MAGIC=b'MUPR\x05'
 KINDS=('walking','car','mixed')
 ROADS=tuple(sorted(ROAD_SPEED))
 OBSTACLES=('point','barrier','motorroad')
@@ -36,7 +36,7 @@ MAX_ITEMS=1_200_000
 U32=struct.Struct('<I')
 NODE=struct.Struct('<qdd')
 EDGE=struct.Struct('<qqdBB')
-ARC=struct.Struct('<IBdqB')
+ARC=struct.Struct('<IBdqBd')
 ID=struct.Struct('<q')
 BYTE=struct.Struct('<B')
 
@@ -78,7 +78,7 @@ class Writer:
         self.rows(BYTE,len(guard.kinds),((OBSTACLES.index(k),) for k in guard.kinds))
     def car(self,p):
         self.guarded_graph(p.graph)
-        self.rows(ARC,len(p.arcs),((a.edge,int(a.forward),a.base_time_s,a.way,ROADS.index(a.road)) for a in p.arcs))
+        self.rows(ARC,len(p.arcs),((a.edge,int(a.forward),a.base_time_s,a.way,ROADS.index(a.road),a.traffic_cap_kmh or 0.) for a in p.arcs))
         self.rows(ID,len(p.stops),((n,) for n in sorted(p.stops)))
         self.rows(U32,len(p.target_edges),((j,) for j in sorted(p.target_edges)))
         gps=p.gps_edges if p.gps_edges is not None else range(len(p.graph.edges))
@@ -154,14 +154,17 @@ class Reader:
         return graph
     def car(self):
         graph=self.guarded_graph('car');arcs=[];seen=set()
-        for j,forward,cost,way,road in self.rows(ARC):
+        for j,forward,cost,way,road,cap in self.rows(ARC):
             if j>=len(graph.edges) or forward not in (0,1) or (j,forward) in seen:
                 raise ValueError('Invalid prepared arc')
             e=graph.edges[j];f=bool(forward)
             if not (e.forward if f else e.backward) or not isfinite(cost) or cost<e.length*3.6/CAR_CAP_KMH*(1-1e-12):
                 raise ValueError('Invalid prepared arc cost')
+            if (not isfinite(cap) or not 0.<=cap<=CAR_CAP_KMH or
+                    (cap and cost<e.length*3.6/cap*(1.-1e-12))):
+                raise ValueError('Invalid prepared traffic speed ceiling')
             seen.add((j,forward))
-            arcs.append(Arc(j,f,e.u if f else e.v,e.v if f else e.u,e.length,cost,way,ROADS[road]))
+            arcs.append(Arc(j,f,e.u if f else e.v,e.v if f else e.u,e.length,cost,way,ROADS[road],cap or None))
         if len(arcs)!=sum(int(e.forward)+int(e.backward) for e in graph.edges):
             raise ValueError('Incomplete prepared arcs')
         stops=frozenset(n for n, in self.rows(ID))

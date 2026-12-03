@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace as NS
 
 import test_tiles
-from tile_test.multimodal_runtime import static_resume_allowed,static_resume_batch,recovery_can_continue,retain_static_witness
+from tile_test.multimodal_runtime import static_resume_allowed,static_resume_batch,initial_recovery_batch,recovery_can_continue,retain_static_witness
 from tile_test.multimodal_joint_refinement import JointRefinement
 
 
@@ -18,11 +18,14 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertFalse(static_resume_allowed(pp,inp,True,False))
         inp.traffic=()
         self.assertEqual(static_resume_batch(pp),5)
+        self.assertEqual(initial_recovery_batch(pp,resumable=True),5)
         pp['car'].graph.edges=range(100000)
         self.assertTrue(static_resume_allowed(pp,inp,True,False))
         self.assertEqual(static_resume_batch(pp),1)
         pp['car'].graph.edges=range(1000000)
         self.assertEqual(static_resume_batch(pp),1)
+        self.assertEqual(initial_recovery_batch(pp,resumable=True),3)
+        self.assertEqual(initial_recovery_batch(pp,resumable=False),5)
 
     def test_local_pending_uses_loaded_gap_not_geographic_certificate(self):
         plan=NS(deferred=(1,),resume_token=object(),best=None,
@@ -149,7 +152,86 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertIsNone(active_traffic_round(paused_done,changed,5.))
 
 
+    def test_new_independent_reference_cannot_be_omitted_by_reused_window(self):
+        from tile_test.multimodal_runtime import select_traffic_window
+        modes=('taxi','taxi')
+        native,car,walk=('taxi','taxi'),('car','car'),('walking','walking')
+        a,b,c,d=('taxi','car'),('car','taxi'),('walking','taxi'),('taxi','walking')
+        plan=NS(branches=tuple(NS(reference_modes=m,feasible=True) for m in (native,car,walk,a,b,c,d)))
+        old=(native,car,walk,a,b)
+        safe=(NS(reference_modes=c),NS(travel_seconds=10.))
+        new,cursor=select_traffic_window(plan,modes,safe,old,0,a,False)
+        self.assertTrue({car,walk,c,a}<=set(new))
+        self.assertEqual(len(new),5)
+        self.assertEqual(select_traffic_window(plan,modes,safe,new,cursor,a,False),(new,cursor))
+
+
+    def test_scoped_geographic_stop_requires_current_physical_witness(self):
+        from tile_test.multimodal_runtime import geographic_work_satisfied
+        kw=dict(sealed=True,pending=False,recovery_pending=False,verified=True,
+                assumed_position=False,lower=10.,upper=12.,tolerance=2.)
+        self.assertTrue(geographic_work_satisfied(**kw))
+        for change in (dict(sealed=False),dict(pending=True),dict(recovery_pending=True),
+                       dict(verified=False),dict(assumed_position=True),dict(upper=None),
+                       dict(lower=13.),dict(lower=9.)):
+            self.assertFalse(geographic_work_satisfied(**dict(kw,**change)))
+
+
+    def test_previous_point_rechecks_exact_terminal_and_current_limit(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        from tile_test.multimodal_runtime import previous_point_candidate
+        a,b,mid=xy(-100),xy(100),xy(0)
+        pp=profiles(raw((a,mid,b),[((1,2,3),{'maxspeed':'30'})]))
+        p=prepare_local_problem(pp,(a,b),('taxi','taxi'),(1.4,1.4),(.1,.1))
+        preferred=previous_point_candidate(pp,p,('taxi','taxi'),mid,1000.)
+        self.assertIsNotNone(preferred)
+        fixed,route=preferred
+        self.assertEqual(fixed.target_point,mid)
+        self.assertTrue(route.routes)
+        self.assertIsNone(previous_point_candidate(pp,p,('taxi','taxi'),mid,0.))
+        self.assertIsNone(previous_point_candidate(pp,p,('taxi','taxi'),xy(0,100),1000.))
+
+
+    def test_nominal_estimate_and_verified_upper_are_independent(self):
+        from tile_test.multimodal_runtime import faster_nominal_row
+        def row(seconds,routes=(1,)):
+            return NS(traffic=NS(nominal=NS(travel_seconds=seconds,routes=routes)))
+        a,b,c=row(30.),row(20.),row(1.,())
+        comparison=NS(evaluated=(a,b,c,NS(traffic=NS(nominal=None))))
+        self.assertIs(faster_nominal_row(comparison,40.,lambda r:True),b)
+        self.assertIs(faster_nominal_row(comparison,40.,lambda r:r is a),a)
+        self.assertIsNone(faster_nominal_row(comparison,20.,lambda r:True))
+        self.assertIsNone(faster_nominal_row(None,40.,lambda r:True))
+
+    def test_missing_traffic_is_not_observed_interval_uncertainty(self):
+        from tile_test.traffic.optimization import traversal_coverage,missing_cost_advantage
+        from tile_test.traffic.matching import Observation
+        segment=(0,True,0.,1.)
+        self.assertEqual(traversal_coverage({},[segment]),(True,True,False))
+        self.assertTrue(missing_cost_advantage({},[segment]))
+        green=Observation(10.,10.,14.,'raster_green')
+        self.assertFalse(missing_cost_advantage({(0,True):green},[segment]))
+        self.assertEqual(traversal_coverage({(0,True):green},[segment]),(False,False,True))
+        vector=Observation(10.,10.,10.,'vector',covered=((0.,.6),),fallback=((.6,1.),))
+        self.assertFalse(traversal_coverage({(0,True):vector},[(0,True,0.,.5)])[0])
+        self.assertTrue(traversal_coverage({(0,True):vector},[segment])[0])
+        partial=Observation(10.,10.,float('inf'),'partial_vector',covered=((0.,.6),))
+        self.assertTrue(missing_cost_advantage({(0,True):partial},[segment]))
+        self.assertFalse(missing_cost_advantage({(0,True):partial},[(0,True,0.,.5)]))
+        self.assertTrue(missing_cost_advantage({(0,True):green},[segment,(1,True,0.,1.)]))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Deliberately exercise the unresolved-domain fallback even on
+        # this simple connected fixture. Normal factoring is tested
+        # separately through the actual unpatched coordinator.
+        from unittest.mock import patch
+        self.enterContext(patch('tile_test.multimodal_global.normal_domain_dominance',return_value=False))
+        self.enterContext(patch('tile_test.multimodal_global.partial_normal_subsumed',return_value=()))
+
     def make(self,td,limit):
         import time
         from test_tiles import record,get_coordinator
@@ -181,6 +263,106 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
         # Keep a valid but deliberately weak local floor to exercise
         # scheduling even if the physical fixture has an easy certificate.
         return replace(b,loaded_seconds=b.global_seconds)
+
+    async def test_joint_map_slice_resumes_cached_expansion_during_http_cooldown(self):
+        import tempfile
+        from unittest.mock import patch
+        from test_tiles import record
+        from test_local_snap_recovery import KEY
+        from tile_test.multimodal_joint_recovery import normal_domain_dominance
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,1000)
+            for dy,dx in ((1,0),(-1,0),(0,1),(0,-1)):
+                k=(KEY[0]+dy,KEY[1]+dx)
+                c.tile_disk.write(k,record(k,[],when=time.time()))
+            # get_coordinator() uses a temporary sys.modules scope; patch
+            # the globals of the actual bound method, not a second import.
+            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+                    patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
+                first=await c._calculate()
+                self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
+                self.assertTrue(first['search_pending'])
+                self.assertFalse(first['search_exhausted'])
+                self.assertFalse(first['within_tolerance'])
+                self.assertFalse(first['multimodal_recovery_local_pending'])
+                self.assertIsNotNone(first['individual_seconds'])
+                self.assertEqual(set(c.active_records),{KEY})
+                self.assertTrue(c.http_blocked(time.time()))
+                second=await c._calculate()
+                self.assertGreater(len(c.active_records),1)
+                self.assertIsNotNone(second['individual_seconds'])
+                self.assertAlmostEqual(second['travel_seconds'],first['travel_seconds'],places=6)
+                self.assertEqual(c.calls,[])
+
+    async def test_joint_map_slice_without_route_resumes_and_connects_real_roads(self):
+        import tempfile
+        import time
+        from unittest.mock import patch
+        from test_tiles import record
+        from test_car_profile import raw
+        from test_local_snap_recovery import KEY
+        from osm_fixtures import subset_raw
+        from tile_test.tiles import tile_bbox
+        from tile_test.search import point_tile
+        from tile_test.multimodal_joint_recovery import normal_domain_dominance
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,1000)
+            s,w,n,e=tile_bbox(KEY)
+            lat=(s+n)/2
+            # Two separate roads overhang the eastern boundary.
+            # Only the eastern tile contains the connecting way.
+            coords=[(lat-.001,e-.003),(lat-.001,e-.002),(lat-.001,e+.002),
+                    (lat+.001,e-.002),(lat+.001,e+.002)]
+            points[:]=[coords[0],coords[1],coords[3]]
+            self.assertEqual({point_tile(p) for p in points},{KEY})
+            neighbor=point_tile(coords[2])
+            self.assertNotEqual(neighbor,KEY)
+            data=raw(coords,[((1,2,3),{'maxspeed':'30'}),
+                             ((4,5),{'maxspeed':'30'}),
+                             ((3,5),{'maxspeed':'30'})])
+            for k in (KEY,neighbor):
+                c.tile_disk.write(k,record(k,subset_raw(data,tile_bbox(k))['elements'],when=time.time()))
+            with patch.dict(c._search_tiles_impl.__func__.__globals__,{'JOINT_MAP_SLICE_SECONDS':0.}), \
+                    patch('tile_test.multimodal_global.normal_domain_dominance',wraps=normal_domain_dominance):
+                first=await c._calculate()
+                self.assertEqual(first['status'],'provisional')
+                self.assertTrue(first['joint_map_budget_deferred'],first.get('reason'))
+                self.assertTrue(first['search_pending'])
+                self.assertFalse(first['search_exhausted'])
+                self.assertIsNone(first.get('travel_seconds'))
+                self.assertEqual(set(c.active_records),{KEY})
+                self.assertTrue(c.http_blocked(time.time()))
+                second=await c._calculate()
+                self.assertIn(neighbor,c.active_records)
+                self.assertIsNotNone(second.get('travel_seconds'))
+                self.assertFalse(second['within_tolerance'])
+                self.assertEqual(c.calls,[])
+
+    async def test_regional_initial_budget_preserves_pure_reference_rows(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,0)
+            # Treat a tiny connected graph as expensive without timing
+            # assumptions. Exercise the actual coordinator/ledger path.
+            with patch('tile_test.multimodal_runtime.RESUME_BATCH_EDGE_WORK',1), \
+                    patch('tile_test.multimodal_runtime.continuous_domain_bounds',
+                          side_effect=self.conservative_bounds):
+                first=await c._calculate()
+                p=c._layered_static_memo[2]
+                self.assertEqual(len(p.branches),3)
+                self.assertEqual({b.reference_modes for b in p.branches},
+                                 {('taxi',)*3,('car',)*3,('walking',)*3})
+                self.assertTrue(first['multimodal_recovery_local_pending'])
+                self.assertIsNotNone(first['travel_seconds'])
+                self.assertFalse(first['within_tolerance'])
+                second=await c._calculate()
+                q=c._layered_static_memo[2]
+                self.assertIs(p.resume_token,q.resume_token)
+                self.assertEqual(len(q.branches),4)
+                self.assertLessEqual(second['travel_seconds'],first['travel_seconds']+1e-7)
+                self.assertEqual(c.calls,[])
 
     async def test_real_refresh_advances_after_geographic_exhaustion(self):
         import tempfile

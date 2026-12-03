@@ -87,7 +87,7 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             fresh=await c._async_update_data()
             self.assertNotIn('mode_change_pending',fresh);self.assertTrue(fresh['route_available'])
 
-    async def test_traffic_no_key_pending_and_budget_hide_static_result(self):
+    async def test_traffic_no_key_pending_and_budget_keep_estimated_result(self):
         mod=fixtures.get_coordinator()
         c,entities,sensor=await departure_tests.EntityStabilityTests().entities(2)
         CoordinateTracker=type(entities[-1])
@@ -95,9 +95,11 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reason=reason):
                 raw=mod.add_schedule(example(traffic_status=state,traffic_reason=reason,traffic_path_states={'unknown':4,'unmonitored':1}),NOW)
                 c.data=mod.publication_data(raw)
-                self.assertTrue(c.data['traffic_result_hidden']);self.assertFalse(c.data['route_available'])
-                self.assertIn('travel_seconds',raw);self.assertNotIn('travel_seconds',c.data)
-                self.assertNotIn('latitude',c.data);self.assertNotIn('meeting_timestamp',c.data)
+                self.assertTrue(c.data['traffic_data_incomplete']);self.assertTrue(c.data['route_available'])
+                self.assertEqual(c.data['traffic_action_status'],expected)
+                self.assertEqual(c.data['travel_seconds'],raw['travel_seconds'])
+                self.assertIn('latitude',c.data);self.assertIn('meeting_timestamp',c.data)
+                self.assertFalse(c.data['within_tolerance'])
                 for e in entities:
                     if getattr(e,'i',-1)>=2:
                         self.assertFalse(e.available)
@@ -106,10 +108,12 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(e.available)  # no source state in this fixture
                         self.assertIsNone(e.latitude)
                         continue
-                    self.assertTrue(e.available)
-                    if isinstance(e,sensor.MeetingStatus): self.assertEqual(e.native_value,expected)
-                    elif hasattr(e,'native_value'): self.assertIsNone(e.native_value)
-                    else: self.assertIsNone(e.state)
+                    if isinstance(e,sensor.MeetingStatus):
+                        self.assertTrue(e.available)
+                        self.assertEqual(e.native_value,'traffic_data_incomplete')
+                    elif isinstance(e,(sensor.MeetingTime,sensor.IndividualTime)):
+                        self.assertTrue(e.available)
+                        self.assertIsNotNone(e.native_value)
 
     def test_evaluated_partial_unmonitored_and_local_results_remain_visible(self):
         mod=fixtures.get_coordinator()
@@ -165,8 +169,10 @@ class PresentationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.data['route_available']);static=c.data['travel_seconds']
             c.set_traffic(0,True);self.assertTrue(c.data['mode_change_pending'])
             c.data=await c._async_update_data()
-            self.assertEqual(c.data['status'],'traffic_api_key_missing')
-            self.assertTrue(c.data['traffic_result_hidden']);self.assertNotIn('travel_seconds',c.data)
+            self.assertEqual(c.data['status'],'traffic_data_incomplete')
+            self.assertEqual(c.data['traffic_action_status'],'traffic_api_key_missing')
+            self.assertTrue(c.data['route_available'])
+            self.assertAlmostEqual(c.data['travel_seconds'],static,places=6)
             self.assertAlmostEqual(c.last_result['travel_seconds'],static,places=6)
             client=FakeClient({('vector',xyz(a)):(Feature((a,b),'residential',.25,9.,False,True),)})
             c.traffic_client=client

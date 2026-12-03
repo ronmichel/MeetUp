@@ -135,3 +135,112 @@ class ContinuousRefinementTests(unittest.TestCase):
         self.assertIs(r.result,base)
         self.assertEqual(r.result.routes[0].target,base.routes[0].target)
         self.assertLessEqual(r.solves,2)
+
+
+class StaticRefinementCheckpointTests(unittest.TestCase):
+    def test_retains_sampled_cuts_and_interval_queue_without_rescanning(self):
+        source=NS(mode='car',walking_mps=1.,starts=(Attachment(0,0.),),car_starts=(),car_targets=())
+        graph=NS(edges=(NS(u=1,v=2),),nodes={1:(48.,11.),2:(48.,11.001)})
+        pp=dict(walking=NS(graph=graph),car=NS(graph=graph))
+        # The best initial sample is .5. The next interval sample (.75)
+        # has a lower real cost. Preserve all earlier attachments.
+        approach=NS(radius_domains={0:((.5,1.),)},immediate_cost=lambda j,f:100.*abs(f-.75))
+        p=ToyProblem((source,),((Attachment(0,1.,25.),),),(approach,))
+        baseline=p.solve(pp)
+        opts=dict(initial_result=baseline,known_lower=0.,max_graph_settled=0,
+                  max_samples=1,batch_size=1,max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        self.assertIsNotNone(a.checkpoint)
+        self.assertEqual(a.scanned,1)
+        self.assertEqual(a.samples,1)
+        self.assertEqual(a.upper_seconds,30.)
+        b=refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint)
+        self.assertEqual(b.scanned,0)
+        self.assertEqual(b.samples,1)
+        self.assertAlmostEqual(b.upper_seconds,7.5)
+        self.assertEqual(b.checkpoint.total_samples,2)
+        self.assertEqual({x.fraction for x in b.checkpoint.sampled_problem.target_attachments[0]},
+                         {.5,.75,1.})
+        self.assertEqual(p.target_attachments[0],(Attachment(0,1.,25.),))
+        with self.assertRaises(ValueError):
+            refine_loaded_problem(dict(pp),p,**opts,checkpoint=a.checkpoint)
+        with self.assertRaises(ValueError):
+            refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint,allowed_arcs=frozenset())
+
+    def test_paginated_scan_finds_later_parking_segments_even_without_first_samples(self):
+        source=NS(mode='car',walking_mps=1.,starts=(Attachment(0,0.),),car_starts=(),car_targets=())
+        graph=NS(edges=(NS(u=1,v=2),NS(u=2,v=3),NS(u=3,v=4)),
+                 nodes={i:(48.,11.+i*.001) for i in range(1,5)})
+        pp=dict(walking=NS(graph=graph),car=NS(graph=graph))
+        # The first isolated point is already present, so the first
+        # scanned segment creates no interval and performs no solve.
+        # The second segment has a better parking position. The third
+        # ensures there is still a continuation after that improvement.
+        approach=NS(radius_domains={0:((1.,1.),),1:((.5,.9),),2:((.1,.2),)},
+                    immediate_cost=lambda j,f:0. if j==1 else 100.)
+        p=ToyProblem((source,),((Attachment(0,1.,25.),),),(approach,))
+        opts=dict(initial_result=p.solve(pp),known_lower=0.,max_graph_settled=0,
+                  max_segments=1,max_intervals=1,max_samples=1,batch_size=1,
+                  max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        self.assertEqual((a.scanned,a.samples,a.solves),(1,0,0))
+        self.assertIsNotNone(a.checkpoint)
+        self.assertEqual(a.checkpoint.scan_cursor,1)
+        b=refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint)
+        self.assertEqual((b.scanned,b.samples,b.solves),(1,1,1))
+        self.assertEqual(b.upper_seconds,5.)
+        self.assertEqual(b.checkpoint.scan_cursor,2)
+        self.assertTrue(b.checkpoint.pending_intervals)
+        c=refine_loaded_problem(pp,p,**opts,checkpoint=b.checkpoint)
+        self.assertEqual(c.scanned,0)
+        self.assertEqual(c.checkpoint.scan_cursor,2)
+        self.assertEqual(c.upper_seconds,5.)
+        self.assertEqual(len(c.checkpoint.pending_intervals),1)
+        # Continue across the partial interval and into the next page.
+        cp=c.checkpoint
+        for _ in range(4):
+            r=refine_loaded_problem(pp,p,**opts,checkpoint=cp)
+            self.assertLessEqual(r.upper_seconds,5.)
+            if r.checkpoint is None:break
+            cp=r.checkpoint
+            if cp.scan_cursor==3:break
+        self.assertEqual(cp.scan_cursor,3)
+
+    def test_zero_budget_retains_previous_improved_witness(self):
+        source=NS(mode='car',walking_mps=1.,starts=(Attachment(0,0.),),car_starts=(),car_targets=())
+        graph=NS(edges=(NS(u=1,v=2),),nodes={1:(48.,11.),2:(48.,11.001)})
+        pp=dict(walking=NS(graph=graph),car=NS(graph=graph))
+        approach=NS(radius_domains={0:((.5,1.),)},immediate_cost=lambda j,f:0.)
+        p=ToyProblem((source,),((Attachment(0,1.,25.),),),(approach,))
+        opts=dict(initial_result=p.solve(pp),known_lower=0.,max_graph_settled=0,
+                  max_samples=1,batch_size=1,max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        b=refine_loaded_problem(pp,p,**dict(opts,max_samples=0),checkpoint=a.checkpoint)
+        self.assertEqual(a.upper_seconds,5.)
+        self.assertEqual(b.upper_seconds,a.upper_seconds)
+
+    def test_real_shared_road_scan_advances_on_same_graph(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        points=(xy(-300),xy(-100),xy(100),xy(300))
+        pp=profiles(raw(points,[((1,2,3,4),{'maxspeed':'36'})]))
+        p=prepare_local_problem(pp,(points[0],points[-1]),('taxi','taxi'),
+                                (1.,1.),(5.,5.))
+        base=p.solve(pp)
+        opts=dict(initial_result=base,known_lower=0.,max_graph_settled=0,
+                  max_segments=1,max_intervals=2,max_samples=1,batch_size=1,
+                  max_extra_solves=1,retain_checkpoint=True)
+        a=refine_loaded_problem(pp,p,**opts)
+        self.assertIsNotNone(a.checkpoint)
+        self.assertEqual(a.checkpoint.scan_cursor,1)
+        self.assertEqual(a.scanned,1)
+        b=refine_loaded_problem(pp,p,**opts,checkpoint=a.checkpoint)
+        self.assertIsNotNone(b.checkpoint)
+        self.assertEqual(b.checkpoint.scan_cursor,2)
+        self.assertEqual(b.scanned,1)
+        self.assertEqual(a.checkpoint.preferred,b.checkpoint.preferred)
+        self.assertLessEqual(b.upper_seconds,a.upper_seconds+1e-8)
+        old={k:set(v) for k,v in a.checkpoint.cuts}
+        new={k:set(v) for k,v in b.checkpoint.cuts}
+        self.assertTrue(all(v<=new[k] for k,v in old.items()))

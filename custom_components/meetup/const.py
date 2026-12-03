@@ -1,5 +1,5 @@
 DOMAIN = 'meetup'
-VERSION = '0.5.6'
+VERSION = '0.6.0'
 IMMEDIATE_THRESHOLD_SECONDS = 60
 DEPARTURE_STATUSES = ('already_together', 'leave_now', 'wait', 'stationary')
 MIN_PERSONS = 2
@@ -18,6 +18,9 @@ DEFAULTS.update(traffic_api_key='', traffic_strategy='raster_first', traffic_vec
 # Detailed live status diagnostics; custom attributes are unrecorded via MATCH_ALL.
 PROOF_FIELDS=(
     'multimodal_route_verified','multimodal_upper_scope',
+    'multimodal_physical_access_upper_seconds','multimodal_eta_scope',
+    'multimodal_position_hypothesis','multimodal_assumed_gps_correction_m',
+    'multimodal_position_assumption_uncertain','multimodal_search_satisfied',
     'multimodal_global_witness_stable','multimodal_global_lower_seconds','multimodal_global_upper_seconds',
     'multimodal_global_gap_seconds','multimodal_global_within_tolerance',
     'multimodal_global_proof_reason',
@@ -28,7 +31,8 @@ PROOF_FIELDS=(
     'multimodal_finite_lower_seconds','multimodal_finite_within_tolerance',
     'multimodal_reference_modes','multimodal_recovery_branches',
     'multimodal_recovery_evaluated','multimodal_recovery_unresolved',
-    'multimodal_refinement_reason','multimodal_refinement_solves',
+    'multimodal_recovery_normal_subsumed',
+    'multimodal_refinement_reason','multimodal_refinement_solves','multimodal_refinement_local_pending',
     'multimodal_refinement_improved','multimodal_refinement_gain_seconds',
 )
 
@@ -36,7 +40,7 @@ DETAILS = (
     *PROOF_FIELDS, 'multimodal_gap_scope',
     'multimodal_model', 'multimodal_no_car_traffic', 'multimodal_proof_scope', 'snap_recovery_stage', 'snap_recovery_expanded', 'snap_recovery_uncertain', 'car_connector_speed_kmh', 'snap_domain_m', 'snap_candidate_counts', 'snap_target_candidate_counts', 'mixed_routing_enabled', 'car_start_walk_enabled', 'car_start_snap_correction_seconds', 'car_start_recovery', 'zone_target_mixed', 'zone_target_candidates', 'zone_target_walk_seconds', 'zone_start_alternative', 'car_start_walk_seconds', 'car_target_walk_seconds', 'car_drive_seconds', 'car_snap_search_stage', 'car_snap_search_radii_m', 'car_snap_search_candidate_counts', 'car_snap_search_target_counts', 'car_snap_search_reached_states', 'car_start_snap', 'car_target_snap',
     'boundary_fixed_pair_checks', 'boundary_sealed_walking_domains', 'graph_activations', 'graph_build_seconds', 'walking_incremental_builds', 'car_incremental_builds', 'mixed_solver_seconds', 'local_search_cache_hits', 'local_search_pbf_tiles_generated',
-    'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
+    'traffic_data_incomplete', 'traffic_action_status', 'traffic_eta_scope', 'traffic_estimate_selected', 'traffic_path_model_complete', 'traffic_optimistic_path_m_by_state', 'traffic_optimistic_uncertain_arcs', 'traffic_optimistic_issue_states', 'traffic_optimistic_effective_individual_seconds', 'traffic_path_raster_interval_m', 'traffic_vector_raster_mixed_arcs',
     'osm_pbf_status', 'osm_pbf_tiles', 'osm_overpass_tiles',
     'zone_sources', 'zone_walking_recovered', 'car_zero_drive_zone_egress', 'traffic_gps_recovery_sources', 'traffic_gps_recovery_assumed', 'traffic_start_blocked_sources', 'traffic_start_blocked_confirmed', 'traffic_blocked_start_target_m', 'traffic_zone_egress_radius_recovered', 'zone_prefer_nearest_target', 'zone_target_snap_recovered', 'traffic_map_deferred', 'traffic_global_lower_seconds', 'traffic_bound_scope', 'traffic_vector_tiles_matched', 'traffic_raster_tiles_matched', 'traffic_reverse_disconnected', 'traffic_reverse_checked_nodes', 'uncertainty_solver', 'uncertainty_work', 'estimate', 'traffic_live_estimate', 'model_status', 'mode_change_pending', 'traffic_result_hidden', 'calculation_mode', 'routing_groups', 'stationary_persons', 'fixed_target', 'fixed_individual_lower_seconds', 'effective_gps_accuracy_m',
     'snap_connector_model', 'snap_failed_sources', 'snap_failure_reason', 'travel_modes', 'walking_speeds_kmh', 'car_speed_cap_kmh', 'speed_semantics', 'car_model', 'car_unsupported_restrictions', 'meeting_candidate_model', 'traffic_status', 'traffic_enabled', 'traffic_model_complete', 'traffic_verified', 'traffic_raster_freeflow_model', 'traffic_green_tiles_used', 'traffic_green_upper_seconds', 'traffic_green_nominal_individual_seconds', 'traffic_green_upper_individual_seconds', 'traffic_path_states', 'traffic_match_counts', 'traffic_features', 'traffic_vector_tiles_used', 'traffic_raster_tiles_used', 'traffic_vector_monthly_used', 'traffic_raster_monthly_used', 'traffic_reason', 'traffic_local_lower_seconds', 'traffic_incumbent_seconds', 'traffic_local_gap_seconds', 'traffic_snap_relaxed', 'traffic_static_map_pending', 'traffic_model_local_within_tolerance', 'traffic_rematch_lower_seconds', 'traffic_optimistic_boundary_seconds','traffic_optimistic_boundary_scope','traffic_optimistic_boundary_relaxed','traffic_optimistic_boundary_reason', 'traffic_joint_lower_seconds', 'traffic_joint_model_within_tolerance', 'traffic_raster_relative_interval_arcs', 'traffic_raster_relative_unbounded_arcs', 'traffic_lower_seconds', 'traffic_model_gap_seconds', 'traffic_model_within_tolerance', 'traffic_map_model_within_tolerance', 'traffic_pending', 'traffic_closure_arcs', 'traffic_partial_closure_arcs', 'traffic_snap_changed', 'traffic_estimated', 'traffic_snapshot_expired', 'traffic_expired_tiles','traffic_refresh_due','traffic_tiles_past_ttl','traffic_outside_lower_seconds','traffic_geographic_sealed','traffic_bounded_ambiguity_arcs','traffic_ambiguity_upper_used', 'traffic_path_m_by_state', 'traffic_path_seconds_by_state', 'traffic_path_osm_gap_fallback_m', 'traffic_path_vector_observed_m', 'traffic_path_vector_observed_seconds', 'osm_tile_zoom', 'tile_car_conflicts', 'tile_car_missing_refs',
@@ -47,6 +51,9 @@ DETAILS = (
     'input_gps_accuracy_m', 'meeting_accuracy_m', 'time_uncertainty_seconds',
     'optimal_time_uncertainty_seconds', 'uncertainty_method', 'uncertainty_status',
     'uncertainty_scope','uncertainty_unique_scenarios','uncertainty_reference_configurations',
+    'uncertainty_reference_solves','uncertainty_reference_subsumed','uncertainty_work_units','uncertainty_work_accounting','uncertainty_fixed_source_cache_hits','uncertainty_fixed_potential_hits','uncertainty_moving_cache_hits',
+    'uncertainty_hypothesis_status','uncertainty_hypothesis_scope','uncertainty_hypothesis_seconds','uncertainty_hypothesis_solves',
+    'uncertainty_local_pending','uncertainty_completed_unique_scenarios','uncertainty_center_reused',
     'uncertainty_scenarios', 'uncertainty_failed_scenarios', 'uncertainty_recovered_scenarios',
     'sampled_earliest_seconds', 'sampled_latest_seconds',
     'tiles_required', 'tiles_cached', 'tiles_missing', 'tiles_missing_start', 'tiles_expired',
@@ -54,7 +61,7 @@ DETAILS = (
     'tile_snapshot_mixed', 'osm_data_newest_timestamp',
     'tile_cache_total', 'tile_cache_size_bytes',
     'local_search_batches', 'local_search_tiles_added', 'search_evaluations',
-    'joint_frontier_low_priority_tiles','joint_frontier_exploratory_tiles_added','joint_frontier_exploration_deferred',
+    'joint_frontier_low_priority_tiles','joint_frontier_exploratory_tiles_added','joint_frontier_exploration_deferred','joint_map_budget_deferred',
     'search_frontier_tiles', 'search_area_km2', 'search_area_limit_km2', 'search_online_area_limit_km2',
     'search_next_lower_seconds', 'search_next_relevant_lower_seconds', 'fixed_unreachable_sources', 'route_available', 'search_pending', 'search_exhausted', 'search_strategy',
     'boundary_method', 'boundary_geometric_lower_seconds',
@@ -92,6 +99,7 @@ STATUSES = ('initializing', 'waiting_for_sources', 'configuration_invalid', 'wai
             'traffic_budget_error',
             'traffic_route_unavailable',
             'traffic_matching_incomplete',
+            'traffic_data_incomplete',
             'traffic_optimality_unproven',
             'traffic_model_estimate',
             'traffic_model_within_tolerance',

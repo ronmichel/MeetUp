@@ -9,7 +9,9 @@ from ..driving import solve_profiles, CostOverlay, open_gps_recovery_choice, pos
 from ..routing import SnapError
 from ..bounds import geometric_lower_seconds
 from ..tile_grid import xyz_bbox
-from .optimization import bounds_and_incumbent, stop_support, witness, known_arc, known_open, known_departure_open
+from .optimization import (bounds_and_incumbent, stop_support, witness, known_arc, known_open,
+                           known_departure_open, traversal_coverage, missing_cost_advantage,
+                           interval_estimate_costs, uses_bounded_interval)
 
 from ..logutil import DetailLogger, run_debug
 _LOG=logging.getLogger(__name__)
@@ -178,6 +180,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         def relevant(tile): return False
     vector_tiles={};raster_tiles={}; last_signature=None; overlay_memo={}
     previous_overlay=None
+    can_speedup=await execute(lambda:bool(profile.speedup_floor_times))
     active_kwargs=solve_kwargs
     blocked_start=None;blocked_confirmed=False;blocked_target_m=None
     attempted=run.attempted_tiles; snap_changed=False; lower=None
@@ -219,11 +222,11 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             incumbent=optimistic=None;optimistic_bounds={'skip_reason':'traffic_strict_start_blocked'}
             relaxed=True;local_gap=None;proof_pending=False
             return
-        if obs:
+        if obs or can_speedup:
             incumbent,optimistic,optimistic_bounds,relaxed=await execute(bounds_and_incumbent,active_kwargs,profile,obs,costs,pieces,sources,result,bounds,
                 (initial,initial_bounds,tolerance) if not raster_tiles and active_kwargs is solve_kwargs else None)
             if active_kwargs is not solve_kwargs: relaxed=True
-            if (active_kwargs is solve_kwargs and incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
+            if (not can_speedup and active_kwargs is solve_kwargs and incumbent is not None and initial is not None and not solve_kwargs.get('alternative')
                     and (not solve_kwargs.get('optimize_car_snaps') or not any(o.closed or o.estimate==inf for o in obs.values()))
                     and incumbent.get('traffic_snap_edges')==initial.get('traffic_snap_edges')
                     and incumbent.get('traffic_snap_positions')==initial.get('traffic_snap_positions')
@@ -370,7 +373,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
             break
         # The lower witness directs further information acquisition. Keep
         # the independently verified upper witness for publication.
-        query_result=optimistic if optimistic is not None and (incumbent is not None or result is None) else result or incumbent
+        query_result=optimistic if optimistic is not None and (can_speedup or incumbent is not None or result is None) else result or incumbent
         tiles,keys=await execute(needed,profile,matcher,query_result,sources,obs)
         used_tiles=tiles
         needed_for_failure=set(tiles)
@@ -548,9 +551,42 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     run.used_expiries=tuple(e.expires for e in entries)
     run.witness_items=()
     expired=sum(t<=client.clock() for t in run.used_expiries)
-    # Prefer the verified incumbent over an unverified optimistic shortcut.
-    # Its graph bound is that of the lower search, not its restricted graph.
-    if incumbent is not None:
+    # The proof above used raw nominal observations and a separate
+    # verified incumbent. For publication, compare on a common estimate
+    # model: known bounded intervals at their conservative rate, missing
+    # segments at free-flow OSM cost. Never use a relaxed lower route.
+    estimate_selected=False
+    display_costs,display_pieces=costs,pieces
+    if result is not None and (incumbent is None or result['travel_seconds']<incumbent['travel_seconds']-1e-7):
+        mixed_costs,mixed_pieces=await execute(interval_estimate_costs,profile,obs,costs,pieces)
+        candidate,candidate_bounds=result,bounds
+        mixed_overlay=None
+        if mixed_costs!=costs or mixed_pieces!=pieces:
+            mixed_overlay=await execute(CostOverlay,profile,mixed_costs,mixed_pieces)
+            # If no traversed rate changes, the old nominal minimizer is
+            # still optimal: all changed rates only increased. Otherwise
+            # re-solve the identical attachment domain, not the relaxed
+            # proof domain. No further HTTP work or GPS recovery here.
+            if uses_bounded_interval(obs,(step for i in sources for step in result['route_paths'][i])):
+                args={**active_kwargs,'fixed_progress':None,'preferred':None,'preference_extra_seconds':0.}
+                if result.get('snap_strategy')=='alternative_local':args['alternative']=True
+                try:
+                    candidate,candidate_bounds=await execute(partial(solve_profiles,**args,
+                        overlay=mixed_overlay,traffic_sources=sources))
+                except SnapError:
+                    candidate=None
+        if candidate is not None and (incumbent is None or (
+                candidate['travel_seconds']<incumbent['travel_seconds']-1e-7 and
+                missing_cost_advantage(obs,(step for i in sources for step in candidate['route_paths'][i])))):
+            result,bounds=candidate,candidate_bounds
+            estimate_selected=incumbent is not None
+            display_costs,display_pieces=mixed_costs,mixed_pieces
+            if mixed_overlay is not None:previous_overlay=mixed_overlay
+            # Hysteresis metadata from the raw nominal solve is not an
+            # evaluated route on the new mixed estimate model.
+            if 'preferred' in result and (estimate_selected or mixed_overlay is not None):
+                result={k:v for k,v in result.items() if k!='preferred'}
+    if incumbent is not None and not estimate_selected:
         result=incumbent
         bounds=optimistic_bounds
     if result:
@@ -570,7 +606,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         # Do not claim exactness when closure can change snap/stop eligibility,
         # raster estimates enter costs, or recovery optimizes a different domain.
         closure=any(o.estimate==inf for o in obs.values())
-        conditional=complete and incumbent is not None and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
+        conditional=complete and incumbent is not None and not estimate_selected and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
         lower=geometric_lower_seconds(solve_kwargs['points'],solve_kwargs['speeds'],result)
         if raster_tiles and not green_intervals and not snap_changed and result.get('snap_strategy')=='nearest':
             # Static attachment distances are conservative for the monotone
@@ -609,6 +645,9 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_estimate_selected=estimate_selected,
+              traffic_data_incomplete=bool(result and traversal_coverage(obs,
+                  (step for i in sources for step in result['route_paths'][i]))[0]),
               traffic_start_blocked_sources=[blocked_start[0]+1] if blocked_start is not None else [],
               traffic_start_blocked_confirmed=blocked_confirmed,
               traffic_blocked_start_target_m=blocked_target_m,
@@ -632,7 +671,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     if green_intervals:
         meta['traffic_raster_freeflow_model']='osm_assumed_equal'
         meta['traffic_green_tiles_used']=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and obs[j,f].state=='raster_green' for t in matcher.edge_tiles(j) if t in raster_tiles})
-        if incumbent is not None and green_used:
+        if incumbent is not None and not estimate_selected and green_used:
             # The solver carries the pessimistic travel times until global
             # map proof/expansion is done. Publish OSM times on the *same*
             # feasible route only, not a different optimistic minimizer.
@@ -685,8 +724,8 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 arc=next(a for a in profile.by_edge[j] if a.forward==forward)
                 key=(j,forward);state=obs[key].state if key in obs else 'unknown'
                 lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
-                rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
-                if incumbent is not None and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
+                rates=display_pieces.get(key,((0.,1.,display_costs.get(key,arc.base_time_s)),))
+                if incumbent is not None and not estimate_selected and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
                     rates=((0.,1.,obs[key].hi),)
                 seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))
                 for a,b in obs[key].raster_fill if key in obs else ():

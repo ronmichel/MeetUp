@@ -7,7 +7,7 @@ No coordinator or traffic scheduler state is mutated.
 """
 from dataclasses import dataclass, replace
 from heapq import heappop, heappush
-from itertools import chain, count
+from itertools import chain, count, islice
 from math import inf, isfinite
 
 from .bounds import geometric_lower_seconds
@@ -19,6 +19,34 @@ from .multimodal_partition import partition_fractions
 from .multimodal_split import SplitTopology, candidate_transfers, canonical_fraction, canonical_key
 from .routing import distance, interpolate
 from .search import SAFETY_M
+
+
+# Optional static sampling remains bounded even across many refreshes.
+STATIC_REFINEMENT_TOTAL_SAMPLES=32
+STATIC_REFINEMENT_TOTAL_SEGMENTS=8192
+STATIC_REFINEMENT_TOTAL_INTERVALS=16384
+
+
+@dataclass(frozen=True,slots=True,eq=False)
+class RefinementCheckpoint:
+    profiles: object
+    original: object
+    open_nodes: tuple
+    tolerance: float
+    road_cap_mps: float | None
+    sampled_problem: object
+    best_problem: object
+    best: object
+    cuts: tuple
+    heap: tuple
+    graph: object
+    total_samples: int
+    scan_cursor: int = 0
+    scan_done: bool = False
+    preferred: tuple = ()
+    pending_intervals: tuple = ()
+    total_intervals: int = 0
+    passes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +61,7 @@ class Refinement:
     pruned: int
     tolerance: float
     reason: str
+    checkpoint: RefinementCheckpoint | None = None
 
     @property
     def upper_seconds(self):return self.result.travel_seconds
@@ -78,7 +107,7 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
                           open_nodes=(),tolerance=0.,max_segments=2048,max_intervals=4096,
                           max_samples=16,batch_size=4,max_graph_settled=20000,cancel=None,
                           initial_result=None,known_lower=None,incumbent_seconds=inf,
-                          road_cap_mps=None,max_extra_solves=None):
+                          road_cap_mps=None,max_extra_solves=None,checkpoint=None,retain_checkpoint=False):
     """Return a real finite witness and safe loaded continuous-domain gap.
 
     A caller may reuse an already verified initial_result from the
@@ -101,48 +130,91 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
     if (known_lower is not None and (not isfinite(known_lower) or known_lower<0)) or not (incumbent_seconds>=0) or (road_cap_mps is not None and (not isfinite(road_cap_mps) or road_cap_mps<0)) or (max_extra_solves is not None and (type(max_extra_solves) is not int or max_extra_solves<0)):
         raise ValueError('Invalid refinement proof or solve budget')
     check_cancelled(cancel)
+    original=problem
+    open_nodes=tuple(open_nodes)
+    if retain_checkpoint or checkpoint is not None:
+        if overlay is not None or allowed_arcs is not None or stop_ranges is not None:
+            raise ValueError('Continuous checkpoint is static-only')
+    if retain_checkpoint:max_samples=min(max_samples,STATIC_REFINEMENT_TOTAL_SAMPLES)
+    if checkpoint is not None:
+        if (not retain_checkpoint or checkpoint.profiles is not profiles
+                or checkpoint.original is not original or checkpoint.open_nodes!=open_nodes
+                or checkpoint.tolerance!=tolerance or checkpoint.road_cap_mps!=road_cap_mps):
+            raise ValueError('Continuous checkpoint generation changed')
+        max_samples=min(max_samples,STATIC_REFINEMENT_TOTAL_SAMPLES-checkpoint.total_samples)
     # This fast path avoids even building candidate cuts or running a
     # second Dijkstra when the caller's independent floor already suffices.
     if initial_result is not None and initial_result.routes:
-        upper=initial_result.travel_seconds
+        retained=checkpoint.best if checkpoint is not None else initial_result
+        retained_problem=checkpoint.best_problem if checkpoint is not None else problem
+        upper=retained.travel_seconds
         lower=0. if known_lower is None else known_lower
         if lower>upper+1e-6:raise ValueError('Continuous lower bound exceeds initial witness')
         threshold=min(upper,incumbent_seconds)
         if lower>=threshold-tolerance or max_extra_solves==0 or not max_samples or not max_segments or not max_intervals:
-            return Refinement(problem,initial_result,min(upper,lower),
+            return Refinement(retained_problem,retained,min(upper,lower),
                 RelaxedGraphBound(0.,0,False,'external_bound'),0,0,0,0,tolerance,
                 'lower_within_tolerance' if lower>=threshold-tolerance else 'work_limit')
-    open_nodes=tuple(open_nodes)
     allowed_arcs=None if allowed_arcs is None else frozenset(allowed_arcs)
     stop_ranges=None if stop_ranges is None else {j:tuple(rows) for j,rows in stop_ranges.items()}
-    problem=problem.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
-    cuts={key:set(fs) for key,fs in candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
-                                    overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel).items()}
+    if checkpoint is None:
+        problem=problem.with_traffic_targets((overlay,),stop_ranges,cancel=cancel)
+        cuts={key:set(fs) for key,fs in candidate_transfers(profiles,problem.sources,target_attachments=problem.target_attachments,
+                                        overlays=(overlay,),stop_ranges=(stop_ranges,),cancel=cancel).items()}
+    else:
+        problem=checkpoint.sampled_problem
+        cuts={key:set(fs) for key,fs in checkpoint.cuts}
     taxi=any(s.mode=='taxi' for s in problem.sources)
     def solve(p):
         kwargs=dict(overlay=overlay,allowed_arcs=allowed_arcs,stop_ranges=stop_ranges,open_nodes=open_nodes,cancel=cancel)
         if not taxi:return p.solve(profiles,**kwargs)
         return SplitTopology(profiles,{k:tuple(sorted(v)) for k,v in cuts.items() if v},cancel=cancel).solve(
             p.sources,target_point=p.target_point,target_attachments=p.target_attachments,geometric=p.geometric,**kwargs)
-    best_problem=problem;best=solve(problem) if initial_result is None else initial_result
-    solves=int(initial_result is None);initial_solves=solves
-    graph=relaxed_graph_lower(profiles,problem,max_settled=max_graph_settled,cancel=cancel)
+    if checkpoint is None:
+        best_problem=problem;best=solve(problem) if initial_result is None else initial_result
+        solves=int(initial_result is None)
+        graph=relaxed_graph_lower(profiles,problem,max_settled=max_graph_settled,cancel=cancel)
+    else:
+        best_problem,best,graph=checkpoint.best_problem,checkpoint.best,checkpoint.graph
+        solves=0
+    initial_solves=solves
     air,via=_geometry(profiles,problem,road_cap_mps)
     lower=max(graph.lower_seconds,air,known_lower if known_lower is not None else 0.)
     scanned=samples=pruned=0
+    heap=list(checkpoint.heap) if checkpoint is not None else []
+    serial=count(1+max((row[1] for row in heap),default=-1))
+    prior_samples=checkpoint.total_samples if checkpoint is not None else 0
+    scan_cursor=checkpoint.scan_cursor if checkpoint is not None else 0
+    scan_done=checkpoint.scan_done if checkpoint is not None else False
+    preferred=checkpoint.preferred if checkpoint is not None else ()
+    pending_intervals=checkpoint.pending_intervals if checkpoint is not None else ()
+    prior_intervals=checkpoint.total_intervals if checkpoint is not None else 0
+    passes=checkpoint.passes if checkpoint is not None else 0
+    intervals=0
+    def scan_pending():
+        return (not scan_done and (bool(pending_intervals) or scan_cursor<STATIC_REFINEMENT_TOTAL_SEGMENTS)
+                and prior_intervals+intervals<STATIC_REFINEMENT_TOTAL_INTERVALS)
     def threshold():return min(best.travel_seconds if best.routes else inf,incumbent_seconds)
     def can_prune(bound):return isfinite(threshold()) and bound>=threshold()-tolerance
     def finish(reason):
         if best.routes and lower>best.travel_seconds+1e-6:raise ValueError('Continuous lower bound exceeds feasible route')
-        return Refinement(best_problem,best,min(lower,best.travel_seconds) if best.routes else lower,graph,scanned,samples,solves,pruned,tolerance,reason)
+        saved=None
+        if (retain_checkpoint and reason=='continuous_unresolved' and (heap or scan_pending())
+                and (samples or scanned or intervals)
+                and prior_samples+samples<STATIC_REFINEMENT_TOTAL_SAMPLES):
+            saved=RefinementCheckpoint(profiles,original,open_nodes,tolerance,road_cap_mps,
+                problem,best_problem,best,tuple((k,tuple(sorted(v))) for k,v in cuts.items()),
+                tuple(heap),graph,prior_samples+samples,scan_cursor,scan_done,
+                preferred,pending_intervals,prior_intervals+intervals,passes+1)
+        return Refinement(best_problem,best,min(lower,best.travel_seconds) if best.routes else lower,
+                          graph,scanned,samples,solves,pruned,tolerance,reason,saved)
     def done():return can_prune(lower)
     if done():return finish('lower_within_tolerance')
     if not max_samples or not max_segments or not max_intervals or max_extra_solves==0:return finish('work_limit')
-    walk,car=profiles['walking'],profiles['car'];heap=[];serial=count()
+    walk,car=profiles['walking'],profiles['car']
     everyone=tuple(range(len(problem.sources)))
     walk_segments=vars(walk).get('meeting_segments',{})
     car_segments=vars(car).get('meeting_segments',{})
-    intervals=0
     # (kind,key,source,a,b) keeps the original physical identity. No free
     # connection is ever inserted between unrelated nearby coordinates.
     def add(kind,key,source,a,b,lo,hi):
@@ -151,38 +223,10 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
         bound=max(lower,via(a,b,lo,hi,everyone if kind=='shared' else (source,)))
         if can_prune(bound):pruned+=1;return
         heappush(heap,(bound,next(serial),kind,key,source,a,b,lo,hi))
-    # Parking intervals are usually few. Scan them first so a regional
-    # shared-segment domain cannot starve the fixed destination.
-    if problem.target_point is not None:
-        for i,approach in enumerate(problem.target_approaches):
-            if approach is None:continue
-            source=problem.sources[i]
-            if source.mode not in ('car','taxi'):continue
-            existing=problem.target_attachments[i] if source.mode=='car' else source.car_targets
-            known={}
-            for a in existing:known.setdefault(a.edge,set()).add(a.fraction)
-            for j,rows in approach.radius_domains.items():
-                if scanned>=max_segments or intervals>=max_intervals:break
-                if scanned&127==0:check_cancelled(cancel)
-                scanned+=1;e=car.graph.edges[j]
-                a,b=car.graph.nodes[e.u],car.graph.nodes[e.v]
-                for lo,hi in rows:
-                    fs=tuple(sorted({lo,hi,*(f for f in known.get(j,()) if lo<f<hi)}))
-                    # Include an isolated legal point or any boundary not
-                    # already present in the finite domain before splitting.
-                    for f in (lo,hi) if lo!=hi else (lo,):
-                        if intervals>=max_intervals:break
-                        if f not in known.get(j,()):add('parking',j,i,a,b,f,f);intervals+=1
-                    for l,r in zip(fs,fs[1:]):
-                        if intervals>=max_intervals:break
-                        add('parking',j,i,a,b,l,r);intervals+=1
-    if taxi and scanned<max_segments and intervals<max_intervals:
-        # Do not build a full additional segment index just for optional
-        # refinement. Missing/unscanned regions remain in the lower model.
-        # Prefer segments actually used by a feasible witness. A regional
-        # edge insertion order is not a useful geographical priority.
-        # This is only a work-order heuristic, not a proof of relevance.
-        preferred={}
+    # Freeze route-prioritized segment order for this generation. Later
+    # improvements change the witness, never the meaning of the cursor.
+    if checkpoint is None and taxi:
+        route_keys={}
         for route in best.routes:
             for n,step in enumerate(getattr(route,'steps',())):
                 if n&255==0:check_cancelled(cancel)
@@ -191,19 +235,70 @@ def refine_loaded_problem(profiles,problem,*,overlay=None,allowed_arcs=None,stop
                     p=car if step.layer==Layer.DRIVE else walk
                     key=canonical_key(p.graph.edges[step.edge])
                 else:continue
-                if key in walk_segments and key in car_segments:preferred[key]=None
-                if len(preferred)>=max_segments:break
-            if len(preferred)>=max_segments:break
-        for key in chain(preferred,(k for k in walk_segments if k not in preferred)):
-            if scanned>=max_segments or intervals>=max_intervals:break
-            if scanned&127==0:check_cancelled(cancel)
-            scanned+=1
+                if key in walk_segments and key in car_segments:route_keys[key]=None
+                if len(route_keys)>=max_segments:break
+            if len(route_keys)>=max_segments:break
+        preferred=tuple(route_keys)
+    preferred_set=set(preferred)
+
+    def segments():
+        # Parking first, then route segments, then the remaining loaded
+        # walking segments in immutable profile order. No regional index.
+        if original.target_point is not None:
+            for i,approach in enumerate(original.target_approaches):
+                if approach is not None and original.sources[i].mode in ('car','taxi'):
+                    for j in approach.radius_domains:yield 'parking',j,i
+        if taxi:
+            for key in chain(preferred,(k for k in walk_segments if k not in preferred_set)):
+                yield 'shared',key,None
+
+    known_parking={}
+    def segment_intervals(kind,key,i):
+        if kind=='parking':
+            source=problem.sources[i];approach=problem.target_approaches[i]
+            if i not in known_parking:
+                existing=problem.target_attachments[i] if source.mode=='car' else source.car_targets
+                by_edge={}
+                for n,v in enumerate(existing):
+                    if n&255==0:check_cancelled(cancel)
+                    by_edge.setdefault(v.edge,set()).add(v.fraction)
+                known_parking[i]=by_edge
+            known=known_parking[i].get(key,())
+            e=car.graph.edges[key]
+            a,b=car.graph.nodes[e.u],car.graph.nodes[e.v]
+            for lo,hi in approach.radius_domains[key]:
+                fs=tuple(sorted({lo,hi,*(f for f in known if lo<f<hi)}))
+                for f in (lo,hi) if lo!=hi else (lo,):
+                    if f not in known:yield kind,key,i,a,b,f,f
+                for l,r in zip(fs,fs[1:]):yield kind,key,i,a,b,l,r
+        else:
             u,v=key
-            if u<0 or v<0 or key not in car_segments or walk.graph.nodes[u]!=car.graph.nodes[u] or walk.graph.nodes[v]!=car.graph.nodes[v]:continue
+            if u<0 or v<0 or key not in car_segments or walk.graph.nodes[u]!=car.graph.nodes[u] or walk.graph.nodes[v]!=car.graph.nodes[v]:return
             fs=partition_fractions(cuts.get(key,()))
             for lo,hi in zip(fs,fs[1:]):
-                if intervals>=max_intervals:break
-                add('shared',key,None,walk.graph.nodes[u],walk.graph.nodes[v],lo,hi);intervals+=1
+                yield kind,key,i,walk.graph.nodes[u],walk.graph.nodes[v],lo,hi
+
+    if not scan_done:
+        # Resume at the next descriptor without repeating geometric scans.
+        # A partially consumed segment keeps its frozen interval suffix;
+        # newly sampled cuts cannot shift that suffix's cursor.
+        stream=islice(segments(),scan_cursor,None)
+        segment_limit=max_segments if not retain_checkpoint else min(max_segments,max(0,STATIC_REFINEMENT_TOTAL_SEGMENTS-scan_cursor))
+        interval_limit=max_intervals if not retain_checkpoint else min(max_intervals,max(0,STATIC_REFINEMENT_TOTAL_INTERVALS-prior_intervals))
+        while intervals<interval_limit:
+            if pending_intervals:
+                take=min(len(pending_intervals),interval_limit-intervals)
+                for args in pending_intervals[:take]:
+                    add(*args);intervals+=1
+                pending_intervals=pending_intervals[take:]
+                continue
+            if scanned>=segment_limit:break
+            if scanned&127==0:check_cancelled(cancel)
+            entry=next(stream,None)
+            if entry is None:
+                scan_done=True;break
+            scanned+=1;scan_cursor+=1
+            pending_intervals=tuple(segment_intervals(*entry))
     def add_target(p,i,j,f):
         approach=p.target_approaches[i];source=p.sources[i]
         d=approach.immediate_cost(j,f)

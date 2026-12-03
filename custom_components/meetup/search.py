@@ -270,7 +270,7 @@ class JointFrontier:
         return [c for c in candidates if self.tier(c)==tier]
 
 
-def joint_frontier_plan(candidates,result,speeds,tolerance):
+def joint_frontier_plan(candidates,result,speeds,tolerance,*,attachment_scores=None):
     """Rank the full joint-domain frontier without discarding any cell.
 
     The via-side bound is conditional on a route crossing that side.
@@ -299,16 +299,21 @@ def joint_frontier_plan(candidates,result,speeds,tolerance):
     radii=result.get('multimodal_search_snap_domain_m',
                      result.get('gps_search_snap_domain_m',result.get('snap_domain_m',result.get('snap_m'))))
     times=result.get('individual_seconds',())
+    attachment_scores=attachment_scores or {}
+    mobile=tuple(i for i,v in enumerate(speeds) if v)
     rows=[];tiers={}
     for c in candidates:
         lower=max(0.,c.lower_cost-max(free))
         bottleneck=0.
+        sources=mobile
         if 0 in speeds and c.source_lower_seconds:
             source=[(i,max(0.,b-free[i])) for i,(v,b) in enumerate(zip(speeds,c.source_lower_seconds)) if v]
             possible=[(i,b) for i,b in source if upper is None or b<=upper+SAFETY_M/speeds[i]]
             if possible:
                 bottleneck=max((times[i] if i<len(times) else 0. for i,_ in possible),default=0.)
-                rank_bound=min(b for i,b in possible if (times[i] if i<len(times) else 0.)>=bottleneck-1e-8)
+                critical=[(i,b) for i,b in possible if (times[i] if i<len(times) else 0.)>=bottleneck-1e-8]
+                sources=tuple(i for i,_ in critical)
+                rank_bound=min(b for _,b in critical)
             else:
                 rank_bound=min((b for _,b in source),default=lower)
             plausible=bool(possible)
@@ -320,8 +325,23 @@ def joint_frontier_plan(candidates,result,speeds,tolerance):
         elif plausible or upper is None:tier=JOINT_ROUTE
         else:tier=JOINT_EXPLORATORY
         tiers[c.key]=tier
-        # Do not overwrite the raw bound with a conditional ranking score.
-        rows.append(((tier,-bottleneck,rank_bound,c.key is None,c.key or (0,0)),c))
+        # A selected finite branch's prefix evidence is not a joint-domain
+        # lower bound. Only use competitive known attachments as a tie
+        # breaker within the route tier and the same bottleneck tier.
+        # Unknown or expensive scores never change eligibility or tier.
+        graph_priority=1
+        score=rank_bound
+        if tier==JOINT_ROUTE:
+            values=attachment_scores.get(c.key,())
+            graph=min((values[i] for i in sources if i<len(values)),default=inf)
+            # When traffic has no verified upper, a nominal route may
+            # guide ordering but must not demote a cell to exploration.
+            horizon=upper if upper is not None else result.get('travel_seconds')
+            if isfinite(graph) and graph>=0. and (horizon is None or graph<=horizon+max(safety,tolerance)):
+                graph_priority=0
+                score=max(rank_bound,graph)
+        # Preserve the raw Candidate and every original priority tier.
+        rows.append(((tier,-bottleneck,graph_priority,score,c.key is None,c.key or (0,0)),c))
     return JointFrontier(tuple(c for _,c in sorted(rows,key=lambda row:row[0])),tiers)
 
 

@@ -180,31 +180,50 @@ def presentation_status(data):
     return status
 
 
-def hide_static_traffic_result(out):
-    """Never expose an OSM-only ETA as an answer to a traffic-enabled request.
+def mark_incomplete_traffic(out):
+    """Free-flow/partial traffic is an available estimate, not no route.
 
-    A fully evaluated unmonitored path is valid model fallback even while
-    alternatives remain unproven. Otherwise partial coverage needs at least
-    one relevant observation. Keep hidden results internal for retry logic.
+    Keep actionable failure reasons independently of the visible status.
+    A stale estimate must not be relabelled as freshly computed free flow.
     """
-    if not any(out.get('traffic_enabled') or ()) or out.get('calculation_mode') == 'co_located' or not out.get('route_available'):
+    if (not any(out.get('traffic_enabled') or ()) or
+            out.get('calculation_mode')=='co_located' or not out.get('route_available')
+            or out.get('mode_change_pending')):
         return
-    states = out.get('traffic_path_states') or {}
+    states=out.get('traffic_path_states') or {}
+    missing=any(states.get(k,0) for k in ('unknown','unmonitored','partial_vector',
+        'vector_fallback','raster_unknown','raster_needs_vector','raster_estimate','ambiguous'))
+    incomplete=bool(out.get('traffic_data_incomplete',missing or
+        (out.get('traffic_path_osm_gap_fallback_m') or 0.)>1e-8)
+        or out.get('traffic_estimate_selected')
+        or out.get('traffic_snapshot_expired')
+        or out.get('traffic_path_model_complete') is False
+        or out.get('traffic_status') in ('pending','unavailable','paused_or_cache_only'))
     if out.get('multimodal_no_car_traffic') and out.get('traffic_path_model_complete'):
-        return
-    if out.get('traffic_status') in ('vector_model','green_interval_model') or (out.get('traffic_status') == 'partial' and (out.get('traffic_path_model_complete') or any(states.get(k,0)>0 for k in ('vector','vector_fallback','partial_vector','raster_green','raster_estimate')))):
-        return
-    out['traffic_result_hidden'] = True
-    out['route_available'] = False
-    for key in ('car_start_snap','car_target_snap','car_start_walk_seconds','car_target_walk_seconds','car_start_snap_correction_seconds','car_start_walk_enabled','car_drive_seconds'):
-        out.pop(key,None)
-    for key in ('travel_seconds','minutes','individual_seconds','individual_minutes','individual_m','distance_m',
-                'route_geometry','latitude','longitude','meeting_accuracy_m','optimal_latitude','optimal_longitude','optimal_distance_m',
-                'optimal_travel_seconds','time_uncertainty_seconds','optimal_time_uncertainty_seconds',
-                'sampled_earliest_seconds','sampled_latest_seconds','local_earliest_seconds','local_latest_seconds',
-                'lower_bound_seconds','upper_bound_seconds','lower_bound_minutes','upper_bound_minutes','optimality_gap_seconds',
-                'departure_statuses','departure_delays_seconds',*SCHEDULE_KEYS):
-        out.pop(key,None)
+        incomplete=False
+    out['traffic_data_incomplete']=incomplete
+    if not incomplete:return
+    out['traffic_action_status']=presentation_status(out)
+    out['traffic_eta_scope']='stale_estimate' if out.get('traffic_snapshot_expired') else 'observed_and_freeflow_estimate'
+    out['traffic_verified']=False
+    out['traffic_model_complete']=False
+    out['traffic_model_within_tolerance']=False
+    out['traffic_joint_model_within_tolerance']=False
+    out['traffic_model_local_within_tolerance']=False
+    out['traffic_path_model_complete']=False
+    out['within_tolerance']=False
+    out['boundary_checked']=False
+    out['upper_bound_seconds']=None
+    out['optimality_gap_seconds']=None
+    out['traffic_model_gap_seconds']=None
+    if out.get('multimodal_joint_domain'):
+        out['multimodal_route_verified']=False
+        out['multimodal_search_satisfied']=False
+        for key in PROOF_FIELDS:
+            if key.endswith(('_upper_seconds','_gap_seconds')):out[key]=None
+            elif key.endswith('_within_tolerance'):out[key]=False
+        out['multimodal_upper_scope']='unverified'
+        out['multimodal_gap_scope']='unavailable'
 
 
 def apply_green_eta(data, result, groups, *, expanded=False):
@@ -255,6 +274,7 @@ def classify_published_model(out):
     tolerance=out.get('optimization_tolerance_seconds')
     valid_bounds=all(type(v) in (int,float) and isfinite(v) and v>=0 for v in (lower,upper,tolerance))
     certified=bool(visible and (not out.get('multimodal_joint_domain') or out.get('multimodal_global_within_tolerance'))
+                   and not out.get('traffic_data_incomplete')
                    and out.get('traffic_model_within_tolerance')
                    and out.get('traffic_joint_model_within_tolerance') and valid_bounds
                    and lower<=upper+1e-8 and upper-lower<=tolerance+1e-8
@@ -299,10 +319,10 @@ def publication_data(data):
         preserve_proof_publication(out,data)
         if not out.get('multimodal_global_within_tolerance') and out.get('status') in ('optimal_model','within_tolerance'):
             out['status']='provisional'
-    hide_static_traffic_result(out)
+    mark_incomplete_traffic(out)
     if not out['route_available'] or out.get('mode_change_pending'):
         out.pop('route_geometry',None)
-    displayed = presentation_status(out)
+    displayed = 'traffic_data_incomplete' if out.get('traffic_data_incomplete') and out.get('route_available') else presentation_status(out)
     if displayed != out.get('status'):
         out['model_status'] = out.get('status')
         out['status'] = displayed
@@ -318,6 +338,7 @@ def publication_data(data):
                 elif key.endswith(('_within_tolerance','_recovery_stable','_witness_stable','_route_verified')):out[key]=False
             out['upper_bound_seconds']=None;out['optimality_gap_seconds']=None
             out['within_tolerance']=False;out['boundary_checked']=False
+            out['multimodal_search_satisfied']=False
             for key in ('traffic_incumbent_seconds','traffic_model_gap_seconds','traffic_local_gap_seconds'):
                 if key in out:out[key]=None
             for key in ('traffic_verified','traffic_model_local_within_tolerance','traffic_path_model_complete'):

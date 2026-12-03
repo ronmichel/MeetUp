@@ -70,6 +70,52 @@ class JointRefinementTests(unittest.TestCase):
         self.assertIs(r.chosen,rows[0])
         self.assertFalse(r.improved)
 
+    def test_static_visit_continuation_retains_incumbent_and_visits_remaining_rows(self):
+        calls=[]
+        def solve(pp,p,**kw):
+            calls.append(p.name)
+            t=8. if p.name=='taxi' else 7. if p.name=='walking' else 12.
+            return NS(problem=p,result=NS(routes=(p.name,),travel_seconds=t),
+                      solves=1,samples=1,scanned=1,pruned=0)
+        first=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                max_solves=1,_refine=solve)
+        second=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                 max_solves=1,_refine=solve,previous=first)
+        third=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                max_solves=1,_refine=solve,previous=second)
+        self.assertEqual(calls,['taxi','car','walking'])
+        self.assertEqual(second.chosen.result.travel_seconds,8.)
+        self.assertEqual(third.chosen.result.travel_seconds,7.)
+        self.assertEqual(len(third.visited_modes),3)
+        fourth=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                 max_solves=1,_refine=solve,previous=third)
+        self.assertEqual(calls,['taxi','car','walking'])
+        self.assertEqual(fourth.chosen.result.travel_seconds,7.)
+        self.assertEqual(fourth.reason,'continuous_unresolved')
+
+    def test_static_checkpoints_rotate_after_all_first_visits(self):
+        calls=[]
+        def solve(pp,p,**kw):
+            cp=kw['checkpoint']
+            calls.append((p.name,cp.total_samples if cp is not None else 0))
+            samples=1+(cp.total_samples if cp is not None else 0)
+            saved=NS(profiles=pp,original=p,open_nodes=(),tolerance=0.,road_cap_mps=10.,
+                     total_samples=samples) if samples<2 else None
+            return NS(problem=p,result=kw['initial_result'],solves=1,samples=1,
+                      scanned=0 if cp is not None else 1,pruned=0,checkpoint=saved)
+        state=None
+        for i in range(6):
+            state=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                    max_solves=1,_refine=solve,previous=state,retain_checkpoints=True)
+            self.assertLessEqual(state.solves,1)
+        self.assertEqual(calls,[('taxi',0),('car',0),('walking',0),
+                                ('taxi',1),('car',1),('walking',1)])
+        self.assertFalse(state.checkpoints)
+        self.assertEqual(len(state.visited_modes),3)
+        state=refine_candidates(self.pp,self.rows,self.bounds,self.floors,tolerance=0.,
+                                max_solves=1,_refine=solve,previous=state,retain_checkpoints=True)
+        self.assertEqual(len(calls),6)
+
     def test_excess_work_is_detected(self):
         def solve(pp,p,**kw):
             return NS(problem=p,result=kw['initial_result'],solves=100,samples=0,scanned=0,pruned=0)

@@ -180,12 +180,14 @@ def compatible_class(feature,road):
                                    or {category,road}<={'primary','trunk'})
 
 
-def vector_factor(feature,base_speed):
+def vector_factor(feature,base_speed,cap_kmh=None):
     if feature.closed: return inf
     # A zero speed is represented as a finite crawling model, not a closure.
     # The floor is explicit and only applies to estimated costs.
     if feature.absolute is not None:
-        return max(1.,base_speed/max(.5,feature.absolute))
+        # Only absolute speeds justify exceeding an assumed OSM speed.
+        cap=base_speed if cap_kmh is None else cap_kmh
+        return base_speed/min(cap,max(.5,feature.absolute))
     if feature.relative is not None: return max(1.,1/max(.005,feature.relative))
     return None
 
@@ -351,6 +353,9 @@ class Matcher:
         return self.tiles[j]
     def cost_overlay(self,obs,pieces):
         costs={key:o.estimate for key,o in obs.items() if o.estimate!=self.base_times[key]}
+        # A fast and a slow fraction can cancel in the whole-edge total.
+        for key,rows in pieces.items():
+            if any(rate!=self.base_times[key] for _,_,rate in rows):costs[key]=obs[key].estimate
         return costs,{key:v for key,v in pieces.items() if key in costs}
     def _cache_geometry(self,key,record,protected=frozenset()):
         # Store immutable packed assignments and only a coarse OSM-grid
@@ -458,7 +463,7 @@ class Matcher:
                 features+=1
                 for j,forward,lo,hi,error,competing in self.feature_geometry(f,cancel,protected):
                     key=(j,forward);arc=self.profile.arc_by_key[key]
-                    fac=vector_factor(f,arc.length*3.6/arc.base_time_s)
+                    fac=vector_factor(f,arc.length*3.6/arc.base_time_s,arc.traffic_cap_kmh)
                     if competing:
                         bound=fac if fac is not None and isfinite(fac) else inf
                         ambiguous[key]=max(ambiguous.get(key,1.),bound)

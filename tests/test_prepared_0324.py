@@ -13,7 +13,7 @@ from tile_test.prepared import PreparedDisk
 class PreparedRoundTrip(unittest.TestCase):
     def test_all_profiles_and_corruption(self):
         pts=[BASE,east(BASE,100),east(BASE,200),east(BASE,300)]
-        data=raw(pts,[((1,2),{}),((2,3),{'oneway':'yes'}),((3,4),{})],
+        data=raw(pts,[((1,2),{}),((2,3),{'oneway':'yes','maxspeed':'40'}),((3,4),{'maxspeed:backward':'20'})],
                  [restriction(100,101,2)])
         key=point_tile(BASE);records={key:record(key,data['elements'],when=time.time())}
         wg=from_osm(data);cp=driving_profile(data)
@@ -36,6 +36,7 @@ class PreparedRoundTrip(unittest.TestCase):
                     car=profiles['car']
                     self.assertEqual(car.arcs,cp.arcs);self.assertEqual(car.rules,cp.rules)
                     self.assertEqual(car.target_edges,cp.target_edges)
+                    self.assertEqual(car.speedup_floor_times,cp.speedup_floor_times)
                     args=([pts[-1],pts[0]],['car','stationary'],[CAR_CAP_KMH/3.6,0.],100)
                     old,_=solve_profiles(pp,*args);new,_=solve_profiles(profiles,*args)
                     self.assertEqual(old,new)
@@ -45,7 +46,12 @@ class PreparedRoundTrip(unittest.TestCase):
                     self.assertEqual(old,new)
                 modified={key:{**records[key],'timestamp':records[key]['timestamp']+1}}
                 self.assertIsNone(disk.load(modified,kind))
-                path=disk.path(kind);body=bytearray(path.read_bytes());body[-1]^=1;path.write_bytes(body)
+                path=disk.path(kind);body=bytearray(path.read_bytes())
+                # Reject the old compiled version; raw tile data are not
+                # migrated or discarded. A new compile is sufficient.
+                old=bytearray(body);old[4]=4;path.write_bytes(old)
+                self.assertIsNone(disk.load(records,kind))
+                body[-1]^=1;path.write_bytes(body)
                 self.assertIsNone(disk.load(records,kind))
                 self.assertTrue(disk.save(records,kind,wg,pp,disk.generation))
                 self.assertIsNotNone(PreparedDisk(disk.root).load(records,kind))

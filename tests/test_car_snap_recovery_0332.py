@@ -147,6 +147,12 @@ class RecoveryCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(r['car_target_walk_seconds'][0],210/(6./3.6),delta=.1)
             self.assertAlmostEqual(r['travel_seconds'],60.+210/(6./3.6),delta=.1)
             self.assertAlmostEqual(native_data['travel_seconds']-r['travel_seconds'],155/(6./3.6),delta=.1)
+            self.assertEqual(r['multimodal_eta_scope'],'conditional_vehicle_gps_hypothesis')
+            self.assertTrue(r['multimodal_position_assumption_uncertain'])
+            self.assertAlmostEqual(r['multimodal_assumed_gps_correction_m'][0],155.,delta=.1)
+            self.assertEqual(r['multimodal_position_hypothesis'][0],'strict_vehicle_position')
+            self.assertIsNotNone(r['multimodal_physical_access_upper_seconds'])
+            self.assertGreaterEqual(r['multimodal_physical_access_upper_seconds'],r['travel_seconds'])
             self.assertTrue(r['snap_recovery_uncertain'])
             self.assertFalse(checked)
             self.assertEqual((r['latitude'],r['longitude']),target)
@@ -252,18 +258,22 @@ class OptionalMixedStartTests(unittest.TestCase):
         self.assertAlmostEqual(r['snap_m'][0],distance(a,c),places=4)
         self.assertGreater(r['car_drive_seconds'][0],0.)
 
-    def test_strict_gps_excludes_isolated_and_private_roads(self):
+    def test_strict_gps_does_not_relocate_to_larger_network(self):
+        from tile_test.driving import strict_gps_choices
         a=BASE;b=east(a,30);c=north(a,70);d=east(c,1000)
         e=north(a,10);f=north(c,10)
         pp=profiles(raw([a,b,c,d,e,f],[((1,2),{}),((3,4),{'maxspeed':'36'}),
                        ((5,6,3),{'highway':'service','service':'driveway','motorcar':'yes'})]))
-        r,_=solve(pp,a,d,car_start_walk=(False,False))
-        self.assertIsNotNone(r)
-        self.assertEqual(r['car_start_walk_seconds'][0],0.)
-        self.assertEqual(r['car_start_snap_correction_seconds'][0],0.)
-        self.assertEqual(r['snap_candidate_counts'][0],1)
-        self.assertAlmostEqual(distance(r['car_start_snap'][0],c),0.,places=3)
-        self.assertAlmostEqual(r['travel_seconds'],distance(c,d)/10.,places=4)
+        roots,_=strict_gps_choices(pp['car'],a,100.)
+        self.assertEqual(roots[0][0],0)
+        # The disconnected nearest public road is not evidence that the
+        # driver is actually on the farther connected road.
+        result,_=solve(pp,a,d,car_start_walk=(False,False))
+        self.assertIsNone(result)
+        # The physical access model may instead walk to that road.
+        result,_=solve(pp,a,d,car_start_walk=(True,False),walk=6.)
+        self.assertIsNotNone(result)
+        self.assertGreater(result['car_start_walk_seconds'][0],0.)
 
     def test_strict_gps_not_moved_by_route_time_or_recovery(self):
         a=BASE;b=east(a,1000);c=north(a,40);d=north(b,40)

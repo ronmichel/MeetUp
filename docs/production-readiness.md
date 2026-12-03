@@ -150,3 +150,18 @@ and a finite incumbent matching its displayed time. Compare that upper
 against Taxi. Do not change the legacy verification flag semantics.
 
 The binding owner specification dated 2026-12-03 is now in [routing-requirements.md](routing-requirements.md); it supersedes earlier suggested policies and unresolved semantic questions.
+
+## S2–S3: owner-approved missing-traffic ETA policy
+
+Do not hide a feasible estimate because traffic observations are missing.
+Show the translated incomplete-data state and retain the actionable
+network/configuration reason separately. Do not assign a verified
+upper certificate to an incomplete displayed estimate. Compute the
+nominal layered minimizer even when an upper route exists. Select a
+strictly faster nominal route independently of the verified incumbent;
+the latter remains the traffic scheduler's protected witness. The same
+distinction is applied to Car. A relaxed optimistic search is never
+itself published as a feasible route. In stationary cache-only mode
+expiry invalidates the displayed cost generation without granting
+network permission. Existing conditional raster assumptions and actual
+traffic-speed ceilings require their own subsequent audit.

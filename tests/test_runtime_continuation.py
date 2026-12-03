@@ -191,6 +191,17 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertIsNone(previous_point_candidate(pp,p,('taxi','taxi'),xy(0,100),1000.))
 
 
+    def test_nominal_estimate_and_verified_upper_are_independent(self):
+        from tile_test.multimodal_runtime import faster_nominal_row
+        def row(seconds,routes=(1,)):
+            return NS(traffic=NS(nominal=NS(travel_seconds=seconds,routes=routes)))
+        a,b,c=row(30.),row(20.),row(1.,())
+        comparison=NS(evaluated=(a,b,c,NS(traffic=NS(nominal=None))))
+        self.assertIs(faster_nominal_row(comparison,40.),b)
+        self.assertIsNone(faster_nominal_row(comparison,20.))
+        self.assertIsNone(faster_nominal_row(None,40.))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time

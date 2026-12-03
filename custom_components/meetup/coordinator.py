@@ -3537,7 +3537,8 @@ class MeetingCoordinator(DataUpdateCoordinator):
                                 traffic_optimistic_boundary_reason=lower_bounds.get('skip_reason'),
                                 traffic_rematch_lower_seconds=max(geometric_lower_seconds(points,speeds,lower_result),joint/lower_bounds.get('rematch_static_scale',inf)))
                 self.detail('TRAFFIC optimistic boundary lower=%.3f escape=%.3f relaxed=%s scope=%s',joint,low_detail['escape_lower_seconds'],selected['traffic_optimistic_boundary_relaxed'],selected['traffic_optimistic_boundary_scope'])
-                if upper is not None and not self._traffic_meta.get('traffic_snap_relaxed') and joint<=upper+1e-8:
+                if (upper is not None and not self._traffic_meta.get('traffic_estimate_selected')
+                        and not self._traffic_meta.get('traffic_snap_relaxed') and joint<=upper+1e-8):
                     gap=max(0.,upper-joint)
                     selected.update(traffic_lower_seconds=joint,traffic_joint_lower_seconds=joint,traffic_model_gap_seconds=gap,traffic_joint_model_within_tolerance=gap<=self.tolerance_seconds()+1e-8)
                     self.detail('TRAFFIC joint bounds upper=%.3f lower=%.3f gap=%.3f',upper,joint,gap)
@@ -4019,7 +4020,10 @@ class MeetingCoordinator(DataUpdateCoordinator):
             # A completed comparison round owns its retry deadline.
             # Legacy traffic remains governed by its original reasons.
             round_wait=bool(round_state is not None and round_state.complete and not round_refresh)
-            if (due or round_refresh) and not self._traffic_pause:
+            if due or (round_refresh and not self._traffic_pause):
+                # Even in stationary cache-only mode expired observations
+                # must be replaced by a current free-flow estimate, not
+                # reused as if they were fresh. Permission remains paused.
                 unchanged=False
             elif not self._traffic_pause and not round_wait and (prev.get('traffic_reason') in ('refresh_limit','snapshot_expired','osm_first') or (expiry is None and time.monotonic()-(self.last_compute or 0)>=60)):
                 unchanged=False

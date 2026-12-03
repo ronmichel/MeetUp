@@ -454,6 +454,15 @@ def retain_traffic_sample(old,key,current,candidates):
     return replace(current,chosen=replace(row,problem=problem,result=result))
 
 
+def faster_nominal_row(comparison,seconds):
+    """Select an estimated route separately from the verified incumbent."""
+    if comparison is None:return None
+    return min((row for row in comparison.evaluated
+                if row.traffic.nominal is not None and row.traffic.nominal.routes
+                and row.traffic.nominal.travel_seconds<seconds-1e-7),
+               key=lambda row:row.traffic.nominal.travel_seconds,default=None)
+
+
 def previous_point_candidate(profiles,problem,modes,point,limit,*,overlay=None,
                              allowed=None,stops=None,cancel=None):
     """One exact-terminal recheck using the current legal cost model."""
@@ -623,6 +632,8 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     traffic_sample=None
     traffic_round=None
     retained_baseline=None
+    verified_upper_seconds=None
+    nominal_selected=False
     all_no_car=bool(inp.traffic) and all(b.lifted is not None and not _uses_traffic(b.lifted.problem,b.lifted.result)
                    for b in plan.branches if b.feasible)
     client=getattr(c,'traffic_client',None)
@@ -630,9 +641,12 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     if inp.traffic:
         safe=best_independent(plan)
         if client is None:
-            if safe is not None:
-                branch,selected=safe;outcome=branch.lifted;problem=outcome.problem
-                static=outcome.result;verified=True;no_car_traffic=True
+            # Missing provider data is free-flow, not a requirement to
+            # abandon the fastest available route in favour of walking.
+            verified=not _uses_traffic(problem,selected)
+            no_car_traffic=verified
+            if safe is not None:verified_upper_seconds=safe[1].travel_seconds
+            if verified:verified_upper_seconds=selected.travel_seconds
             meta=dict(traffic_status='not_required' if verified else 'unavailable',
                       traffic_reason='no_api_key',traffic_verified=verified,
                       traffic_path_model_complete=verified)
@@ -640,9 +654,10 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
             run=getattr(c,'_traffic_run',None)
             if run is None:c._traffic_run=run=Run.for_refresh(client,c.settings)
             if getattr(c,'_traffic_map_first',False) and not static_ready and not run.snapshot and not no_car_traffic and not (outcome.recovered and full_snap_coverage):
-                if safe is not None:
-                    branch,selected=safe;outcome=branch.lifted;problem=outcome.problem
-                    static=outcome.result;verified=True;no_car_traffic=True
+                verified=not _uses_traffic(problem,selected)
+                no_car_traffic=verified
+                if safe is not None:verified_upper_seconds=safe[1].travel_seconds
+                if verified:verified_upper_seconds=selected.travel_seconds
                 meta=dict(traffic_status='partial' if verified else 'pending',traffic_reason='osm_first',
                           traffic_verified=verified,traffic_path_model_complete=verified,traffic_pending=True)
             else:
@@ -773,12 +788,28 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                         run.used_expiries=tuple(sorted(set(run.used_expiries+expiries)))
                         c._traffic_expiry=min(run.used_expiries,default=None)
                         c._layered_traffic_witness=(witness_key,inp.points,run.witness_items) if run.witness_items else None
+                if verified:verified_upper_seconds=selected.travel_seconds
+                # Preserve the verified winner/rotation and sampled upper
+                # separately. Publish the fastest current point estimate
+                # if its free-flow/nominal model improves the displayed ETA.
+                nominal_row=faster_nominal_row(joint_traffic,selected.travel_seconds)
+                if nominal_row is not None:
+                    branch=nominal_row.branch;traffic=nominal_row.traffic
+                    outcome=branch.lifted
+                    static=traffic.static
+                    problem=traffic.problem if traffic.problem is not None else outcome.problem
+                    outcome=replace(outcome,problem=problem);finite_outcome=outcome
+                    selected=traffic.nominal;overlay=traffic.overlay
+                    allowed=stops=None
+                    verified=False;nominal_selected=True
+                    refinement=None;improved=False;path_traffic=traffic
                 no_car_traffic=not _uses_traffic(problem,selected)
                 details=await execute(path_metadata,selected,problem,profiles,path_traffic,matcher)
                 local_complete=bool(not improved and verified and traffic.gap is not None and traffic.gap<=tolerance+1e-8)
                 status=('green_interval_model' if details['traffic_path_states'].get('raster_green') else 'vector_model') if local_complete else ('partial' if verified or any(v for k,v in details['traffic_path_states'].items() if k!='unknown') else 'pending')
                 meta=dict(details,traffic_status=status,traffic_reason=traffic.reason,traffic_verified=verified,
                           traffic_model_complete=local_complete,traffic_path_model_complete=verified,
+                          traffic_estimate_selected=nominal_selected,
                           traffic_local_lower_seconds=traffic.optimistic.travel_seconds if not improved and traffic.optimistic.routes else None,
                           traffic_local_gap_seconds=None if improved else traffic.gap,
                           traffic_pending=traffic.reason in ('osm_first','refresh_limit'))
@@ -945,7 +976,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_joint_lower_seconds=lower,traffic_global_lower_seconds=lower,
                     traffic_global_lower_scope='joint_recovery_continuous_geometric',
                     traffic_bound_scope='joint_recovery_continuous_geometric',
-                    traffic_incumbent_seconds=selected.travel_seconds if verified else None,
+                    traffic_incumbent_seconds=selected.travel_seconds if verified else verified_upper_seconds,
                     traffic_joint_model_within_tolerance=within,
                     traffic_model_local_within_tolerance=bool(not held and not improved and traffic is not None and traffic.gap is not None
                                                                and traffic.gap<=tolerance+1e-8) or bool(traffic is None and verified and all_no_car),

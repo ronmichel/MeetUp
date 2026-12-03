@@ -548,9 +548,12 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     run.used_expiries=tuple(e.expires for e in entries)
     run.witness_items=()
     expired=sum(t<=client.clock() for t in run.used_expiries)
-    # Prefer the verified incumbent over an unverified optimistic shortcut.
-    # Its graph bound is that of the lower search, not its restricted graph.
-    if incumbent is not None:
+    # Keep the verified incumbent separately. The displayed route uses
+    # actual matched costs and OSM free-flow on missing observations.
+    # Never select the relaxed lower search itself as a feasible route.
+    estimate_selected=bool(result is not None and incumbent is not None
+                           and result['travel_seconds']<incumbent['travel_seconds']-1e-7)
+    if incumbent is not None and not estimate_selected:
         result=incumbent
         bounds=optimistic_bounds
     if result:
@@ -570,7 +573,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
         # Do not claim exactness when closure can change snap/stop eligibility,
         # raster estimates enter costs, or recovery optimizes a different domain.
         closure=any(o.estimate==inf for o in obs.values())
-        conditional=complete and incumbent is not None and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
+        conditional=complete and incumbent is not None and not estimate_selected and not relaxed and local_gap is not None and local_gap<=tolerance+1e-8
         lower=geometric_lower_seconds(solve_kwargs['points'],solve_kwargs['speeds'],result)
         if raster_tiles and not green_intervals and not snap_changed and result.get('snap_strategy')=='nearest':
             # Static attachment distances are conservative for the monotone
@@ -609,6 +612,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     status=(('green_interval_model' if green_used else 'vector_model') if conditional else 'partial' if result and obs else 'unavailable')
     if cache_only and not obs: status='paused_or_cache_only'
     meta=dict(traffic_status=status,traffic_model_complete=bool(conditional),traffic_verified=False,
+              traffic_estimate_selected=estimate_selected,
               traffic_start_blocked_sources=[blocked_start[0]+1] if blocked_start is not None else [],
               traffic_start_blocked_confirmed=blocked_confirmed,
               traffic_blocked_start_target_m=blocked_target_m,
@@ -632,7 +636,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
     if green_intervals:
         meta['traffic_raster_freeflow_model']='osm_assumed_equal'
         meta['traffic_green_tiles_used']=len({t for j,f in (keys if result else ()) if obs.get((j,f)) and obs[j,f].state=='raster_green' for t in matcher.edge_tiles(j) if t in raster_tiles})
-        if incumbent is not None and green_used:
+        if incumbent is not None and not estimate_selected and green_used:
             # The solver carries the pessimistic travel times until global
             # map proof/expansion is done. Publish OSM times on the *same*
             # feasible route only, not a different optimistic minimizer.
@@ -686,7 +690,7 @@ async def route(client,settings,run,matcher,execute,solve_kwargs,initial,initial
                 key=(j,forward);state=obs[key].state if key in obs else 'unknown'
                 lo,hi=sorted((start,end));metres[state]+=arc.length*(hi-lo)
                 rates=pieces.get(key,((0.,1.,obs[key].estimate if key in obs else arc.base_time_s),))
-                if incumbent is not None and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
+                if incumbent is not None and not estimate_selected and key in obs and obs[key].state=='ambiguous' and obs[key].hi<inf:
                     rates=((0.,1.,obs[key].hi),)
                 seconds[state]+=sum((min(hi,h)-max(lo,l))*rate for l,h,rate in rates if min(hi,h)>max(lo,l))
                 for a,b in obs[key].raster_fill if key in obs else ():

@@ -161,6 +161,17 @@ def path_metadata(result,problem,profiles,traffic,matcher):
               traffic_vector_tiles_matched=len(traffic.vector_tiles),traffic_raster_tiles_matched=len(traffic.raster_tiles),
               traffic_closure_arcs=sum(o.estimate==inf for o in obs.values()),
               traffic_partial_closure_arcs=sum(bool(o.closed) and sum(r-l for l,r in o.closed)<1.-1e-9 for o in obs.values()))
+    # Report missing coverage on actual traversed fractions, including
+    # gaps within an otherwise successfully matched vector observation.
+    fallback_m=0.
+    for _,segments in rows:
+        for step in segments:
+            o=obs.get((step.edge,step.forward))
+            lo,hi=sorted((step.start,step.end))
+            if o is not None:
+                fallback_m+=profiles['car'].graph.edges[step.edge].length*sum(
+                    max(0.,min(hi,b)-max(lo,a)) for a,b in o.fallback)
+    data['traffic_path_osm_gap_fallback_m']=fallback_m
     if result is traffic.upper and states.get('raster_green'):
         times=list(result.individual_seconds)
         for i,(_,segments) in enumerate(rows):
@@ -380,8 +391,11 @@ def evaluate(problem,profiles,matcher,vector,raster,*,memo=None,state=None,green
     if nominal_overlay.times==lower.times and nominal_overlay.pieces==lower.pieces and not shortcut:
         nominal=optimistic
     elif not costs:nominal=static
-    elif verified.routes:nominal=None
-    else:nominal=solved('nominal',nominal_overlay)
+    else:
+        # A verified-only subgraph may require a slower route. The
+        # requested ETA model admits unobserved segments at free-flow
+        # cost; compute its minimizer even when a verified upper exists.
+        nominal=solved('nominal',nominal_overlay)
     nominal_s=time.monotonic()-tick
     if verified.routes and (not optimistic.routes or verified.travel_seconds+1e-7<optimistic.travel_seconds):
         raise ValueError('Inconsistent layered traffic bounds')

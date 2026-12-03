@@ -49,6 +49,12 @@ jobs:
         run: |
           python scripts/benchmark_multimodal.py --side 13 --repeat 2 --joint
           python scripts/benchmark_multimodal.py --side 25 --repeat 2 --joint
+      - name: Measure complete offline refreshes across all routing modes
+        if: github.event_name == 'pull_request' && matrix.python == '3.13'
+        run: |
+          python scripts/benchmark_full_refresh.py --side 13 --spacing 12 --people 2
+          python scripts/benchmark_full_refresh.py --side 41 --spacing 45 --people 4
+          python scripts/benchmark_full_refresh.py --side 41 --spacing 45 --people 3 --fixed
 
   performance:
     name: Compare synthetic walking-to-car switch

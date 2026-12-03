@@ -347,3 +347,16 @@ NOT certified continuously exhausted: the independent lower bound and
 continuous_unresolved status remain. No traffic continuation is inferred
 from static samples; graph, position or policy changes discard visit state.
 This is a finite fairness pass, not adaptive cell subdivision across refreshes.
+
+## S12a: complete-refresh comparative benchmark
+
+Measure actual coordinator calculations on the same connected synthetic road
+network for Walking, Car and Taxi, including cold activation, unchanged inputs
+and movement, for short two-person and regional-sized three/four-person
+workloads with free and fixed targets. Record end-to-end latency, ETA,
+uncertainty, pending flags, graph size and map download counts. Assert finite
+routes and Taxi dominance against independently calculated pure-mode routes.
+No wall-clock pass threshold on shared runners. The tile is preloaded and
+HTTP is disabled; this does not replay the user's actual OSM/traffic snapshot,
+measure live API latency or establish geographic completeness. Real-device
+performance and private live-log replay remain separate acceptance gates.

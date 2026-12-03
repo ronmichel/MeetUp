@@ -174,6 +174,23 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
             self.assertFalse(geographic_work_satisfied(**dict(kw,**change)))
 
 
+    def test_previous_point_rechecks_exact_terminal_and_current_limit(self):
+        from test_car_profile import raw,profiles
+        from test_local_snap_recovery import xy
+        from tile_test.multimodal_adapters import prepare_local_problem
+        from tile_test.multimodal_runtime import previous_point_candidate
+        a,b,mid=xy(-100),xy(100),xy(0)
+        pp=profiles(raw((a,mid,b),[((1,2,3),{'maxspeed':'30'})]))
+        p=prepare_local_problem(pp,(a,b),('taxi','taxi'),(1.4,1.4),(.1,.1))
+        preferred=previous_point_candidate(pp,p,('taxi','taxi'),mid,1000.)
+        self.assertIsNotNone(preferred)
+        fixed,route=preferred
+        self.assertEqual(fixed.target_point,mid)
+        self.assertTrue(route.routes)
+        self.assertIsNone(previous_point_candidate(pp,p,('taxi','taxi'),mid,0.))
+        self.assertIsNone(previous_point_candidate(pp,p,('taxi','taxi'),xy(0,100),1000.))
+
+
 class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
     def make(self,td,limit):
         import time

@@ -1502,6 +1502,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
         self._layered_refinement_budget=dict(max_solves=2,max_samples=8,max_segments=512)
         self._layered_resume_budget=1
         self._layered_traffic_window_budget=1
+        self._layered_hysteresis_budget=1
         self._search_perf=dict(graph_activations=0,graph_build_seconds=0.,walking_incremental_builds=0,
                                car_incremental_builds=0,mixed_solver_seconds=0.,
                                local_search_cache_hits=0,local_search_pbf_tiles_generated=0,local_tile_reads=0)
@@ -1515,6 +1516,7 @@ class MeetingCoordinator(DataUpdateCoordinator):
             self._layered_refinement_budget=None
             self._layered_resume_budget=0
             self._layered_traffic_window_budget=0
+            self._layered_hysteresis_budget=0
 
     def require_current_mode(self):
         generation=getattr(self,'_mode_generation_snapshot',None)

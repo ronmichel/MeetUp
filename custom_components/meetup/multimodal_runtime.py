@@ -453,6 +453,22 @@ def retain_traffic_sample(old,key,current,candidates):
     return replace(current,chosen=replace(row,problem=problem,result=result))
 
 
+def previous_point_candidate(profiles,problem,modes,point,limit,*,overlay=None,
+                             allowed=None,stops=None,cancel=None):
+    """One exact-terminal recheck using the current legal cost model."""
+    from .multimodal_uncertainty import exact_targets,at_exact_point
+    if not isfinite(limit):return None
+    targets=exact_targets(profiles,modes,point,require_unique=True)
+    if not all(targets):return None
+    fixed=at_exact_point(problem,point,targets)
+    route=fixed.solve(profiles,overlay=overlay,allowed_arcs=allowed,
+                      stop_ranges=stops,cancel=cancel)
+    if (not route.routes or route.travel_seconds>limit+1e-8
+            or displaced_taxi_root(profiles,fixed,route)):
+        return None
+    return fixed,route
+
+
 def geographic_work_satisfied(*,sealed,pending,recovery_pending,verified,assumed_position,lower,upper,tolerance):
     """Stop optional map work, not certify stable global GPS recovery.
 
@@ -797,6 +813,45 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     optimal_point=selected.point
     optimal_distance=data['distance_m']
     held=False
+    previous=getattr(c,'last_result',None) or {}
+    optimal_candidate=(outcome.problem,selected)
+    if (verified and not pending and not recovery_pending and inp.anchor is None and tolerance>0
+            and not data['snap_recovery_uncertain'] and not data['multimodal_position_assumption_uncertain']
+            and previous.get('multimodal_model') and not c.mode_changed_since(previous)
+            and previous.get('latitude') is not None and previous.get('longitude') is not None
+            and getattr(c,'_layered_hysteresis_budget',1)>0
+            and sum(len(profiles[k].graph.edges) for k in ('walking','car'))<=50000
+            and (not inp.traffic or (traffic is not None and 'traffic_green_nominal_individual_seconds' not in meta))):
+        old_point=(previous['latitude'],previous['longitude'])
+        if old_point!=selected.point:
+            # Hysteresis is allowed relative to the current best witness,
+            # but must not exceed an already-known pure reference upper.
+            pure=set(reference_modes_for_traffic(inp.mobile_values(inp.modes)))
+            if inp.traffic:
+                reference_upper=min((row.result.travel_seconds for row in joint_traffic.evaluated
+                    if row.verified and row.branch.reference_modes in pure),default=inf)
+            else:
+                reference_upper=min((b.reference.result.travel_seconds if b.reference.result is not None else b.finite_seconds
+                    for b in plan.branches if b.feasible and b.reference_modes in pure),default=inf)
+            limit=min(optimal_seconds+tolerance,reference_upper)
+            if hasattr(c,'_layered_hysteresis_budget'):c._layered_hysteresis_budget-=1
+            preferred=await execute(partial(previous_point_candidate,profiles,outcome.problem,
+                inp.mobile_values(inp.modes),old_point,limit,overlay=overlay,
+                allowed=allowed,stops=stops,cancel=cancel))
+            check_cancelled(cancel)
+            if preferred is not None:
+                fixed,route=preferred
+                candidate_outcome=replace(outcome,problem=fixed)
+                candidate_data=await execute(partial(pack,profiles,inp,candidate_outcome,route,overlay,cancel=cancel))
+                candidate_meta={} if traffic is None else await execute(path_metadata,route,fixed,profiles,
+                    replace(traffic,upper=route,problem=fixed),matcher)
+                if (not candidate_data['snap_recovery_uncertain']
+                        and 'traffic_green_nominal_individual_seconds' not in candidate_meta):
+                    selected=route;outcome=candidate_outcome;problem=fixed;data=candidate_data;held=True
+                    gap=max(0.,selected.travel_seconds-lower)
+                    if inp.traffic:
+                        no_car_traffic=not _uses_traffic(problem,selected)
+                        meta.update(candidate_meta,traffic_model_complete=False,traffic_local_gap_seconds=None)
     search_satisfied=geographic_work_satisfied(sealed=sealed,pending=pending,
         recovery_pending=recovery_pending,verified=verified,
         assumed_position=data['multimodal_position_assumption_uncertain'],
@@ -812,7 +867,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     elif joint_traffic is not None:
         physical_candidates.extend((row.traffic.problem if row.traffic.problem is not None else row.branch.lifted.problem,row.result)
             for row in joint_traffic.evaluated if row.verified)
-    if verified:physical_candidates.append((outcome.problem,selected))
+    if verified:physical_candidates.extend((optimal_candidate,(outcome.problem,selected)))
     if inp.traffic and safe is not None:physical_candidates.append((safe[0].lifted.problem,safe[1]))
     physical_upper=physical_access_upper(profiles,physical_candidates)
     data.update(multimodal_eta_scope=('conditional_vehicle_gps_hypothesis'
@@ -849,7 +904,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     multimodal_refinement_scanned=refinement.scanned,
                     multimodal_refinement_pruned=refinement.pruned,
                     multimodal_refinement_improved=improved,
-                    multimodal_refinement_gain_seconds=refinement.initial.result.travel_seconds-selected.travel_seconds
+                    multimodal_refinement_gain_seconds=refinement.initial.result.travel_seconds-optimal_seconds
                         if improved else 0.)
     if continuous is not None:
         # Distinguish loaded-map bounds from bounds conditional on a
@@ -889,7 +944,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     traffic_bound_scope='joint_recovery_continuous_geometric',
                     traffic_incumbent_seconds=selected.travel_seconds if verified else None,
                     traffic_joint_model_within_tolerance=within,
-                    traffic_model_local_within_tolerance=bool(not improved and traffic is not None and traffic.gap is not None
+                    traffic_model_local_within_tolerance=bool(not held and not improved and traffic is not None and traffic.gap is not None
                                                                and traffic.gap<=tolerance+1e-8) or bool(traffic is None and verified and all_no_car),
                     traffic_model_complete=within,
                     traffic_model_gap_seconds=gap if verified else None,

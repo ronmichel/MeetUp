@@ -92,3 +92,17 @@ input invalidation still reopen work. Publication clears the flag
 when the witness becomes invalid. This supplies a safe sufficient
 stop condition, not a proof of completeness for arbitrary unknown
 OSM topology and all conditional recovery policies.
+
+## K6: bounded exact-terminal hysteresis
+
+Re-evaluate the previous exact common terminal identity on the current
+selected branch, with its current legal overlay and stop permissions.
+At most one extra solve per refresh and only on a bounded graph,
+after local recovery work is complete. Preserve the best discovered
+optimum separately, and do not hold a result that exceeds the best
+known pure reference witness or the configured hysteresis allowance.
+Never hold ambiguous/coincident terminal identities, displaced Taxi
+vehicle assumptions, stale traffic or nominal raster ETA. Recompute
+path metadata when holding a verified traffic witness. This deliberately
+does not claim exhaustive hysteresis over every archived branch; a
+failed recheck leaves the current best route unchanged.

@@ -115,6 +115,23 @@ def traffic_independent_witness(branch):
                key=lambda r:r.travel_seconds,default=None)
 
 
+def displaced_taxi_root(profiles,problem,result):
+    """Distinguish a vehicle-position assumption from actual paid access.
+
+    A route can be a valid conditional upper bound while the starting
+    vehicle hypothesis is not evidence that the tracker is on that road.
+    The tolerance here is numerical only, not a free walking radius.
+    """
+    return any(s.mode=='taxi' and r.start.layer==Layer.DRIVE
+        and distance(p,_projection(profiles['car'],r.start))>.01
+        for s,r,p in zip(problem.sources,result.routes,problem.origins))
+
+
+def physical_access_upper(profiles,candidates):
+    return min((r.travel_seconds for p,r in candidates if r.routes
+                and not displaced_taxi_root(profiles,p,r)),default=None)
+
+
 def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
     """Translate a local route witness to the existing HA result contract."""
     problem=outcome.problem
@@ -160,6 +177,8 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
         rows.append(dict(seconds=route.seconds,metres=travelled,offset=start_m,
                          target_offset=end_m,access=access,egress=egress,drive=drive,
                          start=car_start,target=car_target,paths=car_steps,evidence=evidence,
+                         gps_correction=start_m if direct_car else 0.,
+                         hypothesis='strict_vehicle_position' if direct_car else 'physical_access',
                          geometry=route_features(profiles,source,route,origin,result.point,zone_approach=approach,cancel=cancel)))
     def values(key,default=0.):return inp.expand([r[key] for r in rows],default)
     offsets=values('offset')
@@ -186,6 +205,9 @@ def pack(profiles,inp,outcome,result,overlay=None,*,cancel=None):
               settled=result.settled,meeting_candidate_model='layered_shared_segments',
               snap_connector_model='mapped_obstacle_filtered_network_walk',
               multimodal_model='walk_access_drive_walk_egress',
+              multimodal_position_hypothesis=values('hypothesis','stationary'),
+              multimodal_assumed_gps_correction_m=values('gps_correction'),
+              multimodal_position_assumption_uncertain=displaced_taxi_root(profiles,problem,result),
               multimodal_proof_scope='finite_transfer_osm_snapshot')
     # The current alternative/expanded GPS policy has not established
     # invariance under every possible future map or traffic change.
@@ -757,6 +779,22 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     optimal_distance=data['distance_m']
     held=False
     progress()
+    # A conditional minimum across GPS hypotheses is not the measured
+    # physical access time. Also expose a verified charged-access upper
+    # whenever one is available on THIS model; do not copy old estimates.
+    physical_candidates=[]
+    if not inp.traffic:
+        physical_candidates.extend((b.lifted.problem,b.lifted.result) for b in plan.branches
+            if b.feasible and b.lifted is not None)
+    elif joint_traffic is not None:
+        physical_candidates.extend((row.traffic.problem if row.traffic.problem is not None else row.branch.lifted.problem,row.result)
+            for row in joint_traffic.evaluated if row.verified)
+    if verified:physical_candidates.append((outcome.problem,selected))
+    if inp.traffic and safe is not None:physical_candidates.append((safe[0].lifted.problem,safe[1]))
+    physical_upper=physical_access_upper(profiles,physical_candidates)
+    data.update(multimodal_eta_scope=('conditional_vehicle_gps_hypothesis'
+                    if data['multimodal_position_assumption_uncertain'] else 'physical_access_model'),
+                multimodal_physical_access_upper_seconds=physical_upper)
     data.update(multimodal_joint_domain=True,multimodal_proof_scope='joint_recovery_continuous_geometric',
                 multimodal_reference_modes=inp.expand(branch.reference_modes,'stationary'),
                 multimodal_recovery_branches=len(plan.configurations),

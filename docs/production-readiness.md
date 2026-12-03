@@ -51,3 +51,17 @@ protected identities before reusing a comparison window. This corrects an
 actual stale-window defect without increasing the five-branch limit.
 The pure-mode finite reference embedding is checked by the existing planner;
 the independent legacy/coordinator dominance gate remains mandatory in K8.
+
+## K3: separate the published position hypotheses
+
+Do not claim that a faster strict vehicle hypothesis is a paid access
+walk. Expose the assumed correction per participant, the position
+hypothesis and ETA scope, plus a verified physical-access upper when a
+current witness exists that does not assume a displaced Taxi vehicle
+root. The original fastest conditional ETA is preserved deliberately
+because the owner requested comparison with the Car mode. A numeric
+conditional minimum cannot prove the true physical location. No GPS
+coordinate is moved, and no new free connector is introduced. The
+155 m access regression checks both the paid native and conditional
+Car hypothesis. A further product decision about which ETA is displayed
+as primary under ambiguous actual vehicle occupancy remains open.

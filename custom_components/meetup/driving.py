@@ -385,40 +385,28 @@ def choices(profile,p,radius,all_snaps=False,target=False,edge_allowed=None,endp
 
 
 def strict_gps_choices(profile,p,radius,diagnostics=None,*,comparison_radius=None):
-    """Choose the nearest projection of the longest discovered local network.
+    """Select the closest suitable public road as the vehicle hypothesis.
 
-    Examine eligible public projections in increasing distance order.
-    A farther component replaces the current one only if its exact
-    connected road length is greater. Unrelated remote components with
-    no projection inside the bounded comparison radius cannot win.
-    No route time, target, traffic or provider participates in this choice.
-
-    A normal-radius attempt may return no root when the winning public
-    network has its nearest projection in the configured wider radius.
-    The existing staged recovery then admits that actual wider GPS root.
-    A new loaded graph generation repeats the comparison.
+    The configured comparison radius remains an envelope for recovery
+    and conservative geographic bounds; it must not displace a valid
+    normal-radius root. Component length describes loaded map coverage,
+    not vehicle position. Alternative components remain diagnostic
+    evidence, not free alternative roots chosen by their route time.
     """
-    search_radius=radius if comparison_radius is None else max(radius,comparison_radius)
-    components,_,lengths=profile.gps_component_state
+    components,_,_=profile.gps_component_state
     eligible=profile.gps_edges
-    found=radius_snaps(profile.graph,p,search_radius,physical_connector=False)
+    found=radius_snaps(profile.graph,p,radius,physical_connector=False)
     public=[c for c in found if eligible is None or c[0] in eligible]
-    selected=None;winner=None;seen=set()
-    for c in public:
-        comp=components[profile.graph.edges[c[0]].u]
-        if comp in seen:continue
-        seen.add(comp)
-        if winner is None or lengths[comp]>lengths[winner]:
-            selected=c;winner=comp
-    competing=seen-{winner}
-    active=selected if selected is not None and selected[2]<=radius else None
+    selected=public[0] if public else None
+    winner=components[profile.graph.edges[selected[0]].u] if selected is not None else None
+    competing={components[profile.graph.edges[c[0]].u] for c in public}-{winner}
     if diagnostics is not None:
         diagnostics.update(projected=len(found),public=len(public),excluded=len(found)-len(public),
             outside_main=sum(components[profile.graph.edges[c[0]].u]!=winner for c in public),
-            nearest_public_m=public[0][2] if public else None,
-            selected_m=active[2] if active else None,competing_components=len(competing),
+            nearest_public_m=selected[2] if selected else None,
+            selected_m=selected[2] if selected else None,competing_components=len(competing),
             open_components=0,frontier_cells=0)
-    return ([active] if active is not None else []),competing
+    return ([selected] if selected is not None else []),competing
 
 
 def gps_component_frontier(profile,competing,open_nodes,candidates,*,cancel=None):
@@ -869,7 +857,7 @@ def solve_profiles(profiles, points, modes, speeds, max_snap, *, index=None, cov
             # An open competing component can still join the public network
             # when the OSM coverage grows. Never certify the snap meanwhile.
             if coverage is not None:
-                if comparison[i]>radii[i]:
+                if not found and comparison[i]>radii[i]:
                     from .search import SAFETY_M
                     if not coverage.contains(points[i]) or coverage.clearance(points[i])<=comparison[i]+SAFETY_M:
                         gps_network_pending=True

@@ -165,3 +165,17 @@ itself published as a feasible route. In stationary cache-only mode
 expiry invalidates the displayed cost generation without granting
 network permission. Existing conditional raster assumptions and actual
 traffic-speed ceilings require their own subsequent audit.
+
+## S4: primary vehicle location is not network-length maximization
+
+The primary strict Car and native Taxi vehicle hypothesis is the nearest
+eligible public road within the active radius. Increasing the configured
+recovery envelope or adding distant network length cannot replace a
+valid normal root. If no root exists, the ordinary wider-radius stage
+can establish one. Confirmed traffic-blocked-root recovery remains an
+explicit conditional hypothesis. A disconnected valid public road is
+not itself evidence of a wrong measured vehicle location. Keep map
+frontiers and alternative component diagnostics. Further static
+position-hypothesis recovery on genuinely unresolved connectivity
+still needs evaluation and independent tests; do not silently select
+a farther road to reduce travel time.

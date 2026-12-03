@@ -3309,9 +3309,9 @@ class MeetingCoordinator(DataUpdateCoordinator):
                     # A wider car/zone attachment cannot repair a missing
                     # walking start. Keep the failed source's normal radius.
                     if error is not None and modes[error.index]=='walking':break
-                    # The normal strict start was already compared with
-                    # the wider GPS domain on this graph generation. Keep
-                    # its radius if the winning network has a normal root.
+                    # A valid normal strict start remains the vehicle
+                    # hypothesis. Only expand the radius for missing roots
+                    # or the physical target domain, not for faster ETAs.
                     counts=self._fixed_progress.get('snap_candidate_counts',[0]*len(points))
                     expanded=tuple(normal if m=='car' and not mixed[i] and counts[i] else expanded[i]
                                    for i,m in enumerate(modes))

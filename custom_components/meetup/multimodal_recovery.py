@@ -98,8 +98,9 @@ def recover(profiles,coverage,points,modes,walking_mps,normal_radii,expanded_rad
             open_nodes=(),cancel=None,_solve_problem=None,_zone_cache=None,_strict_cache=None):
     """Normal -> local alternatives -> expanded GPS/target domain.
 
-    Recovery is conditional on the loaded map. A normal strict Car snap
-    is retained only after comparison with the full configured Car radius.
+    Recovery is conditional on the loaded map. A valid normal strict Car
+    snap is retained; a larger search radius may establish a missing root,
+    never replace it merely because a different road network is longer.
     A farther longer network is admitted by the wider stage. An open walking component
     stays pending until map expansion, rather than silently selecting a
     more distant road. Taxi walking network search itself has no range cap.

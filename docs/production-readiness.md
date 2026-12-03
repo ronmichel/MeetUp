@@ -689,3 +689,18 @@ An incomplete visit returns zero, never the partial minimum. An empty
 complete open index requires no scan and has infinite first-new-incidence
 cost in the conditional known-root model only. No global proof changes.
 Regional benchmark records the existing outside-bound scope and reason.
+
+## S11h3: bounded geometric subdivision of long open segments
+
+The existing midpoint-ball lower bound can be weak on a long open edge.
+Cover its full spherical arc by two smaller balls, inheriting the parent
+floor in both children; split the leaf with the lowest bound first. At
+any interruption of optional subdivision the minimum leaf bound still
+covers the entire original edge. Stop when the leaf is at most 100 m,
+its bound cannot reduce the current outside minimum, or its four-split
+budget is exhausted. Share at most 1024 optional splits across the
+complete outside scan. Every other eligible segment must still receive
+its coarse bound; optional subdivision exhaustion never truncates the
+incidence enumeration. No new graph vertices, transfer rules, routing
+choices or global proof claims. Tests cover true interior zero, fixed
+and heterogeneous moving cases, sampled point floors, and budget limits.

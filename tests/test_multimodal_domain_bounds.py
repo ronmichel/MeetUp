@@ -184,6 +184,59 @@ class ContinuousDomainBoundsTests(unittest.TestCase):
         self.assertGreater(v,90.)
         self.assertEqual(reason,'complete')
 
+    def test_segment_subdivision_strengthens_full_arc_floor(self):
+        from tile_test.multimodal_domain_bounds import _segment_via
+        from tile_test.routing import distance,interpolate
+        from test_local_snap_recovery import xy
+        a,b=xy(-500),xy(500)
+        start=xy(0,500);target=xy(0,600)
+        old,_=_segment_via((start,),(10.,),(0.,),target,a,b,max_splits=0)
+        new,used=_segment_via((start,),(10.,),(0.,),target,a,b,max_splits=4)
+        self.assertGreater(new,old+30.)
+        self.assertEqual(used,4)
+        for k in range(101):
+            q=interpolate(a,b,k/100)
+            feasible=(distance(start,q)+distance(q,target))/10.
+            self.assertLessEqual(new,feasible+1e-7)
+        # Work exhausted without proving the exact minimum is fine.
+        for n in range(5):
+            v,used=_segment_via((start,),(10.,),(0.,),target,a,b,max_splits=n)
+            self.assertLessEqual(used,n)
+            self.assertGreaterEqual(v,old)
+            self.assertLessEqual(v,new)
+        # A true zero in the middle must survive subdivision.
+        self.assertEqual(_segment_via((xy(0),),(10.,),(0.,),xy(0),a,b)[0],0.)
+
+    def test_segment_subdivision_is_conservative_for_moving_sources(self):
+        from tile_test.multimodal_domain_bounds import _segment_via,_via
+        from tile_test.routing import interpolate
+        from test_local_snap_recovery import xy
+        import random
+        rng=random.Random(11202)
+        for _ in range(30):
+            a,b=xy(rng.uniform(-2000,-500),0),xy(rng.uniform(500,2000),0)
+            points=tuple(xy(rng.uniform(-2000,2000),rng.uniform(-2000,2000)) for _ in range(3))
+            caps=(1.4,10.,35.);free=(0.,20.,500.)
+            old,_=_segment_via(points,caps,free,None,a,b,max_splits=0)
+            floor,used=_segment_via(points,caps,free,None,a,b,max_splits=4)
+            self.assertGreaterEqual(floor,old)
+            self.assertLessEqual(used,4)
+            for k in range(51):
+                q=interpolate(a,b,k/50)
+                self.assertLessEqual(floor,_via(points,caps,free,None,q,0.)+1e-7)
+
+    def test_outside_subdivision_budget_never_discards_unvisited_segment(self):
+        from test_local_snap_recovery import xy
+        # The second segment contains the true zero. Even if all optional
+        # splitting work was spent on the first, inspect it conservatively.
+        a,b,c,d=xy(-500,1000),xy(500,1000),xy(-500),xy(500)
+        g=NS(nodes={1:a,2:b,3:c,4:d},edges=(NS(u=1,v=2),NS(u=3,v=4)),
+             incidence={1:[0],2:[0],3:[1],4:[1]})
+        pp={'walking':NS(graph=g),'car':NS(graph=g)}
+        result=_outside(pp,(xy(0),),(10.,),(0.,),xy(0),tuple(g.nodes.items()),
+                        clean=True,max_open=10,max_edges=8,max_splits=1,cancel=None)
+        self.assertEqual(result,(0.,'complete'))
+
     def test_all_domain_graph_uses_deferred_hypotheses_not_winning_roots(self):
         from tile_test.multimodal_domain_bounds import _union_graph
         points=((48.,11.),(48.,11.01))

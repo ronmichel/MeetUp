@@ -7,6 +7,7 @@ covered GPS ball. Never promote the third scope to an unconditional
 global certificate based on tile clearance alone.
 """
 from dataclasses import dataclass
+from heapq import heappop, heappush
 from math import inf, isfinite, nextafter
 
 from .bounds import joint_geometric_lower_seconds
@@ -208,7 +209,33 @@ def _via(points,caps,free,target,mid,radius):
                for i,(d,v) in enumerate(zip(ds,caps)))
 
 
-def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_edges,cancel):
+def _segment_via(points,caps,free,target,a,b,*,ceiling=inf,max_splits=4,cancel=None):
+    """Cover the full arc with smaller spherical balls, best bound first.
+
+    Each child is itself a lower bound over its entire subarc. Retain the
+    parent floor in both children. At any stop the minimum leaf floor is
+    valid over the full original arc, even with no subdivision budget.
+    This is geometry only: no new routable point or snap is introduced.
+    """
+    def leaf(lo,hi,left,right,parent=0.):
+        length=distance(left,right)
+        mid=interpolate(left,right,.5)
+        bound=max(parent,_via(points,caps,free,target,mid,length*.5+SAFETY_M))
+        return bound,lo,hi,left,right,mid,length
+    heap=[leaf(0.,1.,a,b)]
+    used=0
+    while used<max_splits and heap[0][0]<ceiling and heap[0][-1]>100.:
+        check_cancelled(cancel)
+        lower,lo,hi,left,right,mid,_=heappop(heap)
+        cut=(lo+hi)*.5
+        heappush(heap,leaf(lo,cut,left,mid,lower))
+        heappush(heap,leaf(cut,hi,mid,right,lower))
+        used+=1
+    return heap[0][0],used
+
+
+def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_edges,cancel,
+             max_splits=1024):
     """Geometric first-new-incidence bound, WITHOUT finite prefix labels.
 
     Under the full-way additive premise, a new way can attach at an
@@ -248,7 +275,7 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
                     yield g.edges[j]
     # Avoid counting the same geometric segment twice in the expensive
     # spherical calculations; budget all visits even when deduplicated.
-    seen=set()
+    seen=set();splits_left=max_splits
     for g,idx in zip(graphs,indices):
         for e in incident_edges(g,idx):
             if used>=max_edges:return 0.,'open_edge_budget'
@@ -259,9 +286,10 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
             key=frozenset((a,b))
             if key in seen:continue
             seen.add(key)
-            mid=interpolate(a,b,.5)
-            radius=distance(a,b)*.5+SAFETY_M
-            value=min(value,_via(points,caps,free,target,mid,radius))
+            bound,n=_segment_via(points,caps,free,target,a,b,ceiling=value,
+                                 max_splits=min(4,splits_left),cancel=cancel)
+            splits_left-=n
+            value=min(value,bound)
             if not value:return 0.,'complete'
     return value,'complete'
 
@@ -269,7 +297,8 @@ def _outside(profiles,points,caps,free,target,open_nodes,*,clean,max_open,max_ed
 def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car_expanded,*,
                              target_point=None,clean=False,open_nodes=None,physical_geometry=False,
                              max_arcs=200000,max_settled=8192,max_roots=8192,max_open=8192,
-                             max_edges=100000,max_weighted_settled=4096,cancel=None,traffic=False):
+                             max_edges=100000,max_weighted_settled=4096,max_outside_splits=1024,
+                             cancel=None,traffic=False):
     """Bounds for all stages, continuous transfers and deferred branches.
 
     global_seconds remains remapping-safe physical geometry. loaded_seconds
@@ -280,7 +309,7 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     It does NOT assume that the current strict root persists on expansion.
     These scopes are not interchangeable.
     """
-    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges,max_weighted_settled)):
+    if any(type(n) is not int or n<0 for n in (max_arcs,max_settled,max_roots,max_open,max_edges,max_weighted_settled,max_outside_splits)):
         raise ValueError('Invalid continuous bound budget')
     points=tuple(map(tuple,points));modes=tuple(modes);foot=tuple(foot)
     normal=tuple(normal);expanded=tuple(expanded);car_expanded=tuple(car_expanded)
@@ -321,7 +350,8 @@ def continuous_domain_bounds(profiles,plan,points,modes,foot,normal,expanded,car
     # actual_air for the additive-extension scope.
     full_loaded=max(graph,_air(full_points,full_caps,full_free))
     outside,outside_reason=_outside(profiles,points,physical_caps,free,target,open_nodes,
-                                  clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel)
+                                  clean=clean,max_open=max_open,max_edges=max_edges,cancel=cancel,
+                                  max_splits=max_outside_splits)
     return ContinuousBounds(global_floor,max(global_floor,actual_air,graph),graph,
                             max(global_floor,min(full_loaded,outside)),outside,road_cap,
                             settled,reason,outside_reason)

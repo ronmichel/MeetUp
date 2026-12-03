@@ -478,3 +478,13 @@ re-evaluated, and at least one actual extension is permitted before
 another slice. No change to pure Walking/Car or to geographic proof
 rules. A single expensive solve or mandatory load can still exceed
 this soft budget.
+
+## S11f: size-aware initial joint recovery work
+
+For a clean, resumable large static or traffic recovery ledger, cap the
+initial batch to max(3, size-dependent continuation batch). Preserve the
+native and both pure-reference opportunities; only optional mixed rows
+may wait. Existing normal factoring and valid strict lower-bound
+exclusions remain unchanged. Non-resumable evaluations keep the original
+five-row budget. This is branch scheduling, not a time guarantee or a
+new exclusion of recovery alternatives.

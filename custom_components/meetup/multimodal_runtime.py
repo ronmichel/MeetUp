@@ -251,6 +251,16 @@ def static_resume_batch(profiles):
     return max(1,min(5,RESUME_BATCH_EDGE_WORK//max(1,edges)))
 
 
+def initial_recovery_batch(profiles,*,resumable):
+    """Retain the native and two pure reference opportunities on cold start.
+
+    Additional mixed configurations can wait on large graphs only when
+    the current ledger is eligible for exact continuation. A short-lived
+    non-resumable graph still uses the original initial search budget.
+    """
+    return max(3,static_resume_batch(profiles)) if resumable else 5
+
+
 def recovery_can_continue(plan,tolerance,*,traffic=False):
     if not plan.deferred or plan.resume_token is None:return False
     # Static travel times cannot close a dynamic search gap.
@@ -582,7 +592,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
                     tolerance=tolerance,physical_geometry=True,cancel=cancel,
                     previous=previous if resume else None,resume_token=token,_geometry_cache=geometry_cache,
                     factor_normal=True,
-                    max_branches=static_resume_batch(profiles) if resume else 5)
+                    max_branches=static_resume_batch(profiles) if resume else initial_recovery_batch(profiles,resumable=resume_allowed))
             if not inp.traffic:p=compact_static_boundaries(p)
             if p.best is None:return compact_static_ledger(p) if resume_allowed or not inp.traffic else p
             bounds=continuous_domain_bounds(profiles,p,*args[2:],

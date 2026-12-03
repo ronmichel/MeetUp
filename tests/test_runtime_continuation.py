@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace as NS
 
 import test_tiles
-from tile_test.multimodal_runtime import static_resume_allowed,static_resume_batch,recovery_can_continue,retain_static_witness
+from tile_test.multimodal_runtime import static_resume_allowed,static_resume_batch,initial_recovery_batch,recovery_can_continue,retain_static_witness
 from tile_test.multimodal_joint_refinement import JointRefinement
 
 
@@ -18,11 +18,14 @@ class RuntimeContinuationPolicyTests(unittest.TestCase):
         self.assertFalse(static_resume_allowed(pp,inp,True,False))
         inp.traffic=()
         self.assertEqual(static_resume_batch(pp),5)
+        self.assertEqual(initial_recovery_batch(pp,resumable=True),5)
         pp['car'].graph.edges=range(100000)
         self.assertTrue(static_resume_allowed(pp,inp,True,False))
         self.assertEqual(static_resume_batch(pp),1)
         pp['car'].graph.edges=range(1000000)
         self.assertEqual(static_resume_batch(pp),1)
+        self.assertEqual(initial_recovery_batch(pp,resumable=True),3)
+        self.assertEqual(initial_recovery_batch(pp,resumable=False),5)
 
     def test_local_pending_uses_loaded_gap_not_geographic_certificate(self):
         plan=NS(deferred=(1,),resume_token=object(),best=None,
@@ -334,6 +337,31 @@ class CoordinatorContinuationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(neighbor,c.active_records)
                 self.assertIsNotNone(second.get('travel_seconds'))
                 self.assertFalse(second['within_tolerance'])
+                self.assertEqual(c.calls,[])
+
+    async def test_regional_initial_budget_preserves_pure_reference_rows(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            c,points=self.make(td,0)
+            # Treat a tiny connected graph as expensive without timing
+            # assumptions. Exercise the actual coordinator/ledger path.
+            with patch('tile_test.multimodal_runtime.RESUME_BATCH_EDGE_WORK',1), \
+                    patch('tile_test.multimodal_runtime.continuous_domain_bounds',
+                          side_effect=self.conservative_bounds):
+                first=await c._calculate()
+                p=c._layered_static_memo[2]
+                self.assertEqual(len(p.branches),3)
+                self.assertEqual({b.reference_modes for b in p.branches},
+                                 {('taxi',)*3,('car',)*3,('walking',)*3})
+                self.assertTrue(first['multimodal_recovery_local_pending'])
+                self.assertIsNotNone(first['travel_seconds'])
+                self.assertFalse(first['within_tolerance'])
+                second=await c._calculate()
+                q=c._layered_static_memo[2]
+                self.assertIs(p.resume_token,q.resume_token)
+                self.assertEqual(len(q.branches),4)
+                self.assertLessEqual(second['travel_seconds'],first['travel_seconds']+1e-7)
                 self.assertEqual(c.calls,[])
 
     async def test_real_refresh_advances_after_geographic_exhaustion(self):

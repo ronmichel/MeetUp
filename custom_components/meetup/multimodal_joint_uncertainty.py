@@ -43,6 +43,30 @@ class ScenarioCheckpoint:
     solves: int
     subsumed: int
     native_center: object
+    center_reused: bool = False
+
+
+def reusable_static_center(plan,profiles,coverage,points,modes,walking_mps,normal,expanded,car_expanded,target):
+    """Reuse a complete normal finite ledger, never a pruned optimum.
+
+    The caller owns the same immutable graph/open-node generation.
+    In stage 1 recovery returns before inspecting any frontier cells;
+    the caller still runs the ordinary joint GPS-frontier check.
+    """
+    if (plan is None or plan.resume_profiles is not profiles or not plan.replay_static
+            or plan.resume_inputs is None or plan.deferred
+            or set(plan.pruned)!=set(plan.normal_subsumed)):
+        return None
+    expected=(points,modes,tuple(walking_mps),normal,expanded,car_expanded,
+              None if target is None else tuple(target),frozenset())
+    if plan.resume_inputs[:8]!=expected or plan.resume_inputs[10]!=coverage.keys:
+        return None
+    rows=plan.branches
+    if not rows or any(not b.feasible or b.lifted is None or b.reference.stage!=1
+                       or b.reference.pending or b.reference.recovered or b.reference.radii!=normal
+                       for b in rows):
+        return None
+    return plan
 
 
 def native_hypothesis_times(profiles,problem,*,traffic_model=None,charge=None,cancel=None):
@@ -90,7 +114,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                    normal_radii,expanded_radii,*,car_expanded_radii,target_point=None,
                    clean=True,open_nodes=(),traffic_sources=(),traffic_model=None,traffic_evidence=None,
                    time_budget=.5,clock=monotonic,cancel=None,_iter=None,optimal_seconds=None,
-                   checkpoint=None,allow_checkpoint=False):
+                   checkpoint=None,allow_checkpoint=False,center_plan=None):
     """All reference configurations for each unique sampled GPS position.
 
     Work-limited scenarios return no numeric uncertainty. Both normal
@@ -146,6 +170,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         return unavailable('graph_too_large')
     work=solves=subsumed=hypothesis_solves=0
     native_center=None
+    center_reused=False
     deadline=clock()+max(0.,time_budget)
     def budget_cancel():
         check_cancelled(cancel)
@@ -174,6 +199,8 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             raise ValueError('Scenario checkpoint generation changed')
         work,solves,subsumed=checkpoint.work,checkpoint.solves,checkpoint.subsumed
         native_center=checkpoint.native_center
+        center_reused=checkpoint.center_reused
+        if center_reused:base['uncertainty_center_reused']=True
         seen=dict(checkpoint.seen)
         if tuple(seen)!=unique[:len(seen)] or not seen:
             raise ValueError('Invalid completed scenario ledger')
@@ -195,7 +222,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         targets=None if fixed else exact_targets(profiles,modes,selected_point,require_unique=True)
         if not fixed and not all(targets):return unavailable('incomplete_scenarios',1)
         def sample(q):
-            nonlocal subsumed,native_center
+            nonlocal subsumed,native_center,center_reused
             budget_cancel()
             target=q[-1] if fixed else None
             mobile=q[:-1] if fixed else q
@@ -209,10 +236,18 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
                 # Independent exhaustive/injected reference for regressions.
                 branches=tuple(_iter(profiles,coverage,mobile,modes,walking_mps,normal,expanded,**kw))
             else:
-                plan=plan_joint_domains(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
-                    **kw,max_branches=len(configurations),tolerance=0.,physical_geometry=False,
-                    factor_normal=True,_disable_floor_pruning=True,
-                    _geometry_cache=geometry,_charge_solve=charge)
+                plan=(reusable_static_center(center_plan,profiles,coverage,mobile,modes,walking_mps,
+                            normal,expanded,car_expanded,target)
+                      if not traffic_sources and q==all_points else None)
+                if plan is not None:
+                    center_reused=True
+                    base['uncertainty_center_reused']=True
+                    base.setdefault('uncertainty_reference_solves',0)
+                else:
+                    plan=plan_joint_domains(profiles,coverage,mobile,modes,walking_mps,normal,expanded,
+                        **kw,max_branches=len(configurations),tolerance=0.,physical_geometry=False,
+                        factor_normal=True,_disable_floor_pruning=True,
+                        _geometry_cache=geometry,_charge_solve=charge)
                 branches=plan.branches;represented=set(plan.normal_subsumed)
                 if plan.deferred or set(plan.pruned)!=represented:return None
                 subsumed+=len(represented)
@@ -249,7 +284,19 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
             if not isfinite(best.travel_seconds):return None
             if fixed:return best.travel_seconds,best.travel_seconds,best.point,winner.reference.stage>1
             at=[]
+            # Native exact containment means that a second selected-point
+            # solve of a normal subset cannot improve the native result.
+            # Apply this only to real static problems, not injected or
+            # changing traffic models. Fall back if native has no witness.
+            native=None
+            if _iter is None and not traffic_sources:
+                from .multimodal_joint_recovery import _contains_lifted_domain
+                native=next((b for b in feasible if b.reference_modes==modes),None)
+                if native is not None:feasible=(native,)+tuple(b for b in feasible if b is not native)
             for b in feasible:
+                if (native is not None and b is not native and at
+                        and _contains_lifted_domain(native.lifted.problem,b.lifted.problem)):
+                    continue
                 budget_cancel()
                 # Attach to the identical physical target identity, not
                 # an independently snapped or merely coincident road.
@@ -329,7 +376,7 @@ def estimate_joint(profiles,coverage,points,modes,walking_mps,accuracy,selected_
         if allow_checkpoint and not traffic_sources and len(seen)>initial_completed:
             result.update(uncertainty_local_pending=True,uncertainty_completed_unique_scenarios=len(seen),
                           _scenario_checkpoint=ScenarioCheckpoint(profiles,signature,tuple(seen.items()),
-                                                                  work,solves,subsumed,native_center))
+                                                                  work,solves,subsumed,native_center,center_reused))
         return result
     except ScenarioWorkExceeded:
         return unavailable('graph_too_large')

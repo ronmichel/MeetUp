@@ -194,6 +194,33 @@ class JointSensitivityTests(unittest.TestCase):
 
 
 class FactoredSensitivityTests(unittest.TestCase):
+    def test_complete_static_normal_center_reused_without_reference_solves(self):
+        from test_normal_factoring import NormalFactoringTests
+        from tile_test.multimodal_global import plan_joint_domains
+        args,kw=NormalFactoringTests().fixture(3,True)
+        pp,cov,points,modes,foot,normal,expanded=args
+        kw=dict(kw,traffic_sources=(),physical_geometry=False)
+        plan=plan_joint_domains(*args,**kw,max_branches=27,factor_normal=True,resume_token=object())
+        self.assertFalse(plan.deferred)
+        self.assertEqual(set(plan.pruned),set(plan.normal_subsumed))
+        best=plan.best.lifted.result
+        params=dict(car_expanded_radii=kw['car_expanded_radii'],target_point=kw['target_point'],
+                    clock=lambda:0.,center_plan=plan)
+        inputs=(pp,cov,points,modes,foot,(0.,)*4,best.point,best.travel_seconds,normal,expanded)
+        with patch('tile_test.multimodal_joint_uncertainty.plan_joint_domains',
+                   side_effect=AssertionError('unexpected nominal reference solve')):
+            result=estimate_joint(*inputs,**params)
+        self.assertEqual(result['uncertainty_status'],'estimated')
+        self.assertTrue(result['uncertainty_center_reused'])
+        self.assertEqual(result['uncertainty_reference_solves'],0)
+        self.assertEqual(result['time_uncertainty_seconds'],0)
+        # A stale input signature cannot authorize reuse.
+        from dataclasses import replace
+        invalid=replace(plan,deferred=(plan.configurations[-1],))
+        reference=estimate_joint(*inputs,**dict(params,center_plan=invalid))
+        self.assertFalse(reference.get('uncertainty_center_reused',False))
+        self.assertEqual(reference['time_uncertainty_seconds'],result['time_uncertainty_seconds'])
+
     def test_fixed_four_participants_fit_actual_solve_budget(self):
         from test_normal_factoring import NormalFactoringTests
         from tile_test.multimodal_global import plan_joint_domains

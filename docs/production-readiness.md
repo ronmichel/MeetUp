@@ -388,3 +388,15 @@ to complete even one new sample. Invalidate on graph/input changes, and
 never resume across traffic snapshots. Internal checkpoint objects never
 enter HA sensor attributes. Expand conditional occupancy rows from
 effective groups back to physical source order in final publication.
+
+## S10d: reuse complete static normal center and contained terminal domains
+
+The nominal static recovery ledger is already available in the coordinator.
+Reuse it for the center GPS scenario only on the identical profile/input/
+coverage/open-node generation, with every configuration evaluated or proven
+subsumed, no floor-pruned/deferred row, and all retained references feasible
+at normal stage 1. Recheck frontier and exact nominal time as before. On a
+moving static scenario, solve the native exact selected terminal first and
+omit only lifted domains with exact attachment containment after obtaining a
+native witness. Uncovered alternatives and all dynamic traffic rows retain
+their ordinary solves. Perturbed positions never reuse the nominal ledger.

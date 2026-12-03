@@ -1082,6 +1082,12 @@ async def estimate_layered(c,points,result,accuracy):
     if getattr(c,'_recheck_cache_only',False):
         base['uncertainty_status']='deferred_gps_change';return base
     checkpoint=saved[2] if not inp.traffic and saved is not None and saved[0] is c.graph and saved[1]==key else None
+    memo=getattr(c,'_layered_static_memo',None)
+    center_plan=None
+    if (not inp.traffic and memo is not None and memo[0] is profiles
+            and memo[1][0]==inp and memo[1][1]==keys and memo[1][3]==open_nodes
+            and memo[1][4] and not memo[1][5]):
+        center_plan=memo[2]
     started=time.monotonic()
     try:
         data=await getattr(c,'_executor_job',c.hass.async_add_executor_job)(partial(estimate_joint,
@@ -1091,6 +1097,7 @@ async def estimate_layered(c,points,result,accuracy):
             car_expanded_radii=inp.mobile_values(inp.car_expanded),target_point=inp.target,
             clean=True,open_nodes=open_nodes,traffic_sources=inp.traffic,traffic_evidence=model,
             optimal_seconds=optimal_seconds,checkpoint=checkpoint,allow_checkpoint=not inp.traffic,
+            center_plan=center_plan,
             cancel=c.search_cancel_probe()))
         if model is not None and not model.matches(getattr(c,'_traffic_run',None)):
             data=base;data['uncertainty_status']='incomplete_scenarios'

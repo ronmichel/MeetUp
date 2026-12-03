@@ -1035,3 +1035,23 @@ rechecks remain separate. No reuse across refreshes and no PBF dependence.
 Tests compare actual local solutions and exercise source, cost, role,
 open-index and cancellation invalidation. Existing shared-cost regression
 compares against independently constructed topologies and solves.
+
+### AP14c3d: same-host joint traffic comparison
+
+Run the real bounded static planner and joint dynamic traffic refinement
+on a 25x25 moving-target grid (four Taxi sources) and a 65x65 fixed-target
+grid (three Taxi sources). Pin synthetic vector evidence for every
+relevant tile, including selected congested and closed road segments;
+then replace the evidence with reopened slower roads. Two runs per
+epoch distinguish cold matching and subsequent cache hits. The
+independent reference disables only the cross-branch cost and solve
+caches; both variants use identical static inputs, matching policy,
+network permission and comparison budgets. Separate processes report
+elapsed dynamic refinement, whole-process peak RSS, cost and topology
+build counts, actual solve counts and hits. CI compares the winner and
+all per-branch static/optimistic/nominal/upper result digests (including
+route steps and boundary labels), plus unresolved identities and
+physical lower bounds. No time or RSS thresholds are assumed.
+The benchmark excludes HTTP, HA publication, GPS sensitivity,
+geographic expansion and optional continuous sampling, and does not
+claim a full-refresh latency or mathematical optimality certificate.

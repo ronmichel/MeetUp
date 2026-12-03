@@ -193,6 +193,58 @@ jobs:
           PY
           done
 
+  joint-traffic-performance:
+    name: Compare exact joint traffic reuse
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-test.txt
+      - name: Same-host independent and shared traffic models
+        shell: bash
+        run: |
+          set -euo pipefail
+          for spec in "25 moving" "65 fixed"; do
+            read -r side scenario <<< "$spec"
+            args=(--side "$side" --repeat 2)
+            if [[ "$scenario" == fixed ]]; then args+=(--fixed); fi
+            python scripts/benchmark_joint_traffic.py "${args[@]}" --independent --output "$RUNNER_TEMP/independent-$side.json"
+            python scripts/benchmark_joint_traffic.py "${args[@]}" --output "$RUNNER_TEMP/shared-$side.json"
+            python - "$RUNNER_TEMP/independent-$side.json" "$RUNNER_TEMP/shared-$side.json" <<'PY'
+          import json,sys
+          a,b=(json.load(open(p)) for p in sys.argv[1:])
+          for k in ('side','fixed','walking_edges','car_edges','open_nodes','traffic_tiles','branches'):
+              assert a[k]==b[k],k
+          assert len(a['rows'])==len(b['rows'])
+          for x,y in zip(a['rows'],b['rows']):
+              assert x['epoch']==y['epoch'] and x['repeat']==y['repeat']
+              assert x['result']==y['result'],(x['epoch'],x['repeat'],x['result'],y['result'])
+              for k in ('cost_builds','topology_builds','solver_calls'):
+                  assert y['counts'][k]<=x['counts'][k],(k,x['counts'],y['counts'])
+              assert y['counts']['cost_builds']==1<x['counts']['cost_builds']
+          def total(r,k):return sum(x['counts'][k] for x in r['rows'])
+          print('JOINT_TRAFFIC_REUSE_COMPARISON',json.dumps({
+              'side':b['side'],'fixed':b['fixed'],'branches':b['branches'],
+              'independent_total_s':a['total_s'],'shared_total_s':b['total_s'],
+              'independent_median_s':a['median_s'],'shared_median_s':b['median_s'],
+              'independent_rss_mib':a['peak_rss_mib'],'shared_rss_mib':b['peak_rss_mib'],
+              'independent_cost_builds':total(a,'cost_builds'),'shared_cost_builds':total(b,'cost_builds'),
+              'independent_topology_builds':total(a,'topology_builds'),'shared_topology_builds':total(b,'topology_builds'),
+              'independent_solver_calls':total(a,'solver_calls'),'shared_solver_calls':total(b,'solver_calls'),
+              'topology_hits':total(b,'topology_hits'),'solver_hits':total(b,'solver_hits'),
+              'identical':True}))
+          PY
+          done
+
+
   traffic-performance:
     name: Compare cold and incremental traffic matching
     if: github.event_name == 'pull_request'

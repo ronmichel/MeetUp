@@ -833,7 +833,7 @@ async def run_layered(c,profiles,index,coverage,points,candidates):
     # continuous transfers or other conditional GPS domains.
     bound=(static_proof if static is static_with_labels and finite_outcome.problem is static_problem and finite_outcome is static_outcome else
            await execute(proof,static,selected.travel_seconds,finite_outcome))
-    speedup=bool(inp.traffic and profiles['car'].speedup_floor_times)
+    speedup=bool(inp.traffic and await execute(lambda:bool(profiles['car'].speedup_floor_times)))
     # Static graph labels need not lower-bound a faster traffic model.
     finite_lower=plan.global_lower_seconds if speedup else bound.lower_seconds
     if not speedup and traffic is not None and bound.snap_covered and traffic.optimistic.routes:

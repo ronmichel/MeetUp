@@ -89,7 +89,11 @@ class FasterTrafficTests(unittest.IsolatedAsyncioTestCase):
         missing=await refine(client,settings,Run.start(),m,self.execute,p,pp,cache_only=True)
         self.assertAlmostEqual(missing.nominal.travel_seconds,base,places=5)
         self.assertAlmostEqual(missing.optimistic.travel_seconds,base*30./CAR_CAP_KMH,places=5)
-        self.assertFalse(missing.upper.routes)
+        # Walking remains a real traffic-independent upper even when
+        # no driving observations exist. It must not hide the faster ETA.
+        self.assertTrue(missing.upper.routes)
+        self.assertAlmostEqual(missing.upper.travel_seconds,car.graph.edges[0].length/1.4,places=5)
+        self.assertGreater(missing.upper.travel_seconds,missing.nominal.travel_seconds)
         features=(Feature((a,b),'residential',1.,60.,False,True),
                   Feature((b,a),'residential',1.,60.,False,True))
         client.cache={('vector',t):Tile(features,time.monotonic()+120.) for t in m.edge_tiles(0)}

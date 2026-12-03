@@ -112,15 +112,19 @@ def speedup_lower_costs(profile,obs,pieces,*,retain_closures=True):
     Green intervals retain their explicit OSM-relative lower endpoint.
     Return only rates different from the reference, with exact pieces.
     """
-    times={};rates={}
-    for key,floor in profile.speedup_floor_times.items():
-        o=obs.get(key);base=profile.base_times[key]
-        if o is not None and known_arc(o) and o.state!='ambiguous':
+    floors=profile.speedup_floor_times
+    # Copy only the uniform unknown-rate mapping; do not allocate a
+    # Python tuple of pieces for every unexplored road on every refresh.
+    times=dict(floors);rates={}
+    for key,o in obs.items():
+        floor=floors.get(key)
+        if floor is None:continue
+        base=profile.base_times[key]
+        if known_arc(o) and o.state!='ambiguous':
             rows=pieces.get(key,((0.,1.,o.lo),))
             if o.closed and key not in pieces:rows=((0.,1.,floor),)
             if not retain_closures:rows=tuple((a,b,floor if v==inf else v) for a,b,v in rows)
-        else:
-            rows=((0.,1.,floor),)
+        else:continue
         total=sum((b-a)*v for a,b,v in rows)
         if total!=base or any(v!=base for _,_,v in rows):
             times[key]=total

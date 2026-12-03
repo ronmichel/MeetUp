@@ -269,3 +269,8 @@ and round-trips the per-arc speed ceiling. Raw OSM tiles and user settings
 remain untouched. Tests cover a faster untagged road, directional explicit
 limits, equal-average but unequal piece rates, cold missing evidence and
 real Car/Taxi cost dominance on the same frozen absolute observations.
+
+S8d corrects the missing-evidence test to require the real walking upper
+witness rather than incorrectly expecting no verified route. Uniform unknown
+speed floors are copied without per-edge piece tuples; initialization stays
+in the routing executor, not the Home Assistant event loop.
